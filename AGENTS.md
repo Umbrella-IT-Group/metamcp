@@ -27,7 +27,7 @@ pnpm check-types
 
 ## Ask before you build
 
-Alex Ivantsov owns the architecture of this repo. Before writing code for a new path, a new component, or a mechanism that does what an existing one already does, get his yes first: send one short design question (what, why, what it overlaps, the alternatives you see) through team__ask or as a draft pull request that holds only a design note, then build after he answers. A teammate's go on a ticket is a go on the task, not a ruling on the design. If the work seems to need something this file lists as a non-goal, stop and ask instead of building around it. Link his answer in the pull request body.
+Alex Ivantsov owns the architecture of this repo. In a session run by anyone other than Alex, before writing code for a new path, a new component, or a mechanism that does what an existing one already does, get his yes first: send one short design question (what, why, what it overlaps, the alternatives you see) through team__ask or as a draft pull request that holds only a design note, then build after he answers. A teammate's go on a ticket is a go on the task, not a ruling on the design. If the work seems to need something this file lists as a non-goal, stop and ask instead of building around it. Link his answer in the pull request body. In a session Alex runs, his assignment is the yes: build, and say in the pull request body what is new and what it overlaps, and which non-goal it touches, if any.
 
 Not for this repo (non-goals), from `UMBRELLA_FORK.md` and `CONTRIBUTING.md`:
 - Fork-specific changes on `main`, or any direct push to it. `main` only tracks upstream.
