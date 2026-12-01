@@ -178,7 +178,12 @@ describe("McpServersRepository with no token KEK configured", () => {
 
     await expect(attempt).rejects.toBeInstanceOf(BearerTokenKekMissingError);
     await expect(attempt).rejects.toThrow(REASON);
-    await expect(attempt).rejects.toThrow(/openssl rand -base64 32/);
+    await expect(attempt).rejects.toThrow(
+      /Restore the original key if the gateway already stores encrypted credentials/,
+    );
+    await expect(attempt).rejects.toThrow(
+      /For first-time setup, generate a key with `openssl rand -base64 32`/,
+    );
     await expect(attempt).rejects.not.toThrow(/check your input/);
     expect(insertChain.values).not.toHaveBeenCalled();
   });

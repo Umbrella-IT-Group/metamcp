@@ -73,7 +73,9 @@ export function isEncryptedBearerToken(stored: string): boolean {
 export class BearerTokenKekMissingError extends Error {
   constructor() {
     super(
-      "Cannot store an MCP server bearer token: M365_TOKEN_KEK is not configured, and a gateway credential must not be written in plaintext. Set M365_TOKEN_KEK to the base64 of 32 random bytes (for example `openssl rand -base64 32`) and restart the gateway.",
+      "Cannot store an MCP server bearer token: M365_TOKEN_KEK is not configured, and a gateway credential must not be written in plaintext. " +
+        "Restore the original key if the gateway already stores encrypted credentials. " +
+        "For first-time setup, generate a key with `openssl rand -base64 32`. Restart the gateway after setting the key.",
     );
     this.name = "BearerTokenKekMissingError";
   }
