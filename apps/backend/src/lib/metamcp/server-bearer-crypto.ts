@@ -62,6 +62,26 @@ export function isEncryptedBearerToken(stored: string): boolean {
 }
 
 /**
+ * A bearer token cannot be stored because no token KEK is configured. A typed
+ * error with a fixed message, so the repository can let it through to the
+ * caller instead of folding it into the generic "check your input" answer that
+ * a database failure gets (issue #288). The message is operator guidance: it
+ * names the variable and how to make a key, and carries neither the token nor
+ * any key material. The variable is named M365_TOKEN_KEK because the broker
+ * custody introduced it, but it protects every server bearer token.
+ */
+export class BearerTokenKekMissingError extends Error {
+  constructor() {
+    super(
+      "Cannot store an MCP server bearer token: M365_TOKEN_KEK is not configured, and a gateway credential must not be written in plaintext. " +
+        "Restore the original key if the gateway already stores encrypted credentials. " +
+        "For first-time setup, generate a key with `openssl rand -base64 32`. Restart the gateway after setting the key.",
+    );
+    this.name = "BearerTokenKekMissingError";
+  }
+}
+
+/**
  * Encrypt a plaintext bearer token for storage. Throws (fail-closed) when no
  * KEK is configured: a gateway credential must never be written in the clear,
  * so a create/update that would embed one refuses rather than degrade. Callers
@@ -71,9 +91,7 @@ export function isEncryptedBearerToken(stored: string): boolean {
 export function encryptServerBearerToken(plaintext: string): string {
   const kek = getTokenKek();
   if (!kek) {
-    throw new Error(
-      "Cannot store an MCP server bearer token: M365_TOKEN_KEK is not configured, and a gateway credential must not be written in plaintext.",
-    );
+    throw new BearerTokenKekMissingError();
   }
   return (
     BEARER_ENVELOPE_PREFIX + encryptRefreshToken(plaintext, kek.kek, kek.kekId)
