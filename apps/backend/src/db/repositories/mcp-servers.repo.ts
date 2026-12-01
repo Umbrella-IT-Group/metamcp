@@ -23,6 +23,7 @@ import { z } from "zod";
 import { describeDbError } from "@/lib/db-error-summary";
 import {
   BEARER_ENVELOPE_PREFIX,
+  BearerTokenKekMissingError,
   encryptServerBearerToken,
 } from "@/lib/metamcp/server-bearer-crypto";
 import logger from "@/utils/logger";
@@ -53,6 +54,20 @@ function withEncryptedBearerToken<T extends { bearerToken?: string | null }>(
     };
   }
   return input;
+}
+
+// A missing token KEK is an operator configuration error, not bad input and
+// not a database failure, so it passes through to the caller with its own fixed
+// message (naming the variable and how to make a key) instead of becoming
+// "Please check your input and try again" (issue #288). Logged here, once, with
+// that fixed message, because describeDbError reduces any non-database error to
+// its class name. The message carries no token and no key. Fail-closed is
+// unchanged: nothing was written when this is thrown.
+function rethrowKekMissing(error: unknown, operation: string): void {
+  if (error instanceof BearerTokenKekMissingError) {
+    logger.error(`Refused to ${operation} an MCP server: ${error.message}`);
+    throw error;
+  }
 }
 
 // Helper function to handle PostgreSQL errors
@@ -174,6 +189,7 @@ export class McpServersRepository {
       });
     } catch (error: unknown) {
       if (error instanceof ServerNameTakenError) throw error;
+      rethrowKekMissing(error, "create");
       handleDatabaseError(error, "create", input.name);
     }
   }
@@ -398,6 +414,7 @@ export class McpServersRepository {
       ) {
         throw error;
       }
+      rethrowKekMissing(error, "update");
       handleDatabaseError(error, "update", input.name);
     }
   }
@@ -483,6 +500,7 @@ export class McpServersRepository {
         .values(servers.map(withEncryptedBearerToken))
         .returning();
     } catch (error: unknown) {
+      rethrowKekMissing(error, "bulk create");
       // For bulk operations, we don't have a specific server name to report
       // Extract the actual PostgreSQL error from Drizzle's error structure
       let pgError: DatabaseError | undefined;
