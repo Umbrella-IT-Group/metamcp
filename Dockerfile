@@ -6,15 +6,24 @@
 FROM ghcr.io/astral-sh/uv:debian@sha256:b2b767dc8bbe5b9f813ca4958a43cc8421ca8eab6c954c74e5b1e641fea7a6ad AS base
 
 # Install Node.js and pnpm directly. nodejs is pinned to an exact nodesource
-# version so the image ships a known Node build instead of "whatever 20.x is
+# version so the image ships a known Node build instead of "whatever 24.x is
 # current at build time"; bump it by hand when moving Node (Dependabot's
 # docker ecosystem tracks the base image digest, not apt package versions
 # inside RUN layers). pnpm is already version-pinned.
+#
+# Node 24, not 20: Node 20 reached end of life on 2026-04-30 and its last
+# build (20.20.2) carries CVE-2026-111497 in the bundled Brotli decoder with
+# no 20.x fix (#284). 24.22.3 is the newest 24.x security release; the fix
+# landed in 24.22.1. When you change this pin, change every `node-version:`
+# in .github/workflows to the same exact version and keep the setup_<major>.x
+# line, Dockerfile.dev, .devcontainer/Dockerfile and apps/backend's
+# @types/node on the same major: apps/backend/src/supply-chain-pinning.test.ts
+# fails on any drift, and on a pin below the fixed build.
 RUN apt-get update && apt-get install -y \
     curl \
     gnupg \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y nodejs=20.20.2-1nodesource1 \
+    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+    && apt-get install -y nodejs=24.22.3-1nodesource1 \
     && npm install -g pnpm@10.12.0 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*

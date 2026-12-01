@@ -42,7 +42,8 @@ PROXY_PORT=3902
 GATEWAY_PORT=12009
 
 # The gateway runs on the Node the image uses; the runner and the harness
-# scripts run on whatever `node` is first on PATH (Node 22 in CI).
+# scripts run on whatever `node` is first on PATH (in CI, the same Node 24
+# build as the image).
 GATEWAY_NODE="${GATEWAY_NODE:-$(command -v node)}"
 
 FAILED_CLASSES=()
