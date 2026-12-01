@@ -259,6 +259,8 @@ Upstream community resources (Discord, docs, DeepWiki) live at [`metatool-ai/met
 
 ## Quick start
 
+**Upgrading an existing install?** Read [`UPGRADING.md`](UPGRADING.md) first. It lists, change by change and with dates, what stopped working and what to set, so you do not have to read the full patch ledger in [`UMBRELLA_FORK.md`](UMBRELLA_FORK.md).
+
 ### Run the prebuilt image
 
 ```bash
@@ -307,6 +309,8 @@ The harness lives in `apps/backend/src/conformance/` and is not reachable from t
 
 Standard upstream configuration (Postgres, `APP_URL`, OIDC/SSO, rate limits) is unchanged; see [`example.env`](example.env). Three upstream DEFAULTS change in this fork: the registration controls, and `POSTGRES_PASSWORD` and `BETTER_AUTH_SECRET`, whose published compose defaults are removed rather than replaced (both variables are now required). Everything else below is additive. All are optional; defaults are shown.
 
+What an upgrade can newly require (a variable that must now be set, a default that now refuses something) is collected in [`UPGRADING.md`](UPGRADING.md), newest last.
+
 The database-credential variables (`METAMCP_RUNTIME_DB_PASSWORD`, `METAMCP_RUNTIME_DB_ROLE`, `RUNTIME_DATABASE_URL`) are documented with their grant matrix under [Security](#separating-the-runtime-credential-from-the-migration-credential) rather than repeated here.
 
 ### Registration controls
@@ -340,6 +344,14 @@ Accounts get the `member` role by default, and only an administrator can change 
 If no administrator exists after the pass, the boot log carries a `NO ADMINISTRATOR` warning naming this variable and the SQL fallback: `UPDATE users SET role = 'admin' WHERE email = '<address>';`. **Upgrading an existing install past migration `0020`** turns every existing account into a `member`, so set `METAMCP_ADMIN_EMAIL` to your own address before (or right after) the upgrade and restart.
 
 Admin identity is a deployment concern, not a committed one: name it through `METAMCP_ADMIN_EMAIL`, not a literal baked into a committed migration. Two early seed migrations (`0020_users_role.sql`, `0022_promote_ci_admin.sql`) predate this and promote specific addresses by literal; they are left in place because they have already run in production and this repository's history is public, so rewriting them would change nothing an attacker cannot already read while breaking every deployed migration checksum. The `migrations-no-email-literals` backend test fails any migration written after the current head that reintroduces an address literal, so the seed identities stay a bounded, historical residual.
+
+### Token encryption key
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `M365_TOKEN_KEK` | unset | Key that encrypts a stored MCP server bearer token (AES-256-GCM). Base64 of exactly 32 bytes: `openssl rand -base64 32`. |
+
+Required to save **any** server with a bearer token, not only Microsoft 365 ones. The name is historical: the Microsoft 365 delegated-token broker used the key first. Unset, creating or updating a server with a bearer token fails ("M365_TOKEN_KEK is not configured"), because the gateway will not store a credential in plaintext; servers without a bearer token are unaffected, and a plaintext token saved before this requirement keeps working until a key is set, then is encrypted at the next boot. Keep the value: after a lost or changed key the stored tokens cannot be decrypted, the gateway connects to those servers without an Authorization header, and each token has to be entered again. See [`example.env`](example.env).
 
 ### Origin policy on the MCP endpoints
 
