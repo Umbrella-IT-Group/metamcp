@@ -782,8 +782,9 @@ describe("declaredLengthGuard", () => {
   );
 
   // Node's HTTP parser treats optional whitespace around Content-Length
-  // differently across major versions: Node 20 (the runtime image and CI)
-  // refuses the request with 400 before any route runs, while later majors
+  // differently across major versions: Node 20 (the runtime image and CI
+  // until #284 moved both to 24) refuses the request with 400 before any
+  // route runs, while later majors
   // trim it and hand the request on. Either answer is acceptable here; what
   // must never happen is an oversized declared length reaching a handler or
   // waiting for its body.

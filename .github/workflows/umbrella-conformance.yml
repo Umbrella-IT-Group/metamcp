@@ -97,7 +97,7 @@ jobs:
       # The gateway runs on the Node the Dockerfile installs.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: 24.22.3
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
@@ -119,10 +119,15 @@ jobs:
       - name: Remember the gateway's Node
         run: echo "GATEWAY_NODE=$(command -v node)" >> "$GITHUB_ENV"
 
-      # The conformance runner imports `globSync` from `fs`, which Node 20 lacks.
+      # The conformance runner imports `globSync` from `fs`, which Node 20
+      # lacked; this step dates from when the gateway ran 20. The gateway now
+      # runs 24, so the runner gets that same build (supply-chain-pinning.test.ts
+      # requires every node-version here to match the Dockerfile pin), and
+      # GATEWAY_NODE above still keeps the gateway on its own binary if the two
+      # ever have to split again.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22.23.1
+          node-version: 24.22.3
 
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefix .github/conformance
 
