@@ -84,7 +84,10 @@ vi.mock("../schema", () => ({
   },
 }));
 
-import { BEARER_ENVELOPE_PREFIX } from "@/lib/metamcp/server-bearer-crypto";
+import {
+  BEARER_ENVELOPE_PREFIX,
+  BearerTokenKekMissingError,
+} from "@/lib/metamcp/server-bearer-crypto";
 
 import { mcpServersRepository } from "./mcp-servers.repo";
 
@@ -150,5 +153,87 @@ describe("McpServersRepository bearer-token write contract", () => {
 
     const setArg = updateChain.set.mock.calls[0][0];
     expect(setArg).not.toHaveProperty("bearerToken");
+  });
+});
+
+// With no KEK configured the gateway refuses to store a bearer token (it must
+// never write one in the clear). The refusal has to reach the caller as itself:
+// it used to be flattened by handleDatabaseError into "Please check your input
+// and try again", and the log showed a bare "Error", so an operator who had
+// simply not set M365_TOKEN_KEK could not tell what to fix (issue #288).
+describe("McpServersRepository with no token KEK configured", () => {
+  const SECRET = "mcp_endpoint_key_must_not_leak_9f3a";
+  const REASON = /M365_TOKEN_KEK is not configured/;
+
+  beforeEach(() => {
+    delete process.env.M365_TOKEN_KEK;
+  });
+
+  it("create with a bearer token refuses with the real reason and writes nothing", async () => {
+    const attempt = mcpServersRepository.create({
+      name: "srv",
+      type: "STREAMABLE_HTTP",
+      bearerToken: SECRET,
+    } as never);
+
+    await expect(attempt).rejects.toBeInstanceOf(BearerTokenKekMissingError);
+    await expect(attempt).rejects.toThrow(REASON);
+    await expect(attempt).rejects.toThrow(/openssl rand -base64 32/);
+    await expect(attempt).rejects.not.toThrow(/check your input/);
+    expect(insertChain.values).not.toHaveBeenCalled();
+  });
+
+  it("update with a bearer token refuses with the real reason and writes nothing", async () => {
+    const attempt = mcpServersRepository.update({
+      uuid: "srv-1",
+      name: "srv",
+      bearerToken: SECRET,
+    } as never);
+
+    await expect(attempt).rejects.toThrow(REASON);
+    await expect(attempt).rejects.not.toThrow(/check your input/);
+    expect(updateChain.set).not.toHaveBeenCalled();
+  });
+
+  it("bulkCreate with a bearer token refuses with the real reason and writes nothing", async () => {
+    const attempt = mcpServersRepository.bulkCreate([
+      { name: "srv", type: "STREAMABLE_HTTP", bearerToken: SECRET },
+    ] as never);
+
+    await expect(attempt).rejects.toThrow(REASON);
+    await expect(attempt).rejects.not.toThrow(/check your input/);
+    expect(insertChain.values).not.toHaveBeenCalled();
+  });
+
+  it("never carries the token in the thrown message or the log", async () => {
+    let message = "";
+    try {
+      await mcpServersRepository.create({
+        name: "srv",
+        type: "STREAMABLE_HTTP",
+        bearerToken: SECRET,
+      } as never);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).not.toBe("");
+    expect(message).not.toContain(SECRET);
+    const logged = JSON.stringify(loggerMock.error.mock.calls);
+    expect(logged).not.toContain(SECRET);
+    // The log line names the cause (it used to be a bare "Error").
+    expect(logged).toMatch(REASON);
+  });
+
+  it("still creates and updates a server that carries no bearer token", async () => {
+    await expect(
+      mcpServersRepository.create({
+        name: "srv",
+        type: "STREAMABLE_HTTP",
+      } as never),
+    ).resolves.toEqual({ uuid: "srv-1" });
+    await expect(
+      mcpServersRepository.update({ uuid: "srv-1", name: "srv" } as never),
+    ).resolves.toBeDefined();
   });
 });
