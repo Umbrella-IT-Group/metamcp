@@ -143,3 +143,46 @@ describe("the value the sweep actually uses", () => {
     expect(mod.TOOL_AUDIT_RETENTION_DAYS).toBe(90);
   });
 });
+
+describe("with a configured immutability window (HISTORY_IMMUTABILITY_DAYS)", () => {
+  const originalWindow = process.env.HISTORY_IMMUTABILITY_DAYS;
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete process.env.HISTORY_IMMUTABILITY_DAYS;
+    } else {
+      process.env.HISTORY_IMMUTABILITY_DAYS = originalWindow;
+    }
+  });
+
+  it("honours a retention at the configured floor and raises one below it", () => {
+    expect(resolveToolAuditRetentionDays("7", 7)).toBe(7);
+    expect(resolveToolAuditRetentionDays("3", 7)).toBe(7);
+    expect(String(loggerMock.warn.mock.calls[0][0])).toContain("7-day");
+  });
+
+  it("still keeps <= 0 as retain-forever under a short floor", () => {
+    expect(resolveToolAuditRetentionDays("0", 7)).toBe(0);
+    expect(resolveToolAuditRetentionDays("-1", 7)).toBe(-1);
+  });
+
+  it("reads the floor from the real env: 7 days lets retention 7 through", async () => {
+    process.env.HISTORY_IMMUTABILITY_DAYS = "7";
+    const mod = await loadWithEnv("7");
+    expect(mod.TOOL_AUDIT_RETENTION_FLOOR_DAYS).toBe(7);
+    expect(mod.TOOL_AUDIT_RETENTION_DAYS).toBe(7);
+  });
+
+  it("raises retention to a floor ABOVE the old 30", async () => {
+    process.env.HISTORY_IMMUTABILITY_DAYS = "45";
+    const mod = await loadWithEnv("40");
+    expect(mod.TOOL_AUDIT_RETENTION_DAYS).toBe(45);
+  });
+
+  it("falls back to the 30-day floor when the window is invalid", async () => {
+    process.env.HISTORY_IMMUTABILITY_DAYS = "abc";
+    const mod = await loadWithEnv("7");
+    expect(mod.TOOL_AUDIT_RETENTION_FLOOR_DAYS).toBe(30);
+    expect(mod.TOOL_AUDIT_RETENTION_DAYS).toBe(30);
+  });
+});

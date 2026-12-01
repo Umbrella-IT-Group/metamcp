@@ -55,6 +55,28 @@ run_migrations() {
     cd /app
 }
 
+# Umbrella fork: converge the history immutability window (migration 0049).
+#
+# Runs as the owner connection (DATABASE_URL) right after migrations and BEFORE
+# ensure_runtime_role, which revokes the runtime role's write access to the
+# table this fills. It always runs: with HISTORY_IMMUTABILITY_DAYS unset it
+# writes the 30-day default, so removing the variable restores the window.
+# A failure is fatal, because booting with a window the database does not hold
+# makes the retention sweepers fail every five minutes.
+ensure_history_window() {
+    if [ ! -x /app/scripts/ensure-history-window.sh ]; then
+        echo "❌ /app/scripts/ensure-history-window.sh is missing! Exiting..."
+        exit 1
+    fi
+
+    if /app/scripts/ensure-history-window.sh; then
+        echo "✅ History immutability window ready"
+    else
+        echo "❌ Failed to converge the history immutability window! Exiting..."
+        exit 1
+    fi
+}
+
 # Umbrella fork: converge the optional NOSUPERUSER runtime role.
 #
 # Runs AFTER migrations and BEFORE either server process starts, and that order
@@ -131,6 +153,7 @@ wait_for_postgres
 run_migrations
 
 # Converge the runtime role (no-op unless the split is configured)
+ensure_history_window
 ensure_runtime_role
 
 # Start backend in the background

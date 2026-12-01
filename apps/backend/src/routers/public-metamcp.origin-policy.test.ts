@@ -88,7 +88,7 @@ vi.mock("@/utils/logger", () => ({ default: h.logger }));
 
 vi.mock("../db/repositories", () => ({
   oauthRepository: { cleanupExpired: vi.fn().mockResolvedValue(undefined) },
-  toolCallAuditRepository: { pruneOlderThan: vi.fn().mockResolvedValue(0) },
+  toolCallAuditRepository: { pruneRetention: vi.fn().mockResolvedValue(0) },
   endpointsRepository: {
     hasOAuthEnabledEndpoint: vi.fn().mockResolvedValue(true),
     findByName: vi.fn().mockResolvedValue(undefined),

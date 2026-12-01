@@ -121,7 +121,11 @@ describe("migration 0032 — the DDL that makes the window real", () => {
       path.resolve(__dirname, "../../lib/tool-audit-retention.ts"),
       "utf8",
     );
-    expect(retention).toContain("TOOL_AUDIT_RETENTION_FLOOR_DAYS = 30");
+    // The floor IS the immutability window: 30 unless HISTORY_IMMUTABILITY_DAYS
+    // (migration 0049) says otherwise, so it is derived, not a second literal.
+    expect(retention).toContain(
+      "TOOL_AUDIT_RETENTION_FLOOR_DAYS = HISTORY_IMMUTABILITY_DAYS",
+    );
     expect(retention).toContain("TOOL_AUDIT_RETENTION_DEFAULT_DAYS = 90");
 
     // The router must consume the clamped constant rather than re-reading the

@@ -196,6 +196,13 @@ SELECT format(
 --                    rather than partially succeeding. That is exactly the
 --                    grant its retention sweeper needs and nothing beyond it.
 --
+--   history_immutability  SELECT only. Migration 0048 holds the length of the
+--                    gateway_events / tool_call_audit immutability window in
+--                    this one-row table, written at boot by
+--                    ensure-history-window.sh as the owner. If the runtime
+--                    role could write it, the credential that prunes could
+--                    shrink the window it prunes against.
+--
 --                    `to_regclass IS NOT NULL` below remains the guard for a
 --                    database that has not run 0031 yet: an absent table is
 --                    skipped, not an error.
@@ -208,7 +215,8 @@ SELECT format('REVOKE %s ON TABLE %s FROM %I', t.revoked, t.tbl, :'runtime_role'
 FROM (VALUES
     ('public.audit_log',       'UPDATE, DELETE, TRUNCATE'),
     ('public.tool_call_audit', 'UPDATE, TRUNCATE'),
-    ('public.gateway_events',  'UPDATE, TRUNCATE')
+    ('public.gateway_events',  'UPDATE, TRUNCATE'),
+    ('public.history_immutability', 'INSERT, UPDATE, DELETE, TRUNCATE')
 ) AS t(tbl, revoked)
 WHERE to_regclass(t.tbl) IS NOT NULL
 \gexec
@@ -302,6 +310,19 @@ BEGIN
             OR NOT has_table_privilege(v_role, 'public.gateway_events', 'SELECT')
             OR NOT has_table_privilege(v_role, 'public.gateway_events', 'DELETE') THEN
             RAISE EXCEPTION 'runtime role % cannot append to or prune gateway_events', v_role;
+        END IF;
+    END IF;
+
+    IF to_regclass('public.history_immutability') IS NOT NULL THEN
+        IF has_table_privilege(v_role, 'public.history_immutability', 'INSERT')
+            OR has_table_privilege(v_role, 'public.history_immutability', 'UPDATE')
+            OR has_table_privilege(v_role, 'public.history_immutability', 'DELETE')
+            OR has_table_privilege(v_role, 'public.history_immutability', 'TRUNCATE') THEN
+            RAISE EXCEPTION 'runtime role % can still change the history immutability window', v_role;
+        END IF;
+        -- The age-gated DELETE triggers read the window as the invoking role.
+        IF NOT has_table_privilege(v_role, 'public.history_immutability', 'SELECT') THEN
+            RAISE EXCEPTION 'runtime role % cannot read the history immutability window', v_role;
         END IF;
     END IF;
 

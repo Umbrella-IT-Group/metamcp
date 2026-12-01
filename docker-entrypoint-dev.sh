@@ -68,6 +68,17 @@ echo "🛠 Running database migrations (dev)..."
     fi
 )
 
+# Converge the history immutability window (migration 0049) as the owner, before
+# the runtime role loses write access to it. Always runs; see the production
+# entrypoint.
+echo "🕰 Ensuring history immutability window (dev)..."
+if /app/scripts/ensure-history-window.sh; then
+    echo "✅ History immutability window ready"
+else
+    echo "❌ Failed to converge the history immutability window. See logs above."
+    exit 1
+fi
+
 # Converge the optional NOSUPERUSER runtime role — same step, same script and
 # same ordering (after migrations, before the servers) as the production
 # entrypoint.

@@ -1,3 +1,4 @@
+import { HISTORY_IMMUTABILITY_DAYS } from "@/lib/history-immutability";
 import logger from "@/utils/logger";
 
 /**
@@ -5,7 +6,8 @@ import logger from "@/utils/logger";
  * 0019; immutability window from migration 0032).
  *
  * WHY THIS CLAMP EXISTS, and why it is not merely tidiness. Migration 0032
- * refuses a DELETE of any row whose `called_at` is inside 30 days. The pruner
+ * refuses a DELETE of any row whose `called_at` is inside the immutability
+ * window (30 days; configurable via HISTORY_IMMUTABILITY_DAYS since 0049). The pruner
  * issues ONE statement covering everything older than its cutoff, so with
  * retention set between 1 and 29 that statement spans the boundary: the
  * trigger raises on the first in-window row, and the raise rolls back the
@@ -33,8 +35,11 @@ import logger from "@/utils/logger";
  * "forever" is not below 30.
  */
 
-/** Immutability window in migration 0032. Retention can never sit inside it. */
-export const TOOL_AUDIT_RETENTION_FLOOR_DAYS = 30;
+/**
+ * Immutability window of the trigger (0032/0049, 30 days unless
+ * HISTORY_IMMUTABILITY_DAYS says otherwise). Retention can never sit inside it.
+ */
+export const TOOL_AUDIT_RETENTION_FLOOR_DAYS = HISTORY_IMMUTABILITY_DAYS;
 
 export const TOOL_AUDIT_RETENTION_DEFAULT_DAYS = 90;
 
@@ -47,7 +52,10 @@ export const TOOL_AUDIT_RETENTION_DEFAULT_DAYS = 90;
  *
  * Returns `<= 0` unchanged; the caller treats that as "never prune".
  */
-export function resolveToolAuditRetentionDays(raw: string | undefined): number {
+export function resolveToolAuditRetentionDays(
+  raw: string | undefined,
+  floorDays: number = TOOL_AUDIT_RETENTION_FLOOR_DAYS,
+): number {
   if (raw === undefined || raw.trim() === "") {
     return TOOL_AUDIT_RETENTION_DEFAULT_DAYS;
   }
@@ -68,17 +76,17 @@ export function resolveToolAuditRetentionDays(raw: string | undefined): number {
   }
 
   // Checked before the floor, so "retain forever" is never mistaken for an
-  // under-range value and raised to 30, which would start deleting rows on a
+  // under-range value and raised to the floor, which would start deleting rows on a
   // deployment that asked for none to be deleted.
   if (parsed <= 0) {
     return parsed;
   }
 
-  if (parsed < TOOL_AUDIT_RETENTION_FLOOR_DAYS) {
+  if (parsed < floorDays) {
     logger.warn(
-      `[tool-audit] TOOL_AUDIT_RETENTION_DAYS=${parsed} is below the ${TOOL_AUDIT_RETENTION_FLOOR_DAYS}-day immutability window and has been raised to ${TOOL_AUDIT_RETENTION_FLOOR_DAYS}; rows inside that window cannot be deleted, and a prune spanning the boundary would roll back and delete nothing at all (migration 0032)`,
+      `[tool-audit] TOOL_AUDIT_RETENTION_DAYS=${parsed} is below the ${floorDays}-day immutability window (HISTORY_IMMUTABILITY_DAYS) and has been raised to ${floorDays}; rows inside that window cannot be deleted, and a prune spanning the boundary would roll back and delete nothing at all (migration 0032)`,
     );
-    return TOOL_AUDIT_RETENTION_FLOOR_DAYS;
+    return floorDays;
   }
 
   return parsed;

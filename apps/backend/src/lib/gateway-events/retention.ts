@@ -1,4 +1,5 @@
 import { describeDbError } from "@/lib/db-error-summary";
+import { HISTORY_IMMUTABILITY_DAYS } from "@/lib/history-immutability";
 import logger from "@/utils/logger";
 
 /**
@@ -7,9 +8,11 @@ import logger from "@/utils/logger";
  *
  * TWO NUMBERS, AND ONLY ONE OF THEM IS A KNOB.
  *
- * The floor of 30 days is the requirement: at least 30 days of history that
- * cannot be rewritten or quietly trimmed. Migration 0031 enforces it from
- * underneath with an age-gated DELETE trigger, so it is not a policy this
+ * The floor (the immutability window, 30 days unless HISTORY_IMMUTABILITY_DAYS
+ * says otherwise) is the requirement: history that cannot be rewritten or
+ * quietly trimmed. Migration 0031 enforces it from underneath with an
+ * age-gated DELETE trigger (its window is configurable since 0049, see
+ * `lib/history-immutability`), so it is not a policy this
  * module could relax even if it wanted to — a sweep that asked for anything
  * inside the window would raise rather than delete. Clamping here means the
  * application never asks.
@@ -18,7 +21,7 @@ import logger from "@/utils/logger";
  * default 90), because this table is high-volume operational history and a
  * deployment with a chatty estate has a legitimate reason to keep less of it.
  * What it does not have is a reason to keep less than the floor, so a value
- * below 30 is clamped UP with a WARN rather than honoured or rejected:
+ * below the floor is clamped UP with a WARN rather than honoured or rejected:
  * refusing to boot over a log-retention setting would be a worse failure than
  * keeping more history than asked, and honouring it silently would let a
  * config typo quietly delete the guarantee.
@@ -27,11 +30,11 @@ import logger from "@/utils/logger";
  * "retain forever". There is no such value here. Zero and negative numbers
  * clamp to the floor like any other under-range value, because "keep forever"
  * on a table with this write rate is an unbounded-growth setting, and the one
- * thing the floor must not permit is a way to end up with LESS than 30 days.
+ * thing the floor must not permit is a way to end up with LESS than the floor.
  */
 
-/** Immutability window in migration 0031. Retention can never go below it. */
-export const GATEWAY_EVENTS_RETENTION_FLOOR_DAYS = 30;
+/** Immutability window of the trigger (0031/0049). Retention can never go below it. */
+export const GATEWAY_EVENTS_RETENTION_FLOOR_DAYS = HISTORY_IMMUTABILITY_DAYS;
 
 export const GATEWAY_EVENTS_RETENTION_DEFAULT_DAYS = 90;
 
@@ -44,6 +47,7 @@ export const GATEWAY_EVENTS_RETENTION_DEFAULT_DAYS = 90;
  */
 export function resolveGatewayEventsRetentionDays(
   raw: string | undefined,
+  floorDays: number = GATEWAY_EVENTS_RETENTION_FLOOR_DAYS,
 ): number {
   if (raw === undefined || raw.trim() === "") {
     return GATEWAY_EVENTS_RETENTION_DEFAULT_DAYS;
@@ -65,11 +69,11 @@ export function resolveGatewayEventsRetentionDays(
     return GATEWAY_EVENTS_RETENTION_DEFAULT_DAYS;
   }
 
-  if (parsed < GATEWAY_EVENTS_RETENTION_FLOOR_DAYS) {
+  if (parsed < floorDays) {
     logger.warn(
-      `[gateway-events] GATEWAY_EVENTS_RETENTION_DAYS=${parsed} is below the ${GATEWAY_EVENTS_RETENTION_FLOOR_DAYS}-day immutability window and has been raised to ${GATEWAY_EVENTS_RETENTION_FLOOR_DAYS}; rows inside that window cannot be deleted (migration 0031)`,
+      `[gateway-events] GATEWAY_EVENTS_RETENTION_DAYS=${parsed} is below the ${floorDays}-day immutability window (HISTORY_IMMUTABILITY_DAYS) and has been raised to ${floorDays}; rows inside that window cannot be deleted (migration 0031)`,
     );
-    return GATEWAY_EVENTS_RETENTION_FLOOR_DAYS;
+    return floorDays;
   }
 
   return parsed;
@@ -93,7 +97,7 @@ async function resolvePruner(): Promise<GatewayEventsPruner | null> {
     const { gatewayEventsRepository } = await import(
       "../../db/repositories/gateway-events.repo"
     );
-    pruner = (days) => gatewayEventsRepository.pruneOlderThan(days);
+    pruner = (days) => gatewayEventsRepository.pruneRetention(days);
   } catch {
     pruner = null;
   }
