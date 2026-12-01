@@ -6,7 +6,9 @@
  * packages:write and id-token:write, or shift the deployed image out from
  * under a digest nobody reviewed. So every `uses:` in .github/workflows is
  * pinned to a full 40-char commit SHA, the root Dockerfile base image is
- * pinned to a sha256 digest, and its Node install names an exact version.
+ * pinned to a sha256 digest, and its Node install names an exact version,
+ * one at or above its major's CVE-2026-111497 fixed build, that every CI
+ * setup-node step, the dev images and backend's @types/node agree with.
  * This reads those files from source and fails the moment any of them drifts
  * back to a moving reference, including in a workflow added later. Same
  * source-reading technique as the cors() call-site guard in
@@ -90,11 +92,111 @@ describe("supply-chain pinning", () => {
 
   it("pins the Dockerfile Node install to an exact version", () => {
     const dockerfile = readFileSync(DOCKERFILE, "utf8");
-    // Bare `apt-get install -y nodejs` takes whatever 20.x is current at
-    // build time; the pinned form names the nodesource version explicitly.
+    // Bare `apt-get install -y nodejs` takes whatever release of the major
+    // is current at build time; the pinned form names the nodesource
+    // version explicitly.
     expect(dockerfile, "Dockerfile installs a floating nodejs").toMatch(
       /apt-get install -y nodejs=\d+\.\d+\.\d+/,
     );
+  });
+
+  describe("the Node the image ships", () => {
+    // Node 20 reached end of life on 2026-04-30 and carries CVE-2026-111497
+    // (the Brotli decoder bundled in the binary, reachable through Express 5's
+    // request-body decompression and fetch() response decoding) with no 20.x
+    // fix (#284). A supported line is only acceptable at or above the build
+    // that fixed it. A major missing from this table fails until someone looks
+    // up its fixed build and adds it, so moving to a new major is a reviewed
+    // step rather than a silent one.
+    const FIXED_FLOOR_BY_MAJOR: Record<number, [number, number, number]> = {
+      22: [22, 23, 4],
+      24: [24, 22, 1],
+      26: [26, 12, 1],
+    };
+
+    function pinnedNode(): [number, number, number] {
+      const dockerfile = readFileSync(DOCKERFILE, "utf8");
+      const m = dockerfile.match(
+        /apt-get install -y nodejs=(\d+)\.(\d+)\.(\d+)-\d+nodesource\d+/,
+      );
+      if (!m) throw new Error("Dockerfile has no pinned nodesource nodejs");
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    }
+
+    function atLeast(
+      v: [number, number, number],
+      floor: [number, number, number],
+    ): boolean {
+      for (let i = 0; i < 3; i++) {
+        if (v[i] !== floor[i]) return v[i] > floor[i];
+      }
+      return true;
+    }
+
+    it("is a supported line at or above its CVE-2026-111497 fixed build", () => {
+      const version = pinnedNode();
+      const floor = FIXED_FLOOR_BY_MAJOR[version[0]];
+      if (!floor) {
+        throw new Error(
+          `Dockerfile pins Node ${version.join(".")}, a major with no known fixed build (EOL or not yet reviewed)`,
+        );
+      }
+      expect(
+        atLeast(version, floor),
+        `Dockerfile pins Node ${version.join(".")}, below the fixed ${floor.join(".")}`,
+      ).toBe(true);
+    });
+
+    it("adds the nodesource repository for the same major it pins", () => {
+      // setup_<major>.x adds the apt source; a pin from another major would
+      // fail the build, and a mismatch in the dev images would hand
+      // developers a different runtime than the gateway runs.
+      const [major] = pinnedNode();
+      for (const rel of [
+        "Dockerfile",
+        "Dockerfile.dev",
+        ".devcontainer/Dockerfile",
+      ]) {
+        const source = readFileSync(path.join(REPO_ROOT, rel), "utf8");
+        const setups = [...source.matchAll(/nodesource\.com\/setup_(\d+)\.x/g)];
+        expect(setups.length, `${rel} has no nodesource setup line`).toBe(1);
+        expect(
+          Number(setups[0][1]),
+          `${rel} adds nodesource setup_${setups[0][1]}.x, the image pins Node ${major}`,
+        ).toBe(major);
+      }
+    });
+
+    it("is the exact Node every CI setup-node step runs", () => {
+      // CI exists to catch what the image would hit, so it runs the same
+      // build rather than whatever the newest release of a major is that day.
+      const pinned = pinnedNode().join(".");
+      const versions: { file: string; version: string }[] = [];
+      for (const file of workflowFiles()) {
+        const source = readFileSync(path.join(WORKFLOWS_DIR, file), "utf8");
+        for (const m of source.matchAll(/^\s*node-version:\s*(\S+)/gm)) {
+          versions.push({ file, version: m[1].replace(/^["']|["']$/g, "") });
+        }
+      }
+      expect(versions.length).toBeGreaterThanOrEqual(3);
+      for (const { file, version } of versions) {
+        expect(version, `${file}: setup-node runs Node ${version}`).toBe(
+          pinned,
+        );
+      }
+    });
+
+    it("is the major the backend's @types/node describes", () => {
+      const [major] = pinnedNode();
+      const pkg = JSON.parse(
+        readFileSync(path.join(REPO_ROOT, "apps/backend/package.json"), "utf8"),
+      ) as { devDependencies?: Record<string, string> };
+      const range = pkg.devDependencies?.["@types/node"] ?? "";
+      expect(
+        range,
+        `apps/backend @types/node is ${range}, the image runs Node ${major}`,
+      ).toMatch(new RegExp(`^\\^${major}\\.`));
+    });
   });
 
   it("watches the docker ecosystem in dependabot so digests get bump PRs", () => {

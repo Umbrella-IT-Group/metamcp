@@ -55,9 +55,10 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # Matches the Node the Dockerfile installs (nodesource setup_20.x),
-          # so a type or runtime error CI catches is one the image would hit.
-          node-version: 20
+          # The exact Node build the Dockerfile installs (nodesource
+          # nodejs=24.22.3), so a type or runtime error CI catches is one the
+          # image would hit. supply-chain-pinning.test.ts fails if they drift.
+          node-version: 24.22.3
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
@@ -148,7 +149,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: 24.22.3
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
