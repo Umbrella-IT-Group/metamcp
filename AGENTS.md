@@ -23,7 +23,7 @@ pnpm -C apps/frontend test
 pnpm check-types
 ```
 
-`pnpm lint` is advisory, not part of CI. Tests and docs land in the same change as the code. One concern per pull request. Every workflow `uses:` stays pinned to a commit SHA and the Dockerfile base image to a digest; a test guards this. No secrets or internal hostnames in code, comments, tests or commit messages. A change to the fork's behavior gets a row at the bottom of the patch table in `UMBRELLA_FORK.md` (newest last), with its pull request number once it has one.
+`pnpm lint` is advisory, not part of CI. Tests and docs land in the same change as the code. One concern per pull request. Every workflow `uses:` stays pinned to a commit SHA and the Dockerfile base image to a digest; a test guards this. No secrets or internal hostnames in code, comments, tests or commit messages. A change to the fork's behavior gets a row at the bottom of the patch table in `UMBRELLA_FORK.md` (newest last), with its pull request number once it has one. A change that stops an existing install working, or makes it need a setting it did not need before, also gets a row in [`UPGRADING.md`](UPGRADING.md) (newest last), and the variable it names goes in `example.env`; a test fails when a row has no dated fork PR in the patch table or names a variable `example.env` does not document.
 
 ## Ask before you build
 
