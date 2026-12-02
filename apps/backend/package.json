@@ -32,7 +32,7 @@
     "basic-auth": "^2.0.1",
     "better-auth": "1.7.17",
     "cors": "^2.8.5",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.0",
     "dotenv": "^16.5.0",
     "drizzle-kit": "^0.31.4",
     "drizzle-orm": "^0.45.2",
