@@ -1,7 +1,49 @@
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { isJSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";
+import {
+  isJSONRPCErrorResponse,
+  isJSONRPCNotification,
+  isJSONRPCRequest,
+  isJSONRPCResultResponse,
+} from "@modelcontextprotocol/sdk/types.js";
 
 import logger from "@/utils/logger";
+
+import {
+  CallerContext,
+  getCallerContext,
+} from "./metamcp/caller-context-store";
+import {
+  beginRelayedToolCallAudit,
+  RELAY_CLOSED_CODE,
+  type RelayedToolCallAudit,
+} from "./metamcp/metamcp-middleware/auditing.functional";
+
+/**
+ * Turns on the tool-call audit for a relay (`routers/mcp-proxy/server.ts`).
+ * The relay only pumps JSON-RPC between the admin's browser and one server, so
+ * it records the outcome of each `tools/call` it sees (see
+ * `beginRelayedToolCallAudit`).
+ */
+export interface RelayAuditOptions {
+  /** The `server_name` of every row: the server the page is connected to. */
+  serverName: string;
+  /**
+   * The signed-in admin, resolved when the session was opened. A request that
+   * runs inside its own caller scope (`runWithCallerContext`) is attributed
+   * from that scope instead, so the request id is the call's own; this is the
+   * fallback for a message that arrives outside any.
+   */
+  fallbackCaller?: CallerContext;
+}
+
+/**
+ * Most calls awaiting an answer that one relay session tracks. A call beyond
+ * this is still audited, at once, with an unknown outcome, so the map cannot
+ * grow without bound and no call goes unrecorded.
+ */
+export const MAX_PENDING_AUDITED_CALLS = 1024;
+
+const pendingKey = (id: string | number): string => `${typeof id}:${id}`;
 
 function onClientError(error: Error) {
   // Don't log "Not connected" errors as they're expected when connections close
@@ -34,11 +76,69 @@ export default function mcpProxy({
   transportToClient,
   transportToServer,
   onCleanup,
+  audit,
 }: {
   transportToClient: Transport;
   transportToServer: Transport;
   onCleanup?: () => Promise<void> | void;
+  audit?: RelayAuditOptions;
 }) {
+  // Calls forwarded to the server and not yet answered, by JSON-RPC id. The
+  // id is unique among a client's in-flight requests, so it pairs the server's
+  // answer with its call; the same id on two different sessions never meets,
+  // because each relay has its own map.
+  const pendingAudits = new Map<string, RelayedToolCallAudit>();
+
+  const auditToolCall = (
+    message: Parameters<NonNullable<Transport["onmessage"]>>[0],
+  ): void => {
+    if (!audit || !isJSONRPCRequest(message) || message.method !== "tools/call")
+      return;
+    const params = message.params as
+      | { name?: unknown; arguments?: unknown }
+      | undefined;
+    // A call with no usable tool name is a malformed request the server will
+    // refuse; there is no tool to attribute it to.
+    if (typeof params?.name !== "string") return;
+    const key = pendingKey(message.id);
+    // A client that reuses an id still waiting for its answer has abandoned
+    // the first call: its outcome can no longer be told.
+    pendingAudits.get(key)?.settle({ kind: "closed" });
+    pendingAudits.delete(key);
+    const record = beginRelayedToolCallAudit({
+      serverName: audit.serverName,
+      toolName: params.name,
+      args: params.arguments,
+      sessionId: transportToClient.sessionId,
+      caller: getCallerContext() ?? audit.fallbackCaller,
+    });
+    if (pendingAudits.size >= MAX_PENDING_AUDITED_CALLS) {
+      record.settle({ kind: "closed" });
+      return;
+    }
+    pendingAudits.set(key, record);
+  };
+
+  const settleAuditFor = (
+    id: string | number,
+    outcome: Parameters<RelayedToolCallAudit["settle"]>[0],
+  ): void => {
+    const key = pendingKey(id);
+    const record = pendingAudits.get(key);
+    if (!record) return;
+    pendingAudits.delete(key);
+    record.settle(outcome);
+  };
+
+  // The session ended with calls unanswered: each gets its row with an
+  // unknown outcome (the server may have run it). Idempotent.
+  const settleAllAudits = (): void => {
+    for (const record of pendingAudits.values()) {
+      record.settle({ kind: "closed" });
+    }
+    pendingAudits.clear();
+  };
+
   let transportToClientClosed = false;
   let transportToServerClosed = false;
   let cleanupCalled = false;
@@ -83,16 +183,39 @@ export default function mcpProxy({
     }
 
     await Promise.allSettled(promises);
+    settleAllAudits();
     await triggerCleanup();
   };
 
   transportToClient.onmessage = (message) => {
+    // A client that cancels a call it is waiting on has decided to stop; the
+    // server may or may not have finished, so the row says the outcome is
+    // unknown, as the namespace path does.
+    if (
+      audit &&
+      isJSONRPCNotification(message) &&
+      message.method === "notifications/cancelled"
+    ) {
+      const requestId = (message.params as { requestId?: unknown } | undefined)
+        ?.requestId;
+      if (typeof requestId === "string" || typeof requestId === "number") {
+        settleAuditFor(requestId, { kind: "cancelled" });
+      }
+    }
+
     // Check if server transport is still connected before sending
     if (transportToServerClosed) {
       logger.debug("Ignoring message to closed server transport");
+      // A call that arrives after the server side closed is never sent, so it
+      // is recorded as a failure without the unknown-outcome marker.
+      if (audit && isJSONRPCRequest(message)) {
+        auditToolCall(message);
+        settleAuditFor(message.id, { kind: "error", code: RELAY_CLOSED_CODE });
+      }
       return;
     }
 
+    auditToolCall(message);
     transportToServer.send(message).catch(async (error) => {
       // Handle connection closed errors gracefully
       if (error?.message && error.message.includes("Not connected")) {
@@ -101,6 +224,11 @@ export default function mcpProxy({
         );
         await closeAllTransports();
         return;
+      }
+
+      // The call never reached the server (or its answer is this error).
+      if (isJSONRPCRequest(message)) {
+        settleAuditFor(message.id, { kind: "error", code: -32001 });
       }
 
       // Send error response back to client if it was a request (has id) and connection is still open
@@ -134,6 +262,19 @@ export default function mcpProxy({
       reportedServerSession = true;
     }
 
+    // The server's answer to an audited call is its outcome, recorded
+    // whether or not the browser is still there to read it.
+    if (audit) {
+      if (isJSONRPCResultResponse(message)) {
+        settleAuditFor(message.id, { kind: "result", result: message.result });
+      } else if (isJSONRPCErrorResponse(message) && message.id !== undefined) {
+        settleAuditFor(message.id, {
+          kind: "error",
+          code: message.error?.code,
+        });
+      }
+    }
+
     // Check if client transport is still connected before sending
     if (transportToClientClosed) {
       logger.debug("Ignoring message to closed client transport");
@@ -155,6 +296,7 @@ export default function mcpProxy({
 
   transportToClient.onclose = async () => {
     logger.debug("Client transport closed");
+    settleAllAudits();
     if (!transportToClientClosed) {
       transportToClientClosed = true;
       if (!transportToServerClosed) {
@@ -167,6 +309,7 @@ export default function mcpProxy({
 
   transportToServer.onclose = async () => {
     logger.debug("Server transport closed");
+    settleAllAudits();
     if (!transportToServerClosed) {
       transportToServerClosed = true;
       if (!transportToClientClosed) {

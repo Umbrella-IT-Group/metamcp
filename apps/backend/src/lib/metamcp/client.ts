@@ -11,6 +11,7 @@ import { ServerParameters } from "@repo/zod-types";
 
 import logger from "@/utils/logger";
 
+import { redactDiagnosticText } from "../diagnostic-redaction";
 import {
   isM365BrokerError,
   isPerUserBrokerError,
@@ -475,11 +476,16 @@ export const createMetaMcpClient = (
     if ((transport as ProcessManagedStdioTransport).stderr) {
       const stderrStream = (transport as ProcessManagedStdioTransport).stderr;
 
+      // The child's stderr is text no part of this gateway wrote, and a
+      // server routinely prints its own configuration or a failing request
+      // there. Credential-shaped text is replaced before the line reaches the
+      // Live Logs ring, the console logger or `gateway_events`: all three are
+      // fed by `addLog`, so redacting at this one call is what covers them.
       stderrStream?.on("data", (chunk: Buffer) => {
         metamcpLogStore.addLog(
           serverParams.name,
           "error",
-          chunk.toString().trim(),
+          redactDiagnosticText(chunk.toString().trim()),
         );
       });
 
@@ -488,7 +494,7 @@ export const createMetaMcpClient = (
           serverParams.name,
           "error",
           "stderr error",
-          error,
+          redactDiagnosticText(error.message),
         );
       });
     }

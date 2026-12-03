@@ -6,6 +6,7 @@ import logger from "@/utils/logger";
 import { backendErrorForLogging } from "../../../lib/metamcp/backend-auth-rejection";
 import { isBackendUnavailableError } from "../../../lib/metamcp/backend-unavailable";
 import { resolveCallerContext } from "../../../lib/metamcp/caller-context";
+import { callerFacingBackendMessage } from "../../../lib/metamcp/caller-facing-error";
 import { resolveClientIdentity } from "../../../lib/metamcp/consumer-identity-resolver";
 import { metaMcpServerPool } from "../../../lib/metamcp/metamcp-server-pool";
 import { createMiddlewareEnabledHandlers } from "./handlers";
@@ -123,9 +124,14 @@ export const executeToolWithMiddleware = async (
         });
       }
 
+      // A transport failure or an upstream 401, 403 or 5xx answer is replaced
+      // by fixed text and its status class; the raw text is in the log above.
+      // A backend's own JSON-RPC answer (a validation refusal, a not-found)
+      // and the gateway's own errors keep their text: agents read it to
+      // correct the next call. The status stays 500 either way.
       return res.status(500).json({
         error: "Tool execution failed",
-        message: error.message,
+        message: callerFacingBackendMessage(error) ?? error.message,
         ...(error instanceof McpError &&
         typeof error.data === "object" &&
         error.data !== null &&
