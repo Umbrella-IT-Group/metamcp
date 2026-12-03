@@ -82,7 +82,7 @@ export const createEndpointsRouter = (
 
     // Protected: Get single endpoint by UUID
     get: protectedProcedure
-      .input(z.object({ uuid: z.string() }))
+      .input(z.object({ uuid: z.string().uuid() }))
       .output(GetEndpointResponseSchema)
       .query(async ({ input, ctx }) => {
         return await implementations.get(input, ctx.user.id);
@@ -102,7 +102,7 @@ export const createEndpointsRouter = (
 
     // Admin only: Delete endpoint
     delete: adminProcedure
-      .input(z.object({ uuid: z.string() }))
+      .input(z.object({ uuid: z.string().uuid() }))
       .output(DeleteEndpointResponseSchema)
       .mutation(async ({ input, ctx }) => {
         return await implementations.delete(

@@ -183,7 +183,7 @@ export const GetEndpointResponseSchema = z.object({
 });
 
 export const UpdateEndpointRequestSchema = z.object({
-  uuid: z.string(),
+  uuid: z.string().uuid(),
   name: z
     .string()
     .min(1, "validation:endpointName.required")
@@ -215,7 +215,7 @@ export const UpdateEndpointResponseSchema = z.object({
 });
 
 export const DeleteEndpointRequestSchema = z.object({
-  uuid: z.string(),
+  uuid: z.string().uuid(),
 });
 
 export const DeleteEndpointResponseSchema = z.object({

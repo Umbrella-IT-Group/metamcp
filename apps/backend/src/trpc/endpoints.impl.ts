@@ -11,6 +11,7 @@ import {
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
+import { clientSafeMessage } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
@@ -21,6 +22,7 @@ import {
   namespacesRepository,
 } from "../db/repositories";
 import { endpointGateRepository } from "../db/repositories/endpoint-gate.repo";
+import { OwnershipRefusal } from "../db/repositories/ownership-invariant";
 import { EndpointsSerializer } from "../db/serializers";
 import { emitAdminEvent } from "../lib/audit/admin-event";
 import { AdminRuleRefusal, withAdminAuditTx } from "../lib/audit/admin-write";
@@ -31,11 +33,13 @@ import {
 import {
   ENDPOINT_GATE_REFUSALS,
   type EndpointGateRule,
+  endpointUpdateLoosensAccess,
   isOwnRecentRestriction,
   judgeEndpointAuthPosture,
   judgeEndpointCreate,
   judgeEndpointMove,
 } from "../lib/endpoint-namespace-gate";
+import { logRefusal } from "./refusal-log";
 import { topologyRemovalImplementations } from "./topology-removal.impl";
 
 const apiKeysRepository = new ApiKeysRepository();
@@ -183,6 +187,15 @@ export const endpointsImplementations = {
           await endpointGateRepository.lockNamespaces(tx, [
             input.namespaceUuid,
           ]);
+          // The namespace as it is now, locked FOR SHARE: a public endpoint
+          // over a namespace that is private (or became private since the
+          // read above) is refused, and a namespace being made private waits
+          // for this endpoint to commit (ownership-invariant).
+          await endpointGateRepository.lockNamespaceForEndpoint(tx, {
+            namespaceUuid: input.namespaceUuid,
+            endpointIsPublic: isPublicEndpoint,
+            callerUserId: userId,
+          });
           // The admin-plane auth rule, on the posture this create stores.
           const authRule = judgeEndpointAuthPosture({
             adminPlane: Boolean(actor?.admin_plane),
@@ -309,7 +322,7 @@ export const endpointsImplementations = {
               // Since migration 0034 this is also the ONLY mint path here (the
               // branch that reused an existing key is gone, because no stored
               // key can be read back), so nothing else can supply the token.
-              mcpServerWarning = `The endpoint was created, but its companion MCP server was not: minting its API key failed (${apiKeyError instanceof Error ? apiKeyError.message : "unknown error"}). Create the MCP server manually, or retry with an API key you mint yourself.`;
+              mcpServerWarning = `The endpoint was created, but its companion MCP server was not: minting its API key failed (${clientSafeMessage(apiKeyError, "unknown error")}). Create the MCP server manually, or retry with an API key you mint yourself.`;
             }
           }
 
@@ -333,7 +346,7 @@ export const endpointsImplementations = {
           // would be the worse trade. But the caller is told, because a
           // silently absent MCP server is indistinguishable from one they
           // simply cannot find.
-          mcpServerWarning = `The endpoint was created, but its companion MCP server was not: ${mcpError instanceof Error ? mcpError.message : "unknown error"}.`;
+          mcpServerWarning = `The endpoint was created, but its companion MCP server was not: ${clientSafeMessage(mcpError, "unknown error")}.`;
         }
       }
 
@@ -348,11 +361,17 @@ export const endpointsImplementations = {
       // caller as itself, never as `success: false` inside an HTTP 200, which
       // a caller's tooling cannot tell from an unknown outcome.
       if (error instanceof TRPCError) throw error;
+      if (error instanceof OwnershipRefusal) {
+        logRefusal(error, "an endpoint create");
+        return {
+          success: false as const,
+          message: clientSafeMessage(error),
+        };
+      }
       logger.error("Error creating endpoint:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -495,8 +514,7 @@ export const endpointsImplementations = {
       logger.error("Error deleting endpoint:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -627,6 +645,13 @@ export const endpointsImplementations = {
             input.namespaceUuid.toLowerCase();
           if (isMove) {
             const isPublic = locked.user_id === null;
+            // The namespace the endpoint moves to, as it is now, locked FOR
+            // SHARE after the endpoint row; the owner is the locked row's.
+            await endpointGateRepository.lockNamespaceForEndpoint(tx, {
+              namespaceUuid: input.namespaceUuid,
+              endpointIsPublic: isPublic,
+              callerUserId: userId,
+            });
             const restrictedSibling =
               await endpointGateRepository.restrictedSiblingExists(
                 tx,
@@ -703,6 +728,9 @@ export const endpointsImplementations = {
             enable_api_key_auth: input.enableApiKeyAuth,
             require_scoped_api_key: requireScopedApiKey,
             enable_oauth: input.enableOauth,
+            // Whether the write opened the endpoint, from the locked row and
+            // the row written: what the change budget classes the update by.
+            access_loosened: endpointUpdateLoosensAccess(previous, updated),
             // The previous and new value of every field this write changed
             // (a move included, as `namespace_uuid`), read under the
             // endpoint's row lock.
@@ -718,11 +746,17 @@ export const endpointsImplementations = {
     } catch (error) {
       // See create: a coded refusal reaches the caller as itself.
       if (error instanceof TRPCError) throw error;
+      if (error instanceof OwnershipRefusal) {
+        logRefusal(error, "an endpoint update");
+        return {
+          success: false as const,
+          message: clientSafeMessage(error),
+        };
+      }
       logger.error("Error updating endpoint:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },

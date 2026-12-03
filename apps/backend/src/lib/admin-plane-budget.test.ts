@@ -195,7 +195,14 @@ describe("the class of a change", () => {
     ["endpoint.create", { restricted: "true" }, "loosen"],
     ["endpoint.create", { restricted: 1 }, "loosen"],
     ["endpoint.create", { restricted: {} }, "loosen"],
+    // An endpoint update is an ordinary change unless its own evidence says it
+    // opened the endpoint; missing, false or any other value is not evidence.
     ["endpoint.update", undefined, "change"],
+    ["endpoint.update", {}, "change"],
+    ["endpoint.update", { access_loosened: false }, "change"],
+    ["endpoint.update", { access_loosened: true }, "loosen"],
+    ["endpoint.update", { access_loosened: "true" }, "change"],
+    ["endpoint.update", { access_loosened: 1 }, "change"],
   ] as const)("counts %s %j as %s", (action, detail, expected) => {
     expect(budgetClassOf(action, detail as never)).toBe(expected);
   });
@@ -262,6 +269,32 @@ describe("what the sync scope can do within its budget", () => {
 });
 
 describe("openBudget and judgeBudgetClass", () => {
+  it("never spends the loosen allowance on an endpoint update that opened nothing, however often it repeats", () => {
+    // The operator spends a loosen slot only when the update opens access.
+    const config = adminPlaneBudgetConfig();
+    const spent = {
+      counts: {
+        total: 0,
+        loosen: config.operator.loosen,
+        grant: 0,
+        destroy: 0,
+      },
+      config,
+    };
+    const noop = budgetClassOf("endpoint.update", { access_loosened: false });
+    expect(noop).toBe("change");
+    for (let repeat = 0; repeat < 200; repeat++) {
+      expect(() =>
+        judgeBudgetClass(operatorActor, spent, noop, false),
+      ).not.toThrow();
+    }
+    const opened = budgetClassOf("endpoint.update", { access_loosened: true });
+    expect(opened).toBe("loosen");
+    expect(() => judgeBudgetClass(operatorActor, spent, opened, false)).toThrow(
+      AdminPlaneBudgetExceeded,
+    );
+  });
+
   it("does nothing for an actor without admin-plane provenance", async () => {
     const { tx } = fakeTx({ total: 0, loosen: 0, destroy: 0 });
     expect(

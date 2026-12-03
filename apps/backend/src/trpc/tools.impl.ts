@@ -7,6 +7,7 @@ import {
 } from "@repo/zod-types";
 import { z } from "zod";
 
+import { clientSafeMessage } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
@@ -108,7 +109,7 @@ export const toolsImplementations = {
       return {
         success: false as const,
         count: 0,
-        error: error instanceof Error ? error.message : "Internal server error",
+        error: clientSafeMessage(error),
       };
     }
   },
@@ -187,7 +188,7 @@ export const toolsImplementations = {
       return {
         success: false as const,
         count: 0,
-        error: error instanceof Error ? error.message : "Internal server error",
+        error: clientSafeMessage(error),
       };
     }
   },

@@ -68,6 +68,7 @@ export type MintRule =
   | "ip_policy_disabled"
   | "ip_policy_change_shape"
   | "ip_policy_change_too_wide"
+  | "ip_policy_change_wider"
   | "name_invalid"
   | "name_taken"
   | "name_admin_plane";
@@ -153,6 +154,13 @@ export const MINT_REFUSALS: Readonly<
     code: "BAD_REQUEST",
     message:
       "allowed_cidrs holds an entry wider than IPv4 /24 or IPv6 /48 (IPv4-mapped IPv6 is counted at its IPv4 width). A data-plane key's list is widened in the admin UI.",
+  },
+  // The narrowing-only rule for a data-plane key whose reach is not one
+  // person's own: a public key, an acts-as key, or a key an administrator owns.
+  ip_policy_change_wider: {
+    code: "FORBIDDEN",
+    message:
+      "An admin-plane API key can change the IP policy of a public key, an acts-as key or a key owned by an administrator only to a policy that admits no address the current policy does not. Widening it is done in the admin UI.",
   },
   name_invalid: {
     code: "BAD_REQUEST",

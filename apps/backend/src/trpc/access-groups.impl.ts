@@ -18,6 +18,7 @@ import {
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
+import { clientSafeMessage } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
@@ -275,8 +276,7 @@ export const accessGroupsImplementations = {
       logger.error("Error creating access group:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -337,8 +337,7 @@ export const accessGroupsImplementations = {
       logger.error("Error updating access group:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -410,8 +409,7 @@ export const accessGroupsImplementations = {
       logger.error("Error deleting access group:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -476,8 +474,7 @@ export const accessGroupsImplementations = {
       logger.error("Error adding access group member:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -535,8 +532,7 @@ export const accessGroupsImplementations = {
       );
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -603,8 +599,7 @@ export const accessGroupsImplementations = {
       );
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -659,8 +654,7 @@ export const accessGroupsImplementations = {
       );
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -780,8 +774,7 @@ export const accessGroupsImplementations = {
       );
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },

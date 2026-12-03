@@ -136,7 +136,7 @@ export const createNamespacesRouter = (
 
     // Protected: Get single namespace by UUID
     get: protectedProcedure
-      .input(z.object({ uuid: z.string() }))
+      .input(z.object({ uuid: z.string().uuid() }))
       .output(GetNamespaceResponseSchema)
       .query(async ({ input, ctx }) => {
         return await implementations.get(
@@ -168,7 +168,7 @@ export const createNamespacesRouter = (
 
     // Admin only: Delete namespace
     delete: adminProcedure
-      .input(z.object({ uuid: z.string() }))
+      .input(z.object({ uuid: z.string().uuid() }))
       .output(DeleteNamespaceResponseSchema)
       .mutation(async ({ input, ctx }) => {
         return await implementations.delete(

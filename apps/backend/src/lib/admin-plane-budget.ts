@@ -258,7 +258,16 @@ const ACTION_CLASSES: Readonly<
   // accepts; a restricted one serves administrators and mapped groups only.
   "endpoint.create": (detail) =>
     detail.restricted === true ? "change" : "loosen",
-  "endpoint.update": "change",
+  // An update counts as loosening only when its own evidence says it opened
+  // the endpoint: a move to another namespace, or an auth flag moved to its
+  // more permissive value (endpointUpdateLoosensAccess). The rename, the
+  // rate-limit edit and a routine re-save of unchanged values are ordinary
+  // changes, leaving the operator's loosen allowance for changes that open
+  // access. A row with no such evidence reads
+  // as an ordinary change, unlike the other detail-keyed entries: the rule is
+  // that an update never counts as loosening on a guess.
+  "endpoint.update": (detail) =>
+    detail.access_loosened === true ? "loosen" : "change",
   // Turning the gate off opens the endpoint to every caller of its auth mode.
   "endpoint.restricted.set": (detail) =>
     detail.restricted === false ? "loosen" : "tighten",

@@ -1,6 +1,7 @@
 import type { AuditActor } from "@repo/trpc";
 import { TRPCError } from "@trpc/server";
 
+import { ClientSafeError } from "@/lib/client-safe-error";
 import logger from "@/utils/logger";
 
 import { recordAuditInTransaction } from "../../db/repositories/audit-log-tx";
@@ -45,7 +46,7 @@ export const ADMIN_AUDIT_WRITE_FAILED_MESSAGE =
   "The change was not applied because its audit record could not be written.";
 
 /** Thrown when the audit row could not be written; the write is rolled back. */
-export class AdminAuditWriteError extends Error {
+export class AdminAuditWriteError extends ClientSafeError {
   constructor() {
     super(ADMIN_AUDIT_WRITE_FAILED_MESSAGE);
     this.name = "AdminAuditWriteError";

@@ -12,6 +12,8 @@
  * metadata-only update.
  */
 
+import { ClientSafeError } from "@/lib/client-safe-error";
+
 /**
  * The fixed sentence of the refusal. It names no server and no owner. It keeps
  * the two phrases the admin UI reads to flag the name field ("already exists"
@@ -22,7 +24,7 @@ export const SERVER_NAME_TAKEN_MESSAGE =
   "A server with that name already exists. Server names must be unique within an owner scope. Choose a different name.";
 
 /** Thrown inside the write's transaction, which the caller then rolls back. */
-export class ServerNameTakenError extends Error {
+export class ServerNameTakenError extends ClientSafeError {
   constructor() {
     super(SERVER_NAME_TAKEN_MESSAGE);
     this.name = "ServerNameTakenError";

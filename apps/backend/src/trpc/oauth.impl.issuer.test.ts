@@ -24,12 +24,18 @@ vi.mock("@/utils/logger", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-const { rows, upsertCalls } = vi.hoisted(() => ({
+const { rows, upsertCalls, servers } = vi.hoisted(() => ({
   rows: new Map<string, Record<string, unknown>>(),
   upsertCalls: [] as Array<Record<string, unknown>>,
+  servers: new Map<string, { uuid: string; user_id: string | null }>(),
 }));
 
 vi.mock("../db/repositories", () => ({
+  // TEST-EDIT (server rule): get and upsert read the server first, and apply
+  // the rule `mcpServers.get` applies (public, or the caller's own).
+  mcpServersRepository: {
+    findByUuid: async (uuid: string) => servers.get(uuid),
+  },
   oauthSessionsRepository: {
     findByMcpServerUuid: async (uuid: string) => rows.get(uuid),
     upsert: async (input: Record<string, unknown>) => {
@@ -66,6 +72,8 @@ const caller = createOAuthRouter(oauthImplementations).createCaller({
 beforeEach(() => {
   rows.clear();
   upsertCalls.length = 0;
+  servers.clear();
+  servers.set(SERVER_UUID, { uuid: SERVER_UUID, user_id: null });
 });
 
 describe("oauth.upsert / oauth.get keep the issuer stamp", () => {
@@ -143,5 +151,84 @@ describe("oauth.upsert / oauth.get keep the issuer stamp", () => {
       access_token: "access-legacy",
       token_type: "Bearer",
     });
+  });
+});
+
+/**
+ * `oauth.get` and `oauth.upsert` read and write the upstream credentials of a
+ * server, so they apply the rule `mcpServers.get` applies: the server must
+ * exist and be public or the caller's own. Another administrator's private
+ * server is refused on both, with nothing read or written.
+ */
+describe("oauth.get / oauth.upsert apply the public-or-owned server rule", () => {
+  const PRIVATE_UUID = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const OWNED_UUID = "cccccccc-3333-4333-8333-cccccccccccc";
+  const MISSING_UUID = "dddddddd-4444-4444-8444-dddddddddddd";
+
+  beforeEach(() => {
+    servers.set(PRIVATE_UUID, { uuid: PRIVATE_UUID, user_id: "admin-2" });
+    servers.set(OWNED_UUID, { uuid: OWNED_UUID, user_id: "admin-1" });
+    rows.set(PRIVATE_UUID, {
+      uuid: "00000000-0000-4000-8000-000000000002",
+      mcp_server_uuid: PRIVATE_UUID,
+      client_information: { client_id: "someone-elses-client" },
+      tokens: { access_token: "someone-elses-token", token_type: "Bearer" },
+      code_verifier: null,
+      created_at: new Date("2026-10-08T00:00:00Z"),
+      updated_at: new Date("2026-10-08T00:00:00Z"),
+    });
+  });
+
+  it("refuses to read another administrator's private server, and returns nothing of its session", async () => {
+    const result = await caller.get({ mcp_server_uuid: PRIVATE_UUID });
+
+    expect(result).toEqual({
+      success: false,
+      message:
+        "Access denied: You can only use servers you own or public servers",
+    });
+    expect(JSON.stringify(result)).not.toContain("someone-elses");
+  });
+
+  it("refuses to write another administrator's private server, and writes nothing", async () => {
+    const result = await caller.upsert({
+      mcp_server_uuid: PRIVATE_UUID,
+      tokens: { access_token: "planted", token_type: "Bearer" },
+    });
+
+    expect(result).toEqual({
+      success: false,
+      error:
+        "Access denied: You can only use servers you own or public servers",
+    });
+    expect(upsertCalls).toEqual([]);
+    expect(rows.get(PRIVATE_UUID)?.tokens).toEqual({
+      access_token: "someone-elses-token",
+      token_type: "Bearer",
+    });
+  });
+
+  it("refuses a server that does not exist, on both", async () => {
+    const read = await caller.get({ mcp_server_uuid: MISSING_UUID });
+    const write = await caller.upsert({
+      mcp_server_uuid: MISSING_UUID,
+      tokens: { access_token: "x", token_type: "Bearer" },
+    });
+
+    expect(read).toEqual({ success: false, message: "MCP server not found" });
+    expect(write).toEqual({ success: false, error: "MCP server not found" });
+    expect(upsertCalls).toEqual([]);
+  });
+
+  it("still serves a public server and the caller's own", async () => {
+    for (const uuid of [SERVER_UUID, OWNED_UUID]) {
+      const written = await caller.upsert({
+        mcp_server_uuid: uuid,
+        client_information: { client_id: `client-${uuid}` },
+      });
+      const read = await caller.get({ mcp_server_uuid: uuid });
+      expect(written.success).toBe(true);
+      expect(read.success).toBe(true);
+    }
   });
 });

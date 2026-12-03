@@ -88,6 +88,9 @@ vi.mock("../lib/admin-plane-budget", async (importOriginal) => ({
 vi.mock("../db/repositories/endpoint-gate.repo", () => ({
   endpointGateRepository: {
     lockNamespaces: vi.fn(async () => undefined),
+    // The ownership check on the namespace the endpoint serves is pinned in
+    // ownership-invariant.integration.test.ts and the impl cases below.
+    lockNamespaceForEndpoint: vi.fn(async () => undefined),
     restrictedSiblingExists: vi.fn(async () => false),
     gatedSiblingExists: vi.fn(async () => false),
     // This suite only creates; nothing re-reads an endpoint.
@@ -96,6 +99,7 @@ vi.mock("../db/repositories/endpoint-gate.repo", () => ({
   },
 }));
 
+import { ClientSafeError } from "../lib/client-safe-error";
 import { endpointsImplementations } from "./endpoints.impl";
 
 const NAMESPACE_UUID = "11111111-1111-4111-8111-111111111111";
@@ -169,11 +173,30 @@ describe("endpoints.create — companion MCP server", () => {
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({ uuid: ENDPOINT_UUID });
 
-    // ... and the partial failure is carried where a caller can act on it,
-    // naming the underlying cause rather than a generic apology.
+    // ... and the partial failure is carried where a caller can act on it.
+    // An error that is not written for the caller (a driver error, whose text
+    // can quote SQL and values) is not quoted: the warning says the cause is
+    // unknown and the log holds it.
     expect(result.warning).toBeDefined();
     expect(result.warning).toContain("companion MCP server");
-    expect(result.warning).toContain("unique constraint");
+    expect(result.warning).toContain("unknown error");
+    expect(result.warning).not.toContain("unique constraint");
+  });
+
+  it("names the cause of a failed mint when the error was written for the caller", async () => {
+    apiKeyCreateMock.mockRejectedValue(
+      new ClientSafeError("The key name is already in use for this owner"),
+    );
+
+    const result = await endpointsImplementations.create(
+      createInput(),
+      USER_ID,
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.warning).toContain(
+      "The key name is already in use for this owner",
+    );
   });
 
   it("reports a warning when the MCP server insert itself fails", async () => {
@@ -185,9 +208,25 @@ describe("endpoints.create — companion MCP server", () => {
     );
 
     // Same rule: the endpoint stands, the caller is told. A silently absent
-    // MCP server is indistinguishable from one the user cannot find.
+    // MCP server is indistinguishable from one the user cannot find. The
+    // driver's own text is not quoted.
     expect(result.success).toBe(true);
-    expect(result.warning).toContain("db down");
+    expect(result.warning).toContain("companion MCP server was not");
+    expect(result.warning).toContain("unknown error");
+    expect(result.warning).not.toContain("db down");
+  });
+
+  it("names the cause of a failed server insert when the error was written for the caller", async () => {
+    mcpServersRepositoryMock.create.mockRejectedValue(
+      new ClientSafeError("Server name is invalid"),
+    );
+
+    const result = await endpointsImplementations.create(
+      createInput(),
+      USER_ID,
+    );
+
+    expect(result.warning).toContain("Server name is invalid");
   });
 
   it("still creates the server with an empty bearer token when the endpoint has no API-key gate", async () => {

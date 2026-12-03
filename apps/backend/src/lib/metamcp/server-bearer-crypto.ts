@@ -30,6 +30,7 @@
  * bearer token, so in practice the converge has nothing to do, but the window
  * is handled correctly regardless.
  */
+import { ClientSafeError } from "@/lib/client-safe-error";
 import { getTokenKek } from "@/lib/m365/config";
 import { decryptRefreshToken, encryptRefreshToken } from "@/lib/m365/crypto";
 import logger from "@/utils/logger";
@@ -70,7 +71,7 @@ export function isEncryptedBearerToken(stored: string): boolean {
  * any key material. The variable is named M365_TOKEN_KEK because the broker
  * custody introduced it, but it protects every server bearer token.
  */
-export class BearerTokenKekMissingError extends Error {
+export class BearerTokenKekMissingError extends ClientSafeError {
   constructor() {
     super(
       "Cannot store an MCP server bearer token: M365_TOKEN_KEK is not configured, and a gateway credential must not be written in plaintext. " +

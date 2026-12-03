@@ -924,17 +924,34 @@ export class ApiKeysRepository {
     admin_plane: boolean;
     allowed_cidrs: string[] | null;
     ip_policy_mode: string;
+    /** The key's owner; null for a public key. */
+    user_id: string | null;
+    /** The identity an acts-as key exercises; null for any other key. */
+    acts_as_user_id: string | null;
+    /** The owner is an administrator (read, unlocked, after the key lock). */
+    owner_is_admin: boolean;
   } | null> {
     const [target] = await tx
       .select({
         admin_plane: apiKeysTable.admin_plane,
         allowed_cidrs: apiKeysTable.allowed_cidrs,
         ip_policy_mode: apiKeysTable.ip_policy_mode,
+        user_id: apiKeysTable.user_id,
+        acts_as_user_id: apiKeysTable.acts_as_user_id,
       })
       .from(apiKeysTable)
       .where(eq(apiKeysTable.uuid, uuid))
       .for("update");
-    return target ?? null;
+    if (!target) return null;
+    let ownerIsAdmin = false;
+    if (target.user_id !== null) {
+      const [owner] = await tx
+        .select({ role: usersTable.role })
+        .from(usersTable)
+        .where(eq(usersTable.id, target.user_id));
+      ownerIsAdmin = owner?.role === "admin";
+    }
+    return { ...target, owner_is_admin: ownerIsAdmin };
   }
 
   /**

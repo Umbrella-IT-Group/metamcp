@@ -246,5 +246,71 @@ export function judgeEndpointUnrestrict(
   return null;
 }
 
+/** The fields of an endpoint row the access comparison reads. */
+export interface EndpointAccessFacts {
+  namespace_uuid: string;
+  enable_api_key_auth: boolean;
+  require_scoped_api_key: boolean;
+  enable_oauth: boolean;
+}
+
+/**
+ * Does an endpoint update leave the endpoint open to callers it was closed to?
+ * Judged on the row as locked before the write and the row the write returned,
+ * so a field the request did not carry counts as what is stored. It is the
+ * evidence the change budget classes `endpoint.update` by: true counts as a
+ * loosening change, false (a rename, a rate-limit edit, a re-save of the same
+ * values) as an ordinary one. Pure.
+ *
+ * Loosening is:
+ *  - a move to another namespace: the endpoint now serves other tools;
+ *  - the scoped-key requirement dropped while API-key authentication is on, so
+ *    a gateway-wide key is accepted where only an endpoint's own was;
+ *  - enabling a second credential type on a gated endpoint, or switching to
+ *    the other type, which admits credentials the previous mode refused;
+ *  - both modes off after at least one was on: no credential is asked for.
+ * Turning API-key authentication off while OAuth stays on removes a credential
+ * type, so it is not loosening; turning it off with OAuth also off is the
+ * both-modes-off case above.
+ * Anything else, including a stricter auth posture and every field that is not
+ * about who is admitted (name, description, rate limits, the query-parameter
+ * transport of a key), is not.
+ */
+export function endpointUpdateLoosensAccess(
+  before: EndpointAccessFacts,
+  after: EndpointAccessFacts,
+): boolean {
+  if (
+    before.namespace_uuid.toLowerCase() !== after.namespace_uuid.toLowerCase()
+  ) {
+    return true;
+  }
+  if (
+    before.require_scoped_api_key &&
+    !after.require_scoped_api_key &&
+    after.enable_api_key_auth
+  ) {
+    return true;
+  }
+  if (
+    before.enable_api_key_auth &&
+    !before.enable_oauth &&
+    after.enable_oauth
+  ) {
+    return true;
+  }
+  // With both modes on, the middleware accepts either credential type.
+  if (
+    before.enable_oauth &&
+    !before.enable_api_key_auth &&
+    after.enable_api_key_auth
+  ) {
+    return true;
+  }
+  const wasGated = before.enable_api_key_auth || before.enable_oauth;
+  const isGated = after.enable_api_key_auth || after.enable_oauth;
+  return wasGated && !isGated;
+}
+
 /** How long an admin-plane key may roll back its own restriction. */
 export const UNRESTRICT_ROLLBACK_WINDOW_HOURS = 24;

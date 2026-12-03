@@ -12,6 +12,7 @@ import {
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
+import { clientSafeMessage } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
@@ -363,8 +364,7 @@ export const oauthClientsImplementations = {
       logger.error("Error deleting OAuth client:", describeDbError(error));
       return {
         success: false,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },

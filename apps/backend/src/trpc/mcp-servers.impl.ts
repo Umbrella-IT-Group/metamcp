@@ -20,6 +20,7 @@ import {
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
+import { clientSafeMessage } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
@@ -32,6 +33,10 @@ import {
   ServerNameTakenError,
 } from "../db/repositories/mcp-server-name-rule";
 import { ServerCredentialRetentionError } from "../db/repositories/mcp-server-update-plan";
+import {
+  OwnershipRefusal,
+  ServerNotOwnedError,
+} from "../db/repositories/ownership-invariant";
 import { McpServersSerializer } from "../db/serializers";
 import { emitAdminEvent } from "../lib/audit/admin-event";
 import {
@@ -59,6 +64,7 @@ import {
 } from "../lib/metamcp/stdio-policy";
 import { convertDbServerToParams } from "../lib/metamcp/utils";
 import { isVerifiedCallerHeaderName } from "../lib/metamcp/verified-caller";
+import { logRefusal } from "./refusal-log";
 import { topologyRemovalImplementations } from "./topology-removal.impl";
 
 /**
@@ -411,8 +417,7 @@ export const mcpServersImplementations = {
       logger.error("Error creating MCP server:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -519,7 +524,7 @@ export const mcpServersImplementations = {
           serversToInsert.push(serverWithDefaults);
         } catch (error) {
           errors.push(
-            `Failed to process server "${serverName}": ${error instanceof Error ? error.message : "Unknown error"}`,
+            `Failed to process server "${serverName}": ${clientSafeMessage(error, "Unknown error")}`,
           );
         }
       }
@@ -596,10 +601,10 @@ export const mcpServersImplementations = {
       return {
         success: false as const,
         imported: 0,
-        message:
-          error instanceof Error
-            ? error.message
-            : "Internal server error during bulk import",
+        message: clientSafeMessage(
+          error,
+          "Internal server error during bulk import",
+        ),
       };
     }
   },
@@ -680,7 +685,12 @@ export const mcpServersImplementations = {
       // Clean up any idle sessions for this server
       await mcpServerPool.cleanupIdleSession(input.uuid);
 
-      const deletedServer = await mcpServersRepository.deleteByUuid(input.uuid);
+      // The owner rule is applied again on the row the delete locks: a server
+      // handed to another owner since the read above is refused here.
+      const deletedServer = await mcpServersRepository.deleteOwnedByUuid(
+        input.uuid,
+        userId,
+      );
 
       if (!deletedServer) {
         return {
@@ -749,8 +759,7 @@ export const mcpServersImplementations = {
       logger.error("Error deleting MCP server:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -840,10 +849,6 @@ export const mcpServersImplementations = {
           ownershipChanged: false,
         };
       } else {
-        // Determine user ownership based on input.user_id or keep existing ownership
-        const effectiveUserId =
-          input.user_id !== undefined ? input.user_id : server.user_id;
-
         // The repository judges the update against the row it locks, and
         // refuses a URL change that does not decide what happens to the stored
         // bearer token and headers (planServerUpdate in mcp-servers.repo.ts).
@@ -858,10 +863,10 @@ export const mcpServersImplementations = {
             (...tx) =>
               refusingTakenName("mcpserver.update", input.uuid, () =>
                 mcpServersRepository.updateReportingChange(
-                  {
-                    ...input,
-                    user_id: effectiveUserId,
-                  },
+                  // The owner is the request's own or, when it carries none,
+                  // the locked row's: nothing read before the lock is written
+                  // back. The caller is judged on the locked row too.
+                  { ...input, callerUserId: userId },
                   ...tx,
                 ),
               ),
@@ -872,7 +877,20 @@ export const mcpServersImplementations = {
             logger.info(
               `Refused an update of MCP server ${server.uuid}: it changes the URL without replacing or clearing the stored credentials`,
             );
-            return { success: false as const, message: error.message };
+            return {
+              success: false as const,
+              message: clientSafeMessage(error),
+            };
+          }
+          if (
+            error instanceof ServerNotOwnedError ||
+            error instanceof OwnershipRefusal
+          ) {
+            logRefusal(error, "an MCP server update");
+            return {
+              success: false as const,
+              message: clientSafeMessage(error),
+            };
           }
           throw error;
         }
@@ -1022,8 +1040,7 @@ export const mcpServersImplementations = {
       logger.error("Error updating MCP server:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },

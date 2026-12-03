@@ -47,7 +47,7 @@ vi.mock("../lib/admin-plane-budget", async (importOriginal) => {
   };
 });
 vi.mock("../db/repositories", () => ({
-  mcpServersRepository: { findByUuid: vi.fn(), findByName: vi.fn() },
+  mcpServersRepository: { findByUuid: vi.fn() },
   namespaceMappingsRepository: {
     bulkUpsertNamespaceToolMappings: vi.fn(),
     updateToolStatusReportingPrevious: vi.fn(),
@@ -56,6 +56,7 @@ vi.mock("../db/repositories", () => ({
     create: vi.fn(),
     findByUuid: vi.fn(),
     findByUuidWithServers: vi.fn(),
+    findMountedServerRefs: vi.fn(),
     updateReportingPrevious: vi.fn(),
   },
   toolsRepository: { bulkUpsert: vi.fn() },
@@ -85,6 +86,7 @@ import {
   namespacesRepository,
   toolsRepository,
 } from "../db/repositories";
+import { OwnershipRefusal } from "../db/repositories/ownership-invariant";
 import { adminPlaneBudgetConfig, openBudget } from "../lib/admin-plane-budget";
 import { namespacesImplementations } from "./namespaces.impl";
 
@@ -124,10 +126,10 @@ beforeEach(() => {
   vi.mocked(mcpServersRepository.findByUuid).mockImplementation(
     async (uuid: string) => ({ uuid, name: "srv", user_id: null }) as never,
   );
-  vi.mocked(mcpServersRepository.findByName).mockResolvedValue({
-    uuid: KEEP,
-    name: "srv",
-  } as never);
+  // The refresh resolves a tool's server among the namespace's own mounts.
+  vi.mocked(namespacesRepository.findMountedServerRefs).mockResolvedValue([
+    { uuid: KEEP, name: "srv" },
+  ] as never);
   vi.mocked(toolsRepository.bulkUpsert).mockResolvedValue([
     { uuid: "tool-1" },
     { uuid: "tool-2" },
@@ -194,6 +196,125 @@ describe("namespaces.update", () => {
     expect((auditRows[0].detail as Record<string, unknown>).mounts_added).toBe(
       0,
     );
+  });
+});
+
+/**
+ * The ownership invariant is judged again on locked rows inside the write
+ * (db/repositories/ownership-invariant, pinned against Postgres in
+ * ownership-invariant.integration.test.ts). Here: the impl hands the write the
+ * caller, and answers a refusal from it with its own sentence, as the
+ * unlocked checks before it always did, never as a failure.
+ */
+describe("namespaces.create and namespaces.update judge the ownership invariant in the write", () => {
+  const privateServer = `Access denied: Public namespaces can only contain public MCP servers. Server "srv" is private`;
+
+  it("hands the write the caller, on create and on update", async () => {
+    vi.mocked(namespacesRepository.create).mockResolvedValue(
+      namespaceRow as never,
+    );
+    vi.mocked(namespacesRepository.updateReportingPrevious).mockResolvedValue({
+      namespace: namespaceRow,
+      previous: namespaceRow,
+      previousServerUuids: [],
+    } as never);
+
+    await namespacesImplementations.create(
+      { name: "ns", mcpServerUuids: [KEEP] } as never,
+      "owner-1",
+      actorOf(null),
+    );
+    await namespacesImplementations.update(
+      { uuid: NAMESPACE, name: "ns", user_id: null } as never,
+      "owner-1",
+      actorOf(null),
+    );
+
+    expect(
+      vi.mocked(namespacesRepository.create).mock.calls[0][0],
+    ).toMatchObject({ callerUserId: "owner-1" });
+    expect(
+      vi.mocked(namespacesRepository.updateReportingPrevious).mock.calls[0][0],
+    ).toMatchObject({ callerUserId: "owner-1", user_id: null });
+  });
+
+  it("answers an owner change the write refuses with the refusal's sentence, when the request carried no server list", async () => {
+    vi.mocked(namespacesRepository.updateReportingPrevious).mockRejectedValue(
+      new OwnershipRefusal("public_namespace_private_server", privateServer),
+    );
+
+    const result = await namespacesImplementations.update(
+      { uuid: NAMESPACE, name: "ns", user_id: null } as never,
+      "owner-1",
+      actorOf(null),
+    );
+
+    expect(result).toEqual({ success: false, message: privateServer });
+  });
+
+  it.each([
+    [
+      "create",
+      () => {
+        vi.mocked(namespacesRepository.create).mockRejectedValue(
+          new OwnershipRefusal(
+            "server_not_found",
+            "One or more selected MCP servers could not be found",
+          ),
+        );
+        return namespacesImplementations.create(
+          { name: "ns", mcpServerUuids: [KEEP] } as never,
+          "owner-1",
+          actorOf("operator"),
+        );
+      },
+    ],
+    [
+      "update",
+      () => {
+        vi.mocked(
+          namespacesRepository.updateReportingPrevious,
+        ).mockRejectedValue(
+          new OwnershipRefusal(
+            "server_not_found",
+            "One or more selected MCP servers could not be found",
+          ),
+        );
+        return namespacesImplementations.update(
+          { uuid: NAMESPACE, name: "ns", mcpServerUuids: [KEEP] } as never,
+          "owner-1",
+          actorOf("operator"),
+        );
+      },
+    ],
+  ])(
+    "answers a refusal in an admin-plane %s as success: false, with no audit row",
+    async (_label, run) => {
+      const result = await run();
+
+      expect(result).toEqual({
+        success: false,
+        message: "One or more selected MCP servers could not be found",
+      });
+      expect(auditRows).toEqual([]);
+    },
+  );
+
+  it("does not put a driver error's text in the reply", async () => {
+    vi.mocked(namespacesRepository.updateReportingPrevious).mockRejectedValue(
+      new Error('Failed query: update "namespaces" params: zz-sentinel-value'),
+    );
+
+    const result = await namespacesImplementations.update(
+      { uuid: NAMESPACE, name: "ns" } as never,
+      "owner-1",
+      actorOf(null),
+    );
+
+    expect(result).toEqual({
+      success: false,
+      message: "Internal server error",
+    });
   });
 });
 

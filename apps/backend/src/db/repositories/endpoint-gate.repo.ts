@@ -4,6 +4,7 @@ import { UNRESTRICT_ROLLBACK_WINDOW_HOURS } from "../../lib/endpoint-namespace-g
 import { endpointsTable } from "../schema";
 import { lockEndpointNamespaces } from "./admin-plane-locks";
 import type { DbTransaction } from "./db-executor";
+import { lockNamespaceForEndpoint } from "./ownership-invariant";
 
 /** An endpoint row as the gate judges it, read under its row lock. */
 export interface GateEndpoint {
@@ -37,6 +38,23 @@ export const endpointGateRepository = {
     namespaceUuids: readonly string[],
   ): Promise<void> {
     await lockEndpointNamespaces(tx, namespaceUuids);
+  },
+
+  /**
+   * Lock the namespace an endpoint will serve FOR SHARE and judge it as the row
+   * is now (ownership-invariant): it must exist, be usable by the caller, and
+   * be public when the endpoint is. After the namespace gate lock and, for a
+   * move, after the endpoint row's own lock.
+   */
+  async lockNamespaceForEndpoint(
+    tx: DbTransaction,
+    input: {
+      namespaceUuid: string;
+      endpointIsPublic: boolean;
+      callerUserId?: string;
+    },
+  ): Promise<void> {
+    await lockNamespaceForEndpoint(tx, input);
   },
 
   /**

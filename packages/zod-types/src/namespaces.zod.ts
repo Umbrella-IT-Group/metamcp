@@ -41,7 +41,7 @@ export type EditNamespaceFormData = z.infer<typeof editNamespaceFormSchema>;
 export const CreateNamespaceRequestSchema = z.object({
   name: z.string().min(1, "validation:namespaceName.required"),
   description: z.string().optional(),
-  mcpServerUuids: z.array(z.string()).optional(),
+  mcpServerUuids: z.array(z.string().uuid()).optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -109,10 +109,10 @@ export const GetNamespaceToolsResponseSchema = z.object({
 });
 
 export const UpdateNamespaceRequestSchema = z.object({
-  uuid: z.string(),
+  uuid: z.string().uuid(),
   name: z.string().min(1, "validation:namespaceName.required"),
   description: z.string().optional(),
-  mcpServerUuids: z.array(z.string()).optional(),
+  mcpServerUuids: z.array(z.string().uuid()).optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -123,7 +123,7 @@ export const UpdateNamespaceResponseSchema = z.object({
 });
 
 export const DeleteNamespaceRequestSchema = z.object({
-  uuid: z.string(),
+  uuid: z.string().uuid(),
 });
 
 export const DeleteNamespaceResponseSchema = z.object({
@@ -133,8 +133,8 @@ export const DeleteNamespaceResponseSchema = z.object({
 
 // Namespace server status management schemas
 export const UpdateNamespaceServerStatusRequestSchema = z.object({
-  namespaceUuid: z.string(),
-  serverUuid: z.string(),
+  namespaceUuid: z.string().uuid(),
+  serverUuid: z.string().uuid(),
   status: McpServerStatusEnum,
 });
 

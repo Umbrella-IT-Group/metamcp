@@ -70,6 +70,9 @@ export const AUDIT_LIST_DETAIL_KEYS: ReadonlySet<string> = new Set([
   // refresh wrote.
   "mounts_added",
   "active_rows_written",
+  // Whether an endpoint update opened the endpoint (a move, or an auth flag
+  // moved to its more permissive value): what the change budget classes it by.
+  "access_loosened",
   // A server error reset: which servers, by uuid and name, and how many.
   "selection",
   "server_uuids",

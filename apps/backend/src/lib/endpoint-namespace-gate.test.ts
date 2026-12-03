@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ENDPOINT_GATE_REFUSALS,
+  endpointUpdateLoosensAccess,
   isOwnRecentRestriction,
   judgeEndpointAuthPosture,
   judgeEndpointCreate,
@@ -290,5 +291,113 @@ describe("the refusals", () => {
     expect(ENDPOINT_GATE_REFUSALS.admin_plane_unrestrict.message).not.toBe(
       "This procedure is not available to an admin-plane API key.",
     );
+  });
+});
+
+describe("endpointUpdateLoosensAccess", () => {
+  // The evidence the change budget classes `endpoint.update` by: true only
+  // when the write opened the endpoint, never for a rename, a rate-limit edit
+  // or a re-save of the same values.
+  const NS_A = "11111111-1111-4111-8111-111111111111";
+  const NS_B = "22222222-2222-4222-8222-222222222222";
+  const posture = (over: Partial<Record<string, unknown>> = {}) => ({
+    namespace_uuid: NS_A,
+    enable_api_key_auth: true,
+    require_scoped_api_key: false,
+    enable_oauth: false,
+    ...over,
+  });
+  const loosens = (
+    before: Partial<Record<string, unknown>>,
+    after: Partial<Record<string, unknown>>,
+  ) =>
+    endpointUpdateLoosensAccess(
+      posture(before) as never,
+      posture(after) as never,
+    );
+
+  it.each([
+    ["no change", {}, {}],
+    [
+      "a re-save of the same values",
+      { enable_oauth: true },
+      { enable_oauth: true },
+    ],
+    [
+      "the same namespace spelled in upper case",
+      {},
+      { namespace_uuid: NS_A.toUpperCase() },
+    ],
+    [
+      "the scoped-key requirement turned on",
+      {},
+      { require_scoped_api_key: true },
+    ],
+    [
+      "OAuth turned off while API keys stay on",
+      { enable_oauth: true },
+      { enable_oauth: false },
+    ],
+    [
+      "OAuth turned on where nothing was asked for",
+      { enable_api_key_auth: false },
+      { enable_api_key_auth: false, enable_oauth: true },
+    ],
+    [
+      "a scoped-key requirement dropped where API keys are off",
+      {
+        enable_api_key_auth: false,
+        enable_oauth: true,
+        require_scoped_api_key: true,
+      },
+      {
+        enable_api_key_auth: false,
+        enable_oauth: true,
+        require_scoped_api_key: false,
+      },
+    ],
+    [
+      "an endpoint with both modes off left with both off",
+      { enable_api_key_auth: false },
+      { enable_api_key_auth: false },
+    ],
+    [
+      "API-key authentication turned off while OAuth stays on",
+      { enable_oauth: true },
+      { enable_api_key_auth: false, enable_oauth: true },
+    ],
+  ])("is false for %s", (_label, before, after) => {
+    expect(loosens(before, after)).toBe(false);
+  });
+
+  it.each([
+    ["a move to another namespace", {}, { namespace_uuid: NS_B }],
+    [
+      "the scoped-key requirement dropped",
+      { require_scoped_api_key: true },
+      { require_scoped_api_key: false },
+    ],
+    [
+      "OAuth turned on for an endpoint that took API keys only",
+      {},
+      { enable_oauth: true },
+    ],
+    [
+      "API-key authentication turned on",
+      { enable_api_key_auth: false, enable_oauth: true },
+      { enable_oauth: true },
+    ],
+    [
+      "both modes off after one was on",
+      { enable_api_key_auth: false, enable_oauth: true },
+      { enable_api_key_auth: false, enable_oauth: false },
+    ],
+    [
+      "both modes switched off",
+      { enable_oauth: true },
+      { enable_api_key_auth: false, enable_oauth: false },
+    ],
+  ])("is true for %s", (_label, before, after) => {
+    expect(loosens(before, after)).toBe(true);
   });
 });
