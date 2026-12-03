@@ -144,6 +144,10 @@ const AUTO_APPROVE_POLICY_VERSION = createHash("sha256")
   .digest("hex");
 process.env[AUTO_APPROVE_ENV] = AUTO_APPROVE_POLICY_TEXT;
 
+const {
+  __resetAnonymousDenialBudgetForTesting,
+  ANONYMOUS_DENIAL_CEILING_PER_WINDOW,
+} = await import("@/lib/audit/anonymous-denial-budget");
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
 const utils = await import("./utils");
 const dcrMode = await import("./dcr-mode");
@@ -162,6 +166,14 @@ let baseUrl: string;
 
 beforeAll(async () => {
   const app = express();
+  // What audit-context.middleware does in production: the audit address is the
+  // edge-set CF-Connecting-IP, which the anonymous-denial budget keys on.
+  app.use((req, _res, next) => {
+    const header = req.headers["cf-connecting-ip"];
+    (req as unknown as { auditClientIp?: string }).auditClientIp =
+      typeof header === "string" ? header : undefined;
+    next();
+  });
   app.use(utils.jsonParsingMiddleware);
   app.use(utils.urlencodedParsingMiddleware);
   app.use(metadataRouter);
@@ -192,6 +204,7 @@ beforeEach(() => {
   oauthRepositoryMock.upsertClient.mockResolvedValue(undefined);
   oauthRepositoryMock.getClient.mockResolvedValue(null);
   utils.resetRegistrationRateLimitForTests();
+  __resetAnonymousDenialBudgetForTesting();
   rows = [];
   setAuditSinkForTesting(async (event) => {
     rows.push(event as unknown as AuditRow);
@@ -327,6 +340,8 @@ describe("self-registration accepts loopback callbacks only", () => {
       reason: "non_loopback_redirect_uri",
       refused_hosts: ["claude.ai"],
       redirect_uri_count: 2,
+      suppressed_since_last: 0,
+      dropped_by_ceiling: 0,
     });
     expect(JSON.stringify(denied[0])).not.toContain("do-not-store");
     expect(JSON.stringify(denied[0])).not.toContain("auth_callback");
@@ -402,6 +417,8 @@ describe("OAUTH_DCR_MODE=off", () => {
     expect(denied[0].detail).toEqual({
       dcr_mode: "off",
       reason: "registration_disabled",
+      suppressed_since_last: 0,
+      dropped_by_ceiling: 0,
     });
   });
 
@@ -941,5 +958,121 @@ describe("policy approval of matching registrations (OAUTH_DCR_AUTO_APPROVE_POLI
     } finally {
       policyModule.initDcrAutoApproval();
     }
+  });
+});
+
+describe("anonymous registration refusals are bounded", () => {
+  it("a burst from one address writes one row, answers every request the same, and the next row carries the count", async () => {
+    setMode("off");
+    const ip = "203.0.113.50";
+
+    const answers: Array<{ status: number; body: Record<string, unknown> }> =
+      [];
+    for (let i = 0; i < 8; i++) {
+      answers.push(await postRegister({}, ip));
+    }
+    for (const answer of answers) {
+      expect(answer.status).toBe(400);
+      expect(answer.body).toEqual(answers[0].body);
+      expect(answer.body.error).toBe("registration_disabled");
+    }
+    expect(rows.filter((r) => r.action === "oauth.dcr.register")).toHaveLength(
+      1,
+    );
+
+    const realNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(realNow + 61_000);
+    try {
+      expect((await postRegister({}, ip)).status).toBe(400);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const written = rows.filter((r) => r.action === "oauth.dcr.register");
+    expect(written).toHaveLength(2);
+    expect(written[1].detail).toMatchObject({
+      reason: "registration_disabled",
+      suppressed_since_last: 7,
+      dropped_by_ceiling: 0,
+    });
+  });
+
+  it("different reasons from one address are different keys", async () => {
+    const ip = "203.0.113.51";
+    setMode("off");
+    await postRegister({}, ip);
+    setMode(undefined);
+    await postRegister(
+      { redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+      ip,
+    );
+    const reasons = rows
+      .filter((r) => r.action === "oauth.dcr.register")
+      .map((r) => r.detail?.reason);
+    expect(reasons).toEqual([
+      "registration_disabled",
+      "non_loopback_redirect_uri",
+    ]);
+  });
+
+  it("many distinct addresses are capped at the hourly ceiling, and a successful registration is still stored and recorded", async () => {
+    const ceiling = ANONYMOUS_DENIAL_CEILING_PER_WINDOW.oauth_register;
+    const extra = 5;
+    for (let i = 0; i < ceiling + extra; i++) {
+      const res = await postRegister(
+        { redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+        `100.64.${Math.floor(i / 200)}.${(i % 200) + 1}`,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(NON_LOOPBACK_BODY);
+    }
+    const refused = () =>
+      rows.filter(
+        (r) => r.action === "oauth.dcr.register" && r.outcome === "denied",
+      );
+    expect(refused()).toHaveLength(ceiling);
+
+    // A loopback registration is not a refusal: stored, answered 201, recorded.
+    const ok = await postRegister(
+      {
+        client_name: "Claude Code",
+        redirect_uris: ["http://127.0.0.1:41000/cb"],
+      },
+      "203.0.113.52",
+    );
+    expect(ok.status).toBe(201);
+    expect(oauthRepositoryMock.upsertClient).toHaveBeenCalledTimes(1);
+    expect(
+      rows.filter(
+        (r) => r.action === "oauth.dcr.register" && r.outcome === "success",
+      ),
+    ).toHaveLength(1);
+
+    // The hour rolls: the next refusal written reports what the ceiling dropped.
+    const realNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(realNow + 60 * 60 * 1000 + 1);
+    try {
+      await postRegister(
+        { redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+        "203.0.113.53",
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(refused()).toHaveLength(ceiling + 1);
+    expect(refused()[ceiling].detail).toMatchObject({
+      dropped_by_ceiling: extra,
+    });
+  });
+
+  it("does not spend the origin guard's audit budget", async () => {
+    const { decideAuditRow, __resetOriginPolicyStateForTesting } = await import(
+      "@/lib/origin-policy"
+    );
+    __resetOriginPolicyStateForTesting();
+    setMode("off");
+    for (let i = 0; i < 5; i++) await postRegister({}, `203.0.113.${60 + i}`);
+    // The origin guard's own first decision for a fresh key still reports.
+    expect(decideAuditRow("fresh-key").report).toBe(true);
+    __resetOriginPolicyStateForTesting();
   });
 });

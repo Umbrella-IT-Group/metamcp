@@ -64,6 +64,10 @@ vi.mock("../db/repositories/access-groups.repo", () => ({
 
 const { authenticateApiKey } = await import("./api-key-oauth.middleware");
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
+const {
+  __resetAnonymousDenialBudgetForTesting,
+  ANONYMOUS_DENIAL_CEILING_PER_WINDOW,
+} = await import("@/lib/audit/anonymous-denial-budget");
 
 type AuditRow = {
   action: string;
@@ -200,10 +204,12 @@ beforeEach(() => {
     rows.push(event as AuditRow);
   });
   isDisabledMock.mockResolvedValue(false);
+  __resetAnonymousDenialBudgetForTesting();
 });
 
 afterEach(() => {
   setAuditSinkForTesting(undefined);
+  vi.restoreAllMocks();
 });
 
 describe("mcp.auth.denied — refused credentials", () => {
@@ -424,5 +430,178 @@ describe("THE SAFETY PROPERTY — a broken audit sink changes nothing", () => {
 
     expect(served).toBe(true);
     expect(res.statusCode).toBe(200);
+  });
+});
+
+describe("anonymous refusals are bounded; refusals tied to a resolved actor are not", () => {
+  const realNow = Date.now();
+  const clockAt = (offsetMs: number) =>
+    vi.spyOn(Date, "now").mockReturnValue(realNow + offsetMs);
+
+  it("a burst on one key, even with a different credential each time, writes one row and the same answers", async () => {
+    validateApiKeyMock.mockResolvedValue({ valid: false });
+    clockAt(0);
+
+    const results: FakeRes[] = [];
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const { res } = await authenticate({
+        headers: { "x-api-key": `sk_mt_rotating${attempt}` },
+        clientIp: CLIENT_IP,
+      });
+      results.push(res);
+    }
+    await flush();
+
+    // The response never changes: same status, same body, every time.
+    for (const res of results) {
+      expect(res.statusCode).toBe(401);
+      expect(res.body).toMatchObject({ error: "invalid_api_key" });
+    }
+    expect(rows).toHaveLength(1);
+    expect(rows[0].detail).toMatchObject({
+      reason: "invalid_api_key",
+      suppressed_since_last: 0,
+      dropped_by_ceiling: 0,
+    });
+
+    // The next row for the key, a window later, says how many were swallowed.
+    clockAt(61_000);
+    const { res } = await authenticate({
+      headers: { "x-api-key": "sk_mt_rotating-later" },
+      clientIp: CLIENT_IP,
+    });
+    await flush();
+
+    expect(res.statusCode).toBe(401);
+    expect(rows).toHaveLength(2);
+    expect(rows[1].detail).toMatchObject({
+      reason: "invalid_api_key",
+      suppressed_since_last: 14,
+      dropped_by_ceiling: 0,
+    });
+  });
+
+  it("the no-credential discovery 401 collapses per address, endpoint and reason", async () => {
+    clockAt(0);
+    const other = makeEndpoint({
+      uuid: "22222222-2222-4222-8222-222222222222",
+      name: "other",
+    });
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await authenticate({ headers: {}, clientIp: CLIENT_IP });
+    }
+    // A different endpoint, and a different address, are different keys.
+    await authenticate({ headers: {}, clientIp: CLIENT_IP, endpoint: other });
+    await authenticate({ headers: {}, clientIp: "198.51.100.200" });
+    await flush();
+
+    expect(rows).toHaveLength(3);
+    expect(rows.map((r) => r.target_id)).toEqual([
+      ENDPOINT_UUID,
+      "22222222-2222-4222-8222-222222222222",
+      ENDPOINT_UUID,
+    ]);
+  });
+
+  it("many distinct addresses are capped by the hourly ceiling, and the next row after it says how many were dropped", async () => {
+    clockAt(0);
+    const ceiling = ANONYMOUS_DENIAL_CEILING_PER_WINDOW.mcp_auth;
+    const extra = 25;
+
+    for (let caller = 0; caller < ceiling + extra; caller += 1) {
+      const { res } = await authenticate({
+        headers: {},
+        clientIp: `203.0.113.${caller % 250}-${Math.floor(caller / 250)}`,
+      });
+      // Past the ceiling the caller still gets the discovery answer.
+      expect(res.statusCode).toBe(401);
+    }
+    await flush();
+    expect(rows).toHaveLength(ceiling);
+
+    // A new hour: the first row written reports what the ceiling dropped.
+    clockAt(60 * 60 * 1000 + 1);
+    await authenticate({ headers: {}, clientIp: "198.51.100.201" });
+    await flush();
+
+    expect(rows).toHaveLength(ceiling + 1);
+    expect(rows[ceiling].detail).toMatchObject({
+      reason: "no_credential",
+      dropped_by_ceiling: extra,
+    });
+  });
+
+  it("the 429 written for an anonymous caller is bounded too, under its own reason", async () => {
+    validateApiKeyMock.mockResolvedValue({ valid: false });
+    clockAt(0);
+
+    // 20 failures use the budget, the rest are answered 429. An address no
+    // other case uses, because the failed-attempt limiter is process-wide.
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const { res } = await authenticate({
+        headers: { "x-api-key": API_KEY },
+        clientIp: "198.51.100.180",
+      });
+      statuses.push(res.statusCode);
+    }
+    await flush();
+
+    expect(statuses.filter((s) => s === 401)).toHaveLength(20);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(10);
+    // One row per reason for the key: the first 401 and the first 429.
+    expect(rows.map((r) => [r.action, r.http_status])).toEqual([
+      ["mcp.auth.denied", 401],
+      ["mcp.auth.ratelimited", 429],
+    ]);
+  });
+
+  it("a refusal tied to a resolved key is written every time", async () => {
+    validateApiKeyMock.mockResolvedValue({
+      valid: true,
+      key_uuid: KEY_UUID,
+      user_id: "user-owner",
+      endpoint_uuid: "99999999-9999-4999-8999-999999999999",
+    });
+    clockAt(0);
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const { res } = await authenticate({
+        headers: { "x-api-key": API_KEY },
+        clientIp: CLIENT_IP,
+      });
+      expect(res.statusCode).toBe(403);
+    }
+    await flush();
+
+    expect(rows).toHaveLength(12);
+    for (const row of rows) {
+      expect(row).toMatchObject({ actor_type: "api_key", actor_id: KEY_UUID });
+      // The budget fields belong to rows the budget governs.
+      expect(row.detail).not.toHaveProperty("suppressed_since_last");
+    }
+  });
+
+  it("an anonymous flood does not suppress the rows of a resolved key", async () => {
+    clockAt(0);
+    validateApiKeyMock.mockResolvedValue({ valid: false });
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await authenticate({ headers: {}, clientIp: CLIENT_IP });
+    }
+
+    validateApiKeyMock.mockResolvedValue({
+      valid: true,
+      key_uuid: KEY_UUID,
+      user_id: "user-owner",
+      endpoint_uuid: "99999999-9999-4999-8999-999999999999",
+    });
+    await authenticate({
+      headers: { "x-api-key": API_KEY },
+      clientIp: CLIENT_IP,
+    });
+    await flush();
+
+    expect(rows.map((r) => r.actor_type)).toEqual(["anonymous", "api_key"]);
   });
 });

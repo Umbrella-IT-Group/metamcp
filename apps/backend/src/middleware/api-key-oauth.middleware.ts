@@ -12,6 +12,7 @@ import {
   type ApiKeyIpCheck,
   CREDENTIAL_NOT_PERMITTED_MESSAGE,
 } from "../lib/api-key-ip-policy";
+import { decideAnonymousDenialRow } from "../lib/audit/anonymous-denial-budget";
 import {
   type AuditActorType,
   auditRequestContext,
@@ -288,8 +289,12 @@ function extractAuthToken(
  * `reason: "no_credential"` so a query can exclude them in one predicate.
  * Dropping them at the source instead would also drop unauthenticated
  * endpoint scanning, which is exactly the recon phase such an attack begins
- * with. Volume management belongs in Phase 2 retention, not in deciding not
- * to see it.
+ * with. Their VOLUME is bounded instead: a refusal with no resolved actor
+ * (no credential, a credential that matched nothing, and the 429 written for
+ * those) goes through lib/audit/anonymous-denial-budget, which collapses
+ * repeats per (address, endpoint, reason) and caps the hour, and the next row
+ * written carries `suppressed_since_last` and `dropped_by_ceiling`. A refusal
+ * tied to a resolved key or user is always written.
  *
  * Fire-and-forget: `emit` never throws and is never awaited, and this
  * wrapper adds its own guard so that even a future change to the envelope
@@ -310,6 +315,27 @@ function emitMcpAuthDenial(
 ): void {
   try {
     const requestContext = auditRequestContext(req);
+
+    // A refusal with no resolved actor follows request volume and the table
+    // has no prune path, so its rows are bounded: collapsed per (address, endpoint, reason) and
+    // capped per hour, with the counts carried on the next row written. A
+    // refusal tied to a resolved key or user is always written. The decision
+    // comes first so a suppressed row costs no envelope and no pool slot.
+    // See lib/audit/anonymous-denial-budget.
+    let suppressedSinceLast: number | undefined;
+    let droppedByCeiling: number | undefined;
+    if (denial.actorType === undefined || denial.actorType === "anonymous") {
+      const budget = decideAnonymousDenialRow({
+        surface: "mcp_auth",
+        clientAddress: requestContext.actor_ip,
+        target: endpoint?.uuid ?? "(no-endpoint)",
+        reason: denial.reason,
+      });
+      if (!budget.report) return;
+      suppressedSinceLast = budget.suppressed;
+      droppedByCeiling = budget.droppedByCeiling;
+    }
+
     emit({
       actor_type: denial.actorType ?? "anonymous",
       actor_id: denial.actorId ?? null,
@@ -328,6 +354,15 @@ function emitMcpAuthDenial(
         auth_method: denial.authMethod ?? null,
         endpoint_name: endpoint?.name ?? null,
         credential: credentialFingerprint(denial.presentedToken),
+        // Present only on a row the budget governs: refusals swallowed by the
+        // per-key collapse, and rows dropped by the hourly ceiling, since the
+        // last row written.
+        ...(suppressedSinceLast === undefined
+          ? {}
+          : {
+              suppressed_since_last: suppressedSinceLast,
+              dropped_by_ceiling: droppedByCeiling,
+            }),
       },
     });
   } catch {
@@ -644,7 +679,12 @@ export const authenticateApiKey = async (
     // this namespace" choice, so the escape hatch below deliberately does not
     // cover it: there is no namespace an operator could have opted into and
     // nothing downstream to serve. It fails closed unconditionally.
-    if (endpoint && unauthenticatedEndpointsAllowed()) {
+    //
+    // A `restricted` endpoint never takes the anonymous branch either, flag
+    // or no flag: restriction is an access-group rule, and a group rule has
+    // nobody to judge when there is no caller. It falls through to the same
+    // 401 refusal as any other unauthenticated endpoint.
+    if (endpoint && !endpoint.restricted && unauthenticatedEndpointsAllowed()) {
       warnUnauthenticatedEndpoint(
         endpoint,
         "served WITHOUT AUTHENTICATION because ALLOW_UNAUTHENTICATED_ENDPOINTS=true",
@@ -655,7 +695,9 @@ export const authenticateApiKey = async (
     if (endpoint) {
       warnUnauthenticatedEndpoint(
         endpoint,
-        "REFUSED: both enable_api_key_auth and enable_oauth are off. Turn one on, or set ALLOW_UNAUTHENTICATED_ENDPOINTS=true to publish it unauthenticated on purpose",
+        endpoint.restricted
+          ? "REFUSED: both enable_api_key_auth and enable_oauth are off on a restricted endpoint. A restricted endpoint is never served unauthenticated; turn one of them on"
+          : "REFUSED: both enable_api_key_auth and enable_oauth are off. Turn one on, or set ALLOW_UNAUTHENTICATED_ENDPOINTS=true to publish it unauthenticated on purpose",
       );
     }
     emitMcpAuthDenial(req, endpoint, {

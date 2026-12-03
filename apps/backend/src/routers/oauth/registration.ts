@@ -1,5 +1,6 @@
 import express from "express";
 
+import { decideAnonymousDenialRow } from "@/lib/audit/anonymous-denial-budget";
 import {
   auditRequestContext,
   clampAuditText,
@@ -74,6 +75,19 @@ function emitRegistrationDenied(
   detail: Record<string, unknown>,
 ): void {
   const audit = auditRequestContext(req);
+
+  // Anonymous and unauthenticated, so bounded: collapsed per (address, route,
+  // reason) and capped per hour, with the counts carried on the next row
+  // written. Only the row is skipped; the caller's answer is unchanged. See
+  // lib/audit/anonymous-denial-budget.
+  const budget = decideAnonymousDenialRow({
+    surface: "oauth_register",
+    clientAddress: audit.actor_ip,
+    target: "/oauth/register",
+    reason: typeof detail.reason === "string" ? detail.reason : "(none)",
+  });
+  if (!budget.report) return;
+
   emit({
     actor_type: "anonymous",
     actor_id: null,
@@ -86,7 +100,12 @@ function emitRegistrationDenied(
     outcome: "denied",
     request_id: audit.request_id,
     http_status: httpStatus,
-    detail: { dcr_mode: mode, ...detail },
+    detail: {
+      dcr_mode: mode,
+      ...detail,
+      suppressed_since_last: budget.suppressed,
+      dropped_by_ceiling: budget.droppedByCeiling,
+    },
   });
 }
 

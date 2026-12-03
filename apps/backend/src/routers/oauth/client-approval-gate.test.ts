@@ -70,6 +70,10 @@ vi.mock("../../auth", () => ({
 process.env.APP_URL = "https://gateway.example.test";
 process.env.BETTER_AUTH_SECRET = "test-secret-for-client-approval-gate";
 
+const {
+  __resetAnonymousDenialBudgetForTesting,
+  ANONYMOUS_DENIAL_CEILING_PER_WINDOW,
+} = await import("@/lib/audit/anonymous-denial-budget");
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
 const utils = await import("./utils");
 const dcrMode = await import("./dcr-mode");
@@ -87,6 +91,14 @@ let baseUrl: string;
 
 beforeAll(async () => {
   const app = express();
+  // What audit-context.middleware does in production: the audit address is the
+  // edge-set CF-Connecting-IP, which the anonymous-denial budget keys on.
+  app.use((req, _res, next) => {
+    const header = req.headers["cf-connecting-ip"];
+    (req as unknown as { auditClientIp?: string }).auditClientIp =
+      typeof header === "string" ? header : undefined;
+    next();
+  });
   app.use(utils.jsonParsingMiddleware);
   app.use(utils.urlencodedParsingMiddleware);
   app.use(authorizationRouter);
@@ -126,6 +138,7 @@ function client(status: unknown) {
 beforeEach(() => {
   vi.clearAllMocks();
   utils.resetConsentDecisionRateLimitForTests();
+  __resetAnonymousDenialBudgetForTesting();
   rows = [];
   setAuditSinkForTesting(async (event) => {
     rows.push(event as unknown as AuditRow);
@@ -147,7 +160,7 @@ let ipCounter = 0;
 const nextIp = () => `192.0.2.${(++ipCounter % 250) + 1}`;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-async function authorize() {
+async function authorize(ip: string = nextIp()) {
   const challenge = createHash("sha256")
     .update(randomBytes(32).toString("base64url"))
     .digest("base64url");
@@ -157,7 +170,7 @@ async function authorize() {
       `&code_challenge=${challenge}&code_challenge_method=S256&state=st`,
     {
       redirect: "manual",
-      headers: { cookie: "session=1", "cf-connecting-ip": nextIp() },
+      headers: { cookie: "session=1", "cf-connecting-ip": ip },
     },
   );
   await flush();
@@ -330,5 +343,67 @@ describe("OAUTH_DCR_MODE=off leaves approved clients working", () => {
     expect(res.status).toBe(200);
     expect(oauthRepositoryMock.claimRefreshToken).toHaveBeenCalledTimes(1);
     expect(oauthRepositoryMock.setAccessToken).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("anonymous pending-client refusals are bounded", () => {
+  const blockedRows = () =>
+    rows.filter((r) => r.action === "oauth.authorize.client_not_approved");
+
+  it("a burst from one address writes one row and answers every request with the same page", async () => {
+    oauthRepositoryMock.getClient.mockResolvedValue(client("pending"));
+    const ip = "203.0.113.70";
+
+    const pages: Array<{ status: number; text: string }> = [];
+    for (let i = 0; i < 6; i++) pages.push(await authorize(ip));
+
+    for (const page of pages) {
+      expect(page.status).toBe(403);
+      expect(page.text).toContain("Waiting for administrator approval");
+    }
+    expect(blockedRows()).toHaveLength(1);
+    expect(blockedRows()[0].detail).toMatchObject({
+      suppressed_since_last: 0,
+      dropped_by_ceiling: 0,
+    });
+
+    const realNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(realNow + 61_000);
+    try {
+      await authorize(ip);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(blockedRows()).toHaveLength(2);
+    expect(blockedRows()[1].detail).toMatchObject({
+      suppressed_since_last: 5,
+      dropped_by_ceiling: 0,
+    });
+  });
+
+  it("many distinct addresses are capped at the hourly ceiling", async () => {
+    oauthRepositoryMock.getClient.mockResolvedValue(client("pending"));
+    const ceiling = ANONYMOUS_DENIAL_CEILING_PER_WINDOW.oauth_authorize;
+    for (let i = 0; i < ceiling + 4; i++) {
+      const page = await authorize(
+        `100.64.${Math.floor(i / 200)}.${(i % 200) + 1}`,
+      );
+      expect(page.status).toBe(403);
+    }
+    expect(blockedRows()).toHaveLength(ceiling);
+  });
+
+  it("a refusal tied to a signed-in user is written every time", async () => {
+    oauthRepositoryMock.getClient.mockResolvedValue(client("pending"));
+    authHandler.mockImplementation(signedIn);
+    const ip = "203.0.113.71";
+    for (let i = 0; i < 5; i++) {
+      expect((await authorize(ip)).status).toBe(403);
+    }
+    expect(blockedRows()).toHaveLength(5);
+    for (const row of blockedRows()) {
+      expect(row).toMatchObject({ actor_type: "user", actor_id: USER_ID });
+      expect(row.detail).not.toHaveProperty("suppressed_since_last");
+    }
   });
 });

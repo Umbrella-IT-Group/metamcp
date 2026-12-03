@@ -2,6 +2,7 @@ import { isOAuthClientApproved } from "@repo/zod-types";
 import { randomBytes } from "crypto";
 import express from "express";
 
+import { decideAnonymousDenialRow } from "@/lib/audit/anonymous-denial-budget";
 import {
   auditRequestContext,
   clampAuditText,
@@ -248,6 +249,28 @@ function emitClientNotApproved(
   },
 ): void {
   const audit = auditRequestContext(req);
+
+  // A refusal with no signed-in user is anonymous, so it is bounded: collapsed
+  // per (address, route, reason) and capped per hour, with the counts carried
+  // on the next row written. One tied to a signed-in user is always written.
+  // Only the row is skipped; the page the caller receives is unchanged. See
+  // lib/audit/anonymous-denial-budget.
+  let budgetCounts: { suppressed: number; droppedByCeiling: number } | null =
+    null;
+  if (!params.userId) {
+    const budget = decideAnonymousDenialRow({
+      surface: "oauth_authorize",
+      clientAddress: audit.actor_ip,
+      target: "/oauth/authorize",
+      reason: "client_not_approved",
+    });
+    if (!budget.report) return;
+    budgetCounts = {
+      suppressed: budget.suppressed,
+      droppedByCeiling: budget.droppedByCeiling,
+    };
+  }
+
   emit({
     actor_type: params.userId ? "user" : "anonymous",
     actor_id: params.userId,
@@ -263,6 +286,12 @@ function emitClientNotApproved(
     detail: {
       approval_status: clampAuditText(params.status, 32),
       redirect_uri: clampAuditText(params.redirectUri, 512),
+      ...(budgetCounts
+        ? {
+            suppressed_since_last: budgetCounts.suppressed,
+            dropped_by_ceiling: budgetCounts.droppedByCeiling,
+          }
+        : {}),
     },
   });
 }
