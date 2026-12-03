@@ -16,7 +16,9 @@
  *   - nothing is ever demoted;
  *   - an address matching two accounts by case alone promotes neither;
  *   - zero administrators produces exactly one loud WARN naming the variable
- *     and the SQL.
+ *     and the SQL;
+ *   - a named account that is disabled, or that has neither a verified email
+ *     nor an SSO login, is reported and left as it is.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -33,7 +35,27 @@ const loggerMock = vi.hoisted(() => ({
 
 vi.mock("@/utils/logger", () => ({ default: loggerMock }));
 
-type UserRow = { id: string; email: string; role: string };
+// The three eligibility facts default to the ordinary promotable account
+// (verified, enabled, no SSO) so a fixture only states what it changes.
+type UserRow = {
+  id: string;
+  email: string;
+  role: string;
+  emailVerified?: boolean;
+  disabled?: boolean;
+  ssoLinked?: boolean;
+};
+
+const withDefaults = (u: UserRow) => ({
+  emailVerified: true,
+  disabled: false,
+  ssoLinked: false,
+  ...u,
+});
+const eligible = (u: UserRow) => {
+  const row = withDefaults(u);
+  return !row.disabled && (row.emailVerified || row.ssoLinked);
+};
 
 // Only the three methods the converge may use. Anything else it reached for
 // would be undefined here and fail the test, which is how "it never demotes"
@@ -95,14 +117,18 @@ beforeEach(() => {
     async (emails: string[]) =>
       users
         .filter((u) => emails.includes(u.email.toLowerCase()))
-        .map((u) => ({ ...u })),
+        .map((u) => withDefaults(u)),
   );
   usersRepositoryMock.promoteToAdmin.mockImplementation(
     async (id: string, email: string) => {
-      // Same predicates as the UPDATE: only a still-named non-admin row.
+      // Same predicates as the UPDATE: only a still-named non-admin row that
+      // is enabled and either verified or SSO-linked at the moment of the write.
       const row = users.find(
         (u) =>
-          u.id === id && u.email.toLowerCase() === email && u.role !== "admin",
+          u.id === id &&
+          u.email.toLowerCase() === email &&
+          u.role !== "admin" &&
+          eligible(u),
       );
       if (!row) return undefined;
       row.role = "admin";
@@ -312,6 +338,120 @@ describe("convergeConfiguredAdmins: promotion", () => {
     expect(warnings()).toEqual(
       expect.arrayContaining([expect.stringContaining("[nope]")]),
     );
+  });
+});
+
+describe("convergeConfiguredAdmins: only a trustworthy account is promoted", () => {
+  it("leaves an account with an unverified email and no SSO login a member, with a warning that says why", async () => {
+    users.push({
+      id: "u-unverified",
+      email: "drew@example.com",
+      role: "member",
+      emailVerified: false,
+    });
+
+    const result = await convergeConfiguredAdmins({
+      [ADMIN_EMAIL_ENV]: "drew@example.com",
+    });
+    await flush();
+
+    expect(roleOf("u-unverified")).toBe("member");
+    expect(usersRepositoryMock.promoteToAdmin).not.toHaveBeenCalled();
+    expect(auditRows).toEqual([]);
+    expect(result.promoted).toEqual([]);
+    expect(result.ineligible).toEqual([
+      { email: "drew@example.com", reason: "unverified" },
+    ]);
+    expect(warnings()).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("unverified email address"),
+      ]),
+    );
+  });
+
+  it("promotes an unverified account that has an SSO login linked", async () => {
+    users.push({
+      id: "u-sso",
+      email: "drew@example.com",
+      role: "member",
+      emailVerified: false,
+      ssoLinked: true,
+    });
+
+    const result = await convergeConfiguredAdmins({
+      [ADMIN_EMAIL_ENV]: "drew@example.com",
+    });
+
+    expect(roleOf("u-sso")).toBe("admin");
+    expect(result.promoted).toEqual(["u-sso"]);
+    expect(result.ineligible).toEqual([]);
+  });
+
+  it.each([
+    ["verified", { emailVerified: true, ssoLinked: false }],
+    ["SSO-linked", { emailVerified: false, ssoLinked: true }],
+    ["verified and SSO-linked", { emailVerified: true, ssoLinked: true }],
+  ])("skips a DISABLED account even when it is %s", async (_label, facts) => {
+    users.push({
+      id: "u-locked",
+      email: "drew@example.com",
+      role: "member",
+      disabled: true,
+      ...facts,
+    });
+
+    const result = await convergeConfiguredAdmins({
+      [ADMIN_EMAIL_ENV]: "drew@example.com",
+    });
+    await flush();
+
+    expect(roleOf("u-locked")).toBe("member");
+    expect(usersRepositoryMock.promoteToAdmin).not.toHaveBeenCalled();
+    expect(auditRows).toEqual([]);
+    expect(result.ineligible).toEqual([
+      { email: "drew@example.com", reason: "disabled" },
+    ]);
+  });
+
+  it("records nothing when the account stops being eligible between the lookup and the write", async () => {
+    users.push({ id: "u-race", email: "drew@example.com", role: "member" });
+    // The lookup sees a verified account; by the write it has been disabled.
+    usersRepositoryMock.findByEmailsIgnoringCase.mockImplementationOnce(
+      async (emails: string[]) => {
+        const found = users
+          .filter((u) => emails.includes(u.email.toLowerCase()))
+          .map((u) => withDefaults(u));
+        users.find((u) => u.id === "u-race")!.disabled = true;
+        return found;
+      },
+    );
+
+    const result = await convergeConfiguredAdmins({
+      [ADMIN_EMAIL_ENV]: "drew@example.com",
+    });
+    await flush();
+
+    expect(usersRepositoryMock.promoteToAdmin).toHaveBeenCalledTimes(1);
+    expect(roleOf("u-race")).toBe("member");
+    expect(result.promoted).toEqual([]);
+    expect(auditRows).toEqual([]);
+  });
+
+  it("keeps promoting the eligible entries of a list that also names an ineligible one", async () => {
+    users.push({
+      id: "u-unverified",
+      email: "drew@example.com",
+      role: "member",
+      emailVerified: false,
+    });
+
+    const result = await convergeConfiguredAdmins({
+      [ADMIN_EMAIL_ENV]: "drew@example.com, pat@example.com",
+    });
+
+    expect(roleOf("u-unverified")).toBe("member");
+    expect(roleOf("u-member")).toBe("admin");
+    expect(result.promoted).toEqual(["u-member"]);
   });
 });
 

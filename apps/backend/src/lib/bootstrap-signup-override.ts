@@ -8,18 +8,16 @@
  * bootstrap starts. Bootstrap creates its accounts by POSTing to Better Auth's
  * own `/api/auth/sign-up/email` (`ensureUser` in `bootstrap.service.ts`), which
  * runs the `databaseHooks.user.create.before` hook in `auth.ts`, and that hook
- * refuses the request while the stored flag is `true`. The refusal is not a
- * harmless no-op: with `BOOTSTRAP_RECREATE_USER=true` (what `example.env`
- * ships) `ensureUser` DELETES the existing administrator, and its user-scoped
- * API keys with it, BEFORE the re-signup. A refused re-signup therefore brings
- * the deploy up with no administrator, registration closed, and the connector
- * keys unrecoverable, on an ordinary container restart.
+ * refuses the request while the stored flag is `true` (or absent: a missing
+ * row reads as closed). A refused sign-up brings a first deploy up with no
+ * administrator and registration closed.
  *
- * WHY ORDERING WAS NOT ENOUGH. Writing the lock after the users are created
- * only helps the FIRST boot, the one where no `config` row exists yet. On every
- * boot after it the STORED row is what refuses, and no reordering inside a
- * single boot can change what a previous boot persisted. The exemption has to
- * be about WHO is signing up, not about when the flag is written.
+ * WHY THE ORDER OF THE WRITES CANNOT CARRY IT. Bootstrap writes the controls
+ * first on every boot (so a pass that stops early still leaves them set), and
+ * on every boot after the first the STORED row already says closed; no
+ * reordering inside one boot can change what a previous boot persisted. The
+ * exemption has to be about WHO is signing up, not about when the flag is
+ * written.
  *
  * WHY IT OPENS NO WINDOW. The flag is process-global, defaults to `false`, and
  * `initializeEnvironmentConfiguration` is its only writer: it sets the flag

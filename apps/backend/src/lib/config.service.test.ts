@@ -1,5 +1,11 @@
 /**
- * The MCP timeout settings the gateway reads for every backend call.
+ * The registration switches, and the MCP timeout settings the gateway reads
+ * for every backend call.
+ *
+ * Registration: the setters store `disabled.toString()`, so "true" and
+ * "false" are the only values a decision ever leaves. A missing row (an
+ * install that never ran bootstrap or touched the setting) and anything else
+ * read as CLOSED; only a stored "false" opens signup.
  *
  * Oracle: the setters store `enabled.toString()` / `timeout.toString()`
  * (config.service.ts), so "true" and "false" are the only values the
@@ -25,6 +31,35 @@ const stored = (value: string | undefined) =>
 
 beforeEach(() => {
   getConfig.mockReset();
+});
+
+describe.each([
+  ["isSignupDisabled", "DISABLE_SIGNUP"],
+  ["isSsoSignupDisabled", "DISABLE_SSO_SIGNUP"],
+] as const)("%s", (method, key) => {
+  it("reads the key it is named for", async () => {
+    stored("true");
+    await configService[method]();
+    expect(getConfig).toHaveBeenCalledWith(key);
+  });
+
+  it("is closed when no row exists", async () => {
+    stored(undefined);
+    expect(await configService[method]()).toBe(true);
+  });
+
+  it.each([["true"], ["garbage"], [""], ["TRUE"]])(
+    "is closed for the stored value %j",
+    async (value) => {
+      stored(value);
+      expect(await configService[method]()).toBe(true);
+    },
+  );
+
+  it("is open only for an explicitly stored false", async () => {
+    stored("false");
+    expect(await configService[method]()).toBe(false);
+  });
 });
 
 describe("getMcpResetTimeoutOnProgress", () => {

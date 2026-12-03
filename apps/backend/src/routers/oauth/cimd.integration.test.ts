@@ -28,6 +28,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { INTEGRATION_DB_LOCK_KEY } from "../../db/repositories/integration-db-lock";
+import { openSignupForFixtures } from "../../db/repositories/integration-open-signup";
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const describeIfDb = describe.skipIf(!TEST_DATABASE_URL);
@@ -240,6 +241,7 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     );
 
     ({ db } = await import("../../db/index"));
+    await openSignupForFixtures(db);
     schema = await import("../../db/schema");
     drizzle = await import("drizzle-orm");
     cimd = await import("./cimd");

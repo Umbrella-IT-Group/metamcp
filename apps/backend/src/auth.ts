@@ -500,10 +500,10 @@ export const auth = betterAuth({
 
           // The bootstrap exemption. Bootstrap onboards its configured
           // administrators through THIS route, and this fork stores
-          // DISABLE_SIGNUP=true from the first boot onward, so without the
-          // exemption a restart with BOOTSTRAP_RECREATE_USER=true deletes the
-          // administrator (and its API keys) and is then refused permission to
-          // recreate it. The flag is false for every request that arrives over
+          // DISABLE_SIGNUP=true from the first boot onward (and a missing row
+          // reads as closed), so without the exemption bootstrap would be
+          // refused permission to create the administrator it was configured
+          // with. The flag is false for every request that arrives over
           // HTTP: it is only ever true inside the pre-listen bootstrap pass,
           // and lib/bootstrap-signup-override.ts carries the full argument for
           // why that leaves no reachable open-signup window.

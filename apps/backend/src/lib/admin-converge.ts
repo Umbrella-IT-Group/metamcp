@@ -19,6 +19,12 @@
  *     such a rule can set this variable to their own address instead, and a
  *     rule that picks an account by position is one that can pick the wrong
  *     account on a multi-user install.
+ *   - Promotes only an account that is not disabled and that either has a
+ *     verified email address or has a single-sign-on login linked. An address
+ *     that someone registered with a password nobody verified is named, but
+ *     not trusted: it is reported and left a member (see
+ *     `buildPromoteToAdminQuery`). Bootstrap marks the accounts it creates
+ *     verified, so a configured bootstrap administrator qualifies.
  *   - Never demotes. Removing an address from the list leaves that account an
  *     administrator; the only write here sets `admin` (see
  *     `buildPromoteToAdminQuery`). Demotion stays a deliberate act.
@@ -96,6 +102,12 @@ export function parseAdminEmails(raw: string | undefined): ParsedAdminEmails {
   return { emails, rejected };
 }
 
+/**
+ * Why a named account was left as it is: `disabled` (a locked account is never
+ * promoted) or `unverified` (no verified email and no SSO login linked).
+ */
+export type IneligibleReason = "disabled" | "unverified";
+
 export interface AdminConvergeResult {
   /** Distinct addresses the variable names. */
   configured: number;
@@ -107,6 +119,8 @@ export interface AdminConvergeResult {
   unmatched: string[];
   /** Named addresses matching more than one account ignoring case. */
   ambiguous: string[];
+  /** Named accounts that exist but may not be promoted, and why. */
+  ineligible: Array<{ email: string; reason: IneligibleReason }>;
   /** Entries that are not a single address. */
   rejected: string[];
   /** Administrators after the run; null when the count itself failed. */
@@ -130,6 +144,7 @@ export async function convergeConfiguredAdmins(
     alreadyAdmin: 0,
     unmatched: [],
     ambiguous: [],
+    ineligible: [],
     rejected,
     admins: null,
   };
@@ -155,7 +170,8 @@ export async function convergeConfiguredAdmins(
         `Admin converge: ${ADMIN_EMAIL_ENV} names ${emails.length} ` +
           `address(es): promoted ${result.promoted.length}, already admin ` +
           `${result.alreadyAdmin}, no account ${result.unmatched.length}, ` +
-          `ambiguous ${result.ambiguous.length}. ${headcount}`,
+          `ambiguous ${result.ambiguous.length}, not eligible ` +
+          `${result.ineligible.length}. ${headcount}`,
       );
     } else if (rejected.length > 0) {
       logger.info(
@@ -194,7 +210,9 @@ async function promoteNamedAccounts(
   emails: string[],
   result: AdminConvergeResult,
 ): Promise<void> {
-  let rows: Array<{ id: string; email: string; role: string }>;
+  let rows: Awaited<
+    ReturnType<typeof usersRepository.findByEmailsIgnoringCase>
+  >;
   try {
     rows = await usersRepository.findByEmailsIgnoringCase(emails);
   } catch (err) {
@@ -243,11 +261,33 @@ async function promoteNamedAccounts(
       continue;
     }
 
+    // Checked here so the log can say which rule applied; the UPDATE below
+    // applies the same two rules again to the row as it is at the write.
+    const reason: IneligibleReason | undefined = account.disabled
+      ? "disabled"
+      : !account.emailVerified && !account.ssoLinked
+        ? "unverified"
+        : undefined;
+    if (reason) {
+      result.ineligible.push({ email, reason });
+      logger.warn(
+        `Admin converge: ${ADMIN_EMAIL_ENV} names ${email}, but that account ` +
+          (reason === "disabled"
+            ? `is disabled; nothing promoted for it. Enable it first if it ` +
+              `should be an administrator.`
+            : `has an unverified email address and no single-sign-on login ` +
+              `linked; nothing promoted for it. Link a single-sign-on login to ` +
+              `it, or mark the address verified in the database, then restart.`),
+      );
+      continue;
+    }
+
     try {
       const promoted = await usersRepository.promoteToAdmin(account.id, email);
       if (!promoted) {
-        // Became an administrator between the read and the write, or was
-        // deleted or renamed. This run changed nothing, so it records nothing.
+        // Became an administrator between the read and the write, was
+        // deleted or renamed, or stopped being eligible. This run changed
+        // nothing, so it records nothing.
         continue;
       }
       result.promoted.push(promoted.id);

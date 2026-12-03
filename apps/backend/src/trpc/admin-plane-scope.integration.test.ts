@@ -28,6 +28,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { INTEGRATION_DB_LOCK_KEY } from "../db/repositories/integration-db-lock";
+import { openSignupForFixtures } from "../db/repositories/integration-open-signup";
 import { DEFAULT_REASON, withReason } from "./admin-plane-integration-fixture";
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -175,6 +176,7 @@ describeIfDb(
       );
 
       ({ db } = await import("../db/index"));
+      await openSignupForFixtures(db);
       schema = await import("../db/schema");
       ({ eq } = await import("drizzle-orm"));
       const { ApiKeysRepository } = await import(

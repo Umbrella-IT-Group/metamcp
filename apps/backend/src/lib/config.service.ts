@@ -13,11 +13,17 @@ import { DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS } from "./mcp-timeout-defaults";
 export { DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS };
 
 export const configService = {
+  // Closed unless the stored value is exactly "false". A missing row (an
+  // install that never ran bootstrap and never touched the setting) and an
+  // unparseable value both read as closed: the setters only ever store
+  // "true" or "false", so anything else is not a decision to open signup.
+  // Bootstrap's own account creation does not depend on this reading: it goes
+  // through the in-process exemption in `bootstrap-signup-override.ts`.
   async isSignupDisabled(): Promise<boolean> {
     const config = await configRepo.getConfig(
       ConfigKeyEnum.enum.DISABLE_SIGNUP,
     );
-    return config?.value === "true";
+    return config?.value !== "false";
   },
 
   async setSignupDisabled(disabled: boolean): Promise<void> {
@@ -28,11 +34,12 @@ export const configService = {
     );
   },
 
+  // Same rule as `isSignupDisabled`: only an explicit "false" opens it.
   async isSsoSignupDisabled(): Promise<boolean> {
     const config = await configRepo.getConfig(
       ConfigKeyEnum.enum.DISABLE_SSO_SIGNUP,
     );
-    return config?.value === "true";
+    return config?.value !== "false";
   },
 
   async setSsoSignupDisabled(disabled: boolean): Promise<void> {

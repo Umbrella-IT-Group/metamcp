@@ -47,6 +47,7 @@ import {
 } from "vitest";
 
 import { INTEGRATION_DB_LOCK_KEY } from "./integration-db-lock";
+import { openSignupForFixtures } from "./integration-open-signup";
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const describeIfDb = describe.skipIf(!TEST_DATABASE_URL);
@@ -387,6 +388,7 @@ describeIfDb("per-user OAuth credential lock (real Postgres)", () => {
     await observer.connect();
 
     ({ db } = await import("../index"));
+    await openSignupForFixtures(db);
     schema = await import("../schema");
     ({ eq, and } = await import("drizzle-orm"));
     ({ oauthRepository } = await import("./oauth.repo"));
