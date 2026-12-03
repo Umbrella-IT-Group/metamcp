@@ -207,6 +207,35 @@ export class OAuthRepository {
     return updated[0] ?? null;
   }
 
+  // How many self-registrations are standing PENDING, read only up to `limit`.
+  // The count runs over a LIMITed subquery, so the work stays proportional to
+  // the cap (a table an anonymous caller can grow is never scanned in full to
+  // answer "is the cap reached"). The predicates are the ones the retention
+  // sweep reaps by (`dcr` and exactly `pending`), so a row counts here for as
+  // long as it is waiting for the sweep or an administrator, and an approved,
+  // rejected, admin-created, cimd or NULL-provenance row never does. See
+  // ../../routers/oauth/dcr-pending-cap.ts.
+  async countPendingDcrClients(limit: number): Promise<number> {
+    if (!Number.isFinite(limit) || limit <= 0) return 0;
+
+    const standing = db
+      .select({ one: sql<number>`1`.as("one") })
+      .from(oauthClientsTable)
+      .where(
+        and(
+          eq(oauthClientsTable.registration_source, "dcr"),
+          eq(oauthClientsTable.approval_status, "pending"),
+        ),
+      )
+      .limit(Math.floor(limit))
+      .as("standing_pending_dcr");
+
+    const rows = await db
+      .select({ pending: sql<number>`count(*)::int` })
+      .from(standing);
+    return rows[0]?.pending ?? 0;
+  }
+
   // Reject one PENDING SELF-REGISTERED client, the same single conditional
   // UPDATE as approval. rejected_at starts the one-day clock the retention
   // sweep counts from.

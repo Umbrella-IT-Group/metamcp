@@ -46,6 +46,7 @@ vi.mock("../../db/repositories", () => ({
     cleanupExpired: vi.fn().mockResolvedValue(undefined),
     pruneUnapprovedDcrClients: vi.fn().mockResolvedValue(0),
     upsertClient: vi.fn().mockResolvedValue(undefined),
+    countPendingDcrClients: vi.fn().mockResolvedValue(0),
   },
   toolCallAuditRepository: { pruneOlderThan: vi.fn().mockResolvedValue(0) },
   endpointsRepository: {

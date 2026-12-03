@@ -71,6 +71,15 @@ describe("audit pool isolation", () => {
     expect(auditDbModule.auditPool.options.connectionTimeoutMillis).toBe(1000);
   });
 
+  it("bounds how long a stalled statement can hold a connection", () => {
+    // The checkout timeout does not cover a statement already running, and a
+    // write stuck behind an ACCESS EXCLUSIVE lock would otherwise hold half of
+    // this two-connection pool indefinitely.
+    expect(auditDbModule.auditPool.options.options).toContain(
+      "statement_timeout=5000",
+    );
+  });
+
   it("leaves the shared pool's settings untouched", () => {
     // The main pool is deliberately NOT given a ceiling or a timeout here —
     // that is a separate decision with its own blast radius. This change only
