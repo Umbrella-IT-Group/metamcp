@@ -23,6 +23,7 @@ import { Client } from "pg";
 import { expect } from "vitest";
 
 import { INTEGRATION_DB_LOCK_KEY } from "../db/repositories/integration-db-lock";
+import { openSignupForFixtures } from "../db/repositories/integration-open-signup";
 
 export type TrpcReply = {
   status: number;
@@ -223,6 +224,7 @@ export async function createFixture(
   await suiteLock.query(`SELECT pg_advisory_lock(${INTEGRATION_DB_LOCK_KEY})`);
 
   const { db } = await import("../db/index");
+  await openSignupForFixtures(db);
   // The pool every `emit()` write goes through (db/audit-db), the one this
   // process shares with the app under test, read by `auditSettled`.
   const { auditPool } = await import("../db/audit-db");

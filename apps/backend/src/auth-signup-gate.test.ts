@@ -15,8 +15,8 @@
  *
  * The property under test:
  *   - stored DISABLE_SIGNUP=true + exemption open  -> the account is created
- *     (this is bootstrap recreating its own administrator on boot 2+, the case
- *     where BOOTSTRAP_RECREATE_USER has already deleted the old row);
+ *     (this is bootstrap creating a configured account that does not exist
+ *     yet, on a boot where the stored flag is already closed);
  *   - stored DISABLE_SIGNUP=true + exemption shut  -> refused, as before. This
  *     is every request that arrives over HTTP.
  */
@@ -155,10 +155,9 @@ describe("user.create.before — registration gate", () => {
 
 describe("user.create.before — the bootstrap exemption", () => {
   it("ALLOWS the signup while the exemption is open, even with DISABLE_SIGNUP stored true", async () => {
-    // Boot 2+ with BOOTSTRAP_RECREATE_USER=true: the stored flag says closed,
-    // bootstrap has already deleted the administrator and its API keys, and
-    // this call is the one that has to put the account back. Refusing it is
-    // the lockout: no admin, registration closed, connector keys gone.
+    // Boot 2+: the stored flag says closed, and this call is bootstrap
+    // creating a configured account that does not exist yet. Refusing it is
+    // the lockout: a deploy with no administrator and registration closed.
     isSignupDisabledMock.mockResolvedValue(true);
     setBootstrapSignupAllowed(true);
     const hook = await getUserCreateHook();

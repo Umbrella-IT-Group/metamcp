@@ -16,6 +16,11 @@
  *     return no row and therefore write no audit row.
  *     The configured email is rechecked in that same write so a renamed
  *     account cannot inherit a promotion from a stale lookup.
+ *  3. The same write refuses a disabled account and one that is neither
+ *     email-verified nor linked to an SSO provider, so an account that changed
+ *     state after the lookup is judged on the state it has at the write; and
+ *     the lookup reports those facts with the SSO test qualified to the outer
+ *     user (an unqualified id inside the subquery would bind to the wrong row).
  */
 
 import { beforeAll, describe, expect, it } from "vitest";
@@ -39,14 +44,20 @@ describe("buildFindUsersByEmailsQuery", () => {
     ]).toSQL();
 
     expect(sql).toBe(
-      'select "id", "email", "role" from "users" where lower("users"."email") in ($1, $2)',
+      'select "id", "email", "role", "email_verified", "disabled", ' +
+        'exists (select 1 from "accounts" "sso_account" where "sso_account"."user_id" = "users"."id" and "sso_account"."provider_id" <> $1) as "sso_linked" ' +
+        'from "users" where lower("users"."email") in ($2, $3)',
     );
-    expect(params).toEqual(["pat@example.com", "sam@example.com"]);
+    expect(params).toEqual([
+      "credential",
+      "pat@example.com",
+      "sam@example.com",
+    ]);
   });
 });
 
 describe("buildPromoteToAdminQuery", () => {
-  it("sets role=admin only on a still-named row that is not already admin", async () => {
+  it("sets role=admin only on a still-named, enabled row that is not already admin and is verified or SSO-linked", async () => {
     const { buildPromoteToAdminQuery } = await import("./users.repo");
     const now = new Date("2026-10-14T00:00:00.000Z");
     const { sql, params } = buildPromoteToAdminQuery(
@@ -57,12 +68,17 @@ describe("buildPromoteToAdminQuery", () => {
 
     expect(sql).toBe(
       'update "users" set "role" = $1, "updated_at" = $2 ' +
-        'where ("users"."id" = $3 and lower("users"."email") = $4 and "users"."role" <> $5) ' +
+        'where ("users"."id" = $3 and lower("users"."email") = $4 and "users"."role" <> $5 ' +
+        'and "users"."disabled" = $6 ' +
+        'and ("users"."email_verified" = $7 or exists (select 1 from "accounts" "sso_account" where "sso_account"."user_id" = "users"."id" and "sso_account"."provider_id" <> $8))) ' +
         'returning "id", "email"',
     );
     expect(params[0]).toBe("admin");
     expect(params[2]).toBe("u-1");
     expect(params[3]).toBe("pat@example.com");
     expect(params[4]).toBe("admin");
+    expect(params[5]).toBe(false);
+    expect(params[6]).toBe(true);
+    expect(params[7]).toBe("credential");
   });
 });

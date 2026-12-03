@@ -1,33 +1,31 @@
 /**
  * Module-mocked WIRING tests for the bootstrap entrypoint
- * (`initializeEnvironmentConfiguration`). The pure restore planner is
- * covered by `bootstrap.preserve.test.ts`; both PR #84 review-round
- * blockers, however, lived in the WIRING — where the preserved-key restore
- * is called from, relative to `bootstrapEndpoints` — which the planner
- * tests cannot see. These tests drive the REAL entrypoint against a
- * chain-stub `db` (same convention as `api-keys.repo.member-scope.test.ts`;
- * no live postgres in this fork's harness) and assert on the ORDER of the
- * statements it issues:
+ * (`initializeEnvironmentConfiguration`). These drive the REAL entrypoint
+ * against a chain-stub `db` (same convention as
+ * `api-keys.repo.member-scope.test.ts`; the Postgres-backed twin of the
+ * account cases is `bootstrap.accounts.integration.test.ts`) and assert on
+ * the ORDER and SHAPE of the statements it issues:
  *
- *  - the api-key restore insert is issued AFTER the endpoints insert (a
- *    restore before endpoint recreation is the FK-violation bug round 2
- *    caught), and it carries the endpoint's FRESH uuid re-resolved by name;
- *  - `ensureUser` itself issues NO api_keys insert — the deferred-restore
- *    contract means the ONLY api_keys insert in a restore run is the
- *    deferred one;
+ *  - `BOOTSTRAP_RECREATE_USER` replaces the credential of the EXISTING
+ *    account in place: no account, key or user-row delete, no sign-up, no
+ *    key rewrite, and it refuses (changing nothing) while basic auth is
+ *    off. Only the entrypoint can show that no delete is ever issued;
+ *  - a row bootstrap ADOPTS by email is not marked verified, and a row it
+ *    creates is;
  *  - the registration controls resolve FAIL-CLOSED from an unset environment
- *    and leave an audit row when, and only when, a boot actually moves one of
- *    them. Both live in the entrypoint, so neither is reachable from a unit
- *    test of the parser;
- *  - the registration lock is written AFTER the configured users are created
- *    (the cheap second line behind the exemption below);
+ *    and leave an audit row when, and only when, a boot actually moves the
+ *    effective state (a missing row is closed, so it moves nothing);
+ *  - the controls are written FIRST, before validation can stop the pass and
+ *    before any account is touched, and a failed write stops the pass rather
+ *    than logging success;
+ *  - the boot shape production runs (both controls set, no bootstrap user, no
+ *    admin email) issues nothing but the two config writes;
  *  - the BOOTSTRAP SIGNUP EXEMPTION is opened around the user pass and closed
- *    in a `finally` after it, including when that pass throws. This is what
- *    actually keeps a closed gateway able to recreate its own administrator:
- *    `ensureUser` signs users up through the very route DISABLE_SIGNUP closes,
- *    and the flag PERSISTS, so on every boot after the first the stored `true`
- *    is what refuses and no ordering inside a boot can help. Only the
- *    entrypoint can show the flag's lifetime.
+ *    in a `finally` after it, including when that pass throws. `ensureUser`
+ *    signs a NEW user up through the very route DISABLE_SIGNUP closes, and the
+ *    flag PERSISTS, so the stored `true` is what refuses and only the
+ *    exemption lets bootstrap through. Only the entrypoint can show the
+ *    flag's lifetime.
  *
  * Env-driven config: each test writes the BOOTSTRAP_* vars it needs and the
  * suite restores the original environment afterwards.
@@ -42,14 +40,37 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // through a logged insert), and both are safety properties: the first answers
 // "which came first, the sign-up or the config write", the second answers
 // "was bootstrap allowed through the gate that refuses everyone else".
-const { authHandlerMock, authCallLog } = vi.hoisted(() => ({
-  authHandlerMock: vi.fn(),
-  authCallLog: [] as {
-    statementsAtCall: number;
-    bootstrapSignupAllowed: boolean;
-  }[],
+const { authHandlerMock, authContextMock, authCallLog, credentialOps } =
+  vi.hoisted(() => ({
+    authHandlerMock: vi.fn(),
+    // The slice of better-auth's `$context` the in-place credential update
+    // uses. `credentialOps` records every write to it in order, as strings,
+    // so a test can assert both WHAT was written and that nothing else was.
+    authContextMock: {
+      password: {
+        hash: vi.fn(),
+        verify: vi.fn(),
+        config: { minPasswordLength: 8, maxPasswordLength: 128 },
+      },
+      internalAdapter: {
+        findCredentialAccount: vi.fn(),
+        updatePassword: vi.fn(),
+        createAccount: vi.fn(),
+        deleteUserSessions: vi.fn(),
+      },
+    },
+    credentialOps: [] as string[],
+    authCallLog: [] as {
+      statementsAtCall: number;
+      bootstrapSignupAllowed: boolean;
+    }[],
+  }));
+vi.mock("../auth", () => ({
+  auth: {
+    handler: authHandlerMock,
+    $context: Promise.resolve(authContextMock),
+  },
 }));
-vi.mock("../auth", () => ({ auth: { handler: authHandlerMock } }));
 
 /**
  * Chain-stub db. Every `insert(table)` is recorded (with its values) into
@@ -65,12 +86,6 @@ type LoggedStatement = {
 const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
   const statementLog: LoggedStatement[] = [];
   const readFixtures = {
-    /** rows returned by select().from(apiKeysTable).leftJoin()….where() — the preserve capture */
-    preservedKeyRows: [] as Record<string, unknown>[],
-    /** rows returned by select().from(endpointsTable) — the restore's re-resolution load */
-    endpointRows: [] as Record<string, unknown>[],
-    /** rows returned by select().from(usersTable) — the restore's acts-as email → id load */
-    userRows: [] as Record<string, unknown>[],
     /** FIFO responses for db.query.usersTable.findFirst */
     usersFindFirstQueue: [] as (Record<string, unknown> | undefined)[],
     /** FIFO responses for db.query.apiKeysTable.findFirst */
@@ -78,7 +93,10 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
     /**
      * FIFO responses for db.query.configTable.findFirst — the PRE-existing
      * config rows the registration-control audit compares against. Order is
-     * the entrypoint's read order: DISABLE_SIGNUP, then DISABLE_SSO_SIGNUP.
+     * the entrypoint's read order: DISABLE_SIGNUP, then DISABLE_SSO_SIGNUP,
+     * then (guarded boot) the BOOTSTRAP_COMPLETE marker, or (an existing
+     * user) the password fingerprint and, under BOOTSTRAP_RECREATE_USER,
+     * DISABLE_BASIC_AUTH.
      * An exhausted queue yields `undefined` (the row does not exist), which
      * is the fresh-database case. An `Error` in the queue is a FAILED read
      * rather than a row — the only handle a test has on the catch inside
@@ -93,6 +111,12 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
      * deployed gateway is in.
      */
     storedSignupDisabled: false,
+    /** The credential account better-auth holds for the existing user, if any. */
+    credentialAccount: undefined as { password: string } | undefined,
+    /** What `password.verify` answers: does the stored hash match the configured password. */
+    passwordMatches: false,
+    /** Config keys whose upsert rejects, to model a failed registration write. */
+    failConfigWrites: new Set<string>(),
     /** Response `auth.handler` resolves with (the Better Auth sign-up POST). */
     authHandlerResponse: {
       ok: true,
@@ -115,7 +139,11 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
       return {
         then: settled.then.bind(settled),
         catch: settled.catch.bind(settled),
-        onConflictDoUpdate: () => Promise.resolve(undefined),
+        onConflictDoUpdate: () =>
+          tableIs(table, "config") &&
+          readFixtures.failConfigWrites.has(String(values.id))
+            ? Promise.reject(new Error("config write refused"))
+            : Promise.resolve(undefined),
         returning: () =>
           Promise.resolve(
             tableIs(table, "namespaces") ? [{ uuid: "ns-uuid-1" }] : [{}],
@@ -152,31 +180,13 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
       },
     })),
     select: vi.fn(() => ({
-      from: (table: unknown) => {
-        const bareRows = tableIs(table, "endpoints")
-          ? readFixtures.endpointRows
-          : tableIs(table, "users")
-            ? readFixtures.userRows
-            : [];
-        // Self-referencing so a query may chain any number of leftJoins
-        // (the preserve capture now joins endpoints AND the aliased
-        // acts-as users) before its terminal where().
-        const joined: {
+      from: () => {
+        const fromResult = Promise.resolve([]) as Promise<unknown> & {
           leftJoin: () => unknown;
           where: () => Promise<unknown[]>;
-        } = {
-          leftJoin: () => joined,
-          where: () =>
-            Promise.resolve(
-              tableIs(table, "api_keys") ? readFixtures.preservedKeyRows : [],
-            ),
         };
-        const fromResult = Promise.resolve(bareRows) as Promise<unknown> & {
-          leftJoin: () => typeof joined;
-          where: () => Promise<unknown[]>;
-        };
-        fromResult.leftJoin = () => joined;
-        fromResult.where = () => Promise.resolve(bareRows);
+        fromResult.leftJoin = () => fromResult;
+        fromResult.where = () => Promise.resolve([]);
         return fromResult;
       },
     })),
@@ -242,6 +252,7 @@ import {
   configTable,
   endpointsTable,
   namespacesTable,
+  usersTable,
 } from "../db/schema";
 import { apiKeyLast4, hashApiKey } from "./api-key-hash";
 import { initializeEnvironmentConfiguration } from "./bootstrap.service";
@@ -316,9 +327,40 @@ beforeEach(() => {
   });
   readFixtures.authHandlerResponse = { ok: true, text: async () => "" };
   readFixtures.storedSignupDisabled = false;
-  readFixtures.preservedKeyRows = [];
-  readFixtures.endpointRows = [];
-  readFixtures.userRows = [];
+  credentialOps.length = 0;
+  authContextMock.password.hash.mockImplementation(
+    async (password: string) => `hashed:${password}`,
+  );
+  authContextMock.password.verify.mockImplementation(
+    async () => readFixtures.passwordMatches,
+  );
+  authContextMock.internalAdapter.findCredentialAccount.mockImplementation(
+    async () => readFixtures.credentialAccount,
+  );
+  authContextMock.internalAdapter.deleteUserSessions.mockImplementation(
+    async (userId: string) => {
+      credentialOps.push(`deleteUserSessions:${userId}`);
+    },
+  );
+  authContextMock.internalAdapter.updatePassword.mockImplementation(
+    async (userId: string, hash: string) => {
+      credentialOps.push(`updatePassword:${userId}:${hash}`);
+    },
+  );
+  authContextMock.internalAdapter.createAccount.mockImplementation(
+    async (account: {
+      userId: string;
+      providerId: string;
+      password: string;
+    }) => {
+      credentialOps.push(
+        `createAccount:${account.userId}:${account.providerId}:${account.password}`,
+      );
+    },
+  );
+  readFixtures.credentialAccount = undefined;
+  readFixtures.passwordMatches = false;
+  readFixtures.failConfigWrites = new Set();
   readFixtures.usersFindFirstQueue = [];
   readFixtures.apiKeysFindFirstQueue = [];
   readFixtures.configFindFirstQueue = [];
@@ -344,7 +386,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Standard recreate scenario: one user, one namespace, one endpoint. */
+/**
+ * Standard recreate scenario: one EXISTING, DISABLED user with a stored
+ * password that differs from the configured one, one namespace, one endpoint.
+ */
 function arrangeRecreateScenario(options?: { apiKeysEnv?: string }) {
   process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
   process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
@@ -359,83 +404,248 @@ function arrangeRecreateScenario(options?: { apiKeysEnv?: string }) {
     process.env.BOOTSTRAP_API_KEYS = options.apiKeysEnv;
   }
 
-  // ensureUser: existing-user check, then the post-sign-up re-read.
+  // ensureUser: the existing-user probe. The row is disabled and unverified
+  // on purpose: both must come out of the boot exactly as they went in.
   readFixtures.usersFindFirstQueue = [
-    { id: "old-user-id", email: "admin@example.com" },
-    { id: "new-user-id", email: "admin@example.com" },
-  ];
-  // The preserve capture: one key OWNED by the doomed user, scoped (by
-  // name) to the endpoint that the recreate cascade will destroy and
-  // bootstrapEndpoints will recreate. Unbound (acts_as NULL) by default —
-  // the identity-binding scenarios override this fixture.
-  readFixtures.preservedKeyRows = [
     {
-      name: "consumer-scoped",
-      key_hash: hashApiKey("sk_mt_preserved_secret"),
-      last4: apiKeyLast4("sk_mt_preserved_secret"),
-      is_active: true,
-      user_id: "old-user-id",
-      endpoint_uuid: "stale-ep-uuid",
-      endpoint_name: "ep-a",
-      acts_as_user_id: null,
-      acts_as_email: null,
+      id: "existing-user-id",
+      email: "admin@example.com",
+      disabled: true,
+      emailVerified: false,
     },
   ];
-  // The restore pass's endpoint load — post-bootstrapEndpoints state with a
-  // FRESH uuid for the recreated endpoint.
-  readFixtures.endpointRows = [{ uuid: "fresh-ep-uuid", name: "ep-a" }];
-  // The restore pass's users load (only issued when a preserved key carries
-  // an identity binding) — post-recreate state with the FRESH user id.
-  readFixtures.userRows = [{ id: "new-user-id", email: "admin@example.com" }];
-
-  readFixtures.authHandlerResponse = { ok: true, text: async () => "" };
+  readFixtures.credentialAccount = { password: "stale-hash" };
+  readFixtures.passwordMatches = false;
 }
 
-describe("bootstrap wiring — deferred api-key restore ordering (PR #84 residual)", () => {
-  it("issues the api-key restore insert AFTER the endpoints insert, with the name-re-resolved fresh uuid; ensureUser issues none", async () => {
+/** A user that does not exist yet: the probe finds nothing, the re-read finds the new row. */
+function arrangeNewUserScenario() {
+  process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
+  process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
+  readFixtures.usersFindFirstQueue = [
+    undefined,
+    { id: "new-user-id", email: "admin@example.com" },
+  ];
+}
+
+const warnLinesOf = (): string[] =>
+  (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.map((call) =>
+    String(call[0]),
+  );
+
+const deletes = () => statementLog.filter((s) => s.op === "delete");
+const apiKeyWrites = () =>
+  statementLog.filter(
+    (s) => s.table === apiKeysTable && (s.op === "insert" || s.op === "update"),
+  );
+const userRowUpdates = () =>
+  statementLog.filter((s) => s.op === "update" && s.table === usersTable);
+
+describe("BOOTSTRAP_RECREATE_USER replaces the credential of the existing account in place", () => {
+  it("rotates the password and nothing else: no delete, no sign-up, no key write, no change to the user row's state", async () => {
     arrangeRecreateScenario();
 
     await initializeEnvironmentConfiguration();
 
-    const apiKeyInserts = statementLog.filter(
-      (s) => s.op === "insert" && s.table === apiKeysTable,
-    );
-    const endpointInserts = statementLog.filter(
-      (s) => s.op === "insert" && s.table === endpointsTable,
-    );
-    const namespaceInserts = statementLog.filter(
-      (s) => s.op === "insert" && s.table === namespacesTable,
-    );
-    expect(endpointInserts).toHaveLength(1);
-    expect(namespaceInserts).toHaveLength(1);
+    // The credential was replaced for the SAME user id, sessions revoked first
+    // (a failure between the two leaves the old password in force).
+    expect(credentialOps).toEqual([
+      "deleteUserSessions:existing-user-id",
+      "updatePassword:existing-user-id:hashed:hunter2hunter2",
+    ]);
 
-    // EXACTLY one api_keys insert in the whole run — the deferred restore.
-    // BOOTSTRAP_API_KEYS is empty here, so any other insert could only have
-    // come from ensureUser restoring inline again (the round-2 bug shape).
-    expect(apiKeyInserts).toHaveLength(1);
+    // Nothing was deleted: not the user, not its credential rows, not its keys.
+    expect(deletes()).toEqual([]);
+    // Nobody was signed up again.
+    expect(authCallLog).toHaveLength(0);
+    // No key was captured, rewritten or restored, so every column on every key
+    // (allowed CIDRs, policy mode, plane, scope) is whatever it was.
+    expect(apiKeyWrites()).toEqual([]);
 
-    // ... and it is issued AFTER the endpoints insert (deferred until the
-    // recreated endpoint exists, so the scope FK can hold).
-    expect(statementLog.indexOf(apiKeyInserts[0])).toBeGreaterThan(
-      statementLog.indexOf(endpointInserts[0]),
-    );
+    // The user row is touched only to keep the name and updated_at current;
+    // the disabled flag, the id and the verification state are not in the SET.
+    const updates = userRowUpdates();
+    expect(updates).toHaveLength(1);
+    expect(Object.keys(updates[0].values ?? {}).sort()).toEqual([
+      "name",
+      "updatedAt",
+    ]);
 
-    // The wiring hands the planner the POST-bootstrapEndpoints endpoint map:
-    // the restored key carries the fresh uuid re-resolved by NAME — never
-    // the stale preserved uuid.
-    expect(apiKeyInserts[0].values).toMatchObject({
-      name: "consumer-scoped",
-      key_hash: hashApiKey("sk_mt_preserved_secret"),
-      last4: apiKeyLast4("sk_mt_preserved_secret"),
-      user_id: "new-user-id",
-      endpoint_uuid: "fresh-ep-uuid",
-    });
-
-    // The recreate leg did run (its api_keys DELETE is in the log) — this
-    // scenario genuinely exercised the destructive path, not a no-op walk.
+    // The fingerprint was refreshed so the next boot can tell a changed
+    // password from an unchanged one.
     expect(
-      statementLog.some((s) => s.op === "delete" && s.table === apiKeysTable),
+      statementLog.some(
+        (s) =>
+          s.op === "insert" &&
+          s.table === configTable &&
+          String(s.values?.id).startsWith(
+            "BOOTSTRAP_USER_PASSWORD_FINGERPRINT_",
+          ),
+      ),
     ).toBe(true);
+  });
+
+  it("gives an account that has no password credential one, in place", async () => {
+    arrangeRecreateScenario();
+    readFixtures.credentialAccount = undefined;
+
+    await initializeEnvironmentConfiguration();
+
+    expect(credentialOps).toEqual([
+      "deleteUserSessions:existing-user-id",
+      "createAccount:existing-user-id:credential:hashed:hunter2hunter2",
+    ]);
+    expect(deletes()).toEqual([]);
+  });
+
+  it("writes nothing and signs nobody out when the stored password already matches", async () => {
+    arrangeRecreateScenario();
+    readFixtures.passwordMatches = true;
+
+    await initializeEnvironmentConfiguration();
+
+    // A deployment that leaves the flag on must not revoke its administrator's
+    // sessions on every restart.
+    expect(credentialOps).toEqual([]);
+    expect(deletes()).toEqual([]);
+    expect(authCallLog).toHaveLength(0);
+  });
+
+  it("REFUSES, changing nothing, while basic auth is disabled", async () => {
+    arrangeRecreateScenario();
+    // Reads in order: DISABLE_SIGNUP, DISABLE_SSO_SIGNUP, the password
+    // fingerprint, then DISABLE_BASIC_AUTH.
+    readFixtures.configFindFirstQueue = [
+      { value: "true" },
+      { value: "true" },
+      undefined,
+      { value: "true" },
+    ];
+
+    await initializeEnvironmentConfiguration();
+
+    expect(credentialOps).toEqual([]);
+    expect(deletes()).toEqual([]);
+    expect(authCallLog).toHaveLength(0);
+    expect(apiKeyWrites()).toEqual([]);
+    expect(
+      warnLinesOf().find((line) => line.includes("DISABLE_BASIC_AUTH=true")),
+    ).toContain("left unchanged");
+    // The refusal did not drop the user from the pass: its endpoint was still
+    // bootstrapped, so an owner-scoped key would still resolve.
+    expect(
+      statementLog.filter(
+        (s) => s.op === "insert" && s.table === endpointsTable,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("REFUSES when the basic-auth setting cannot be read", async () => {
+    arrangeRecreateScenario();
+    readFixtures.configFindFirstQueue = [
+      { value: "true" },
+      { value: "true" },
+      undefined,
+      new Error("connection terminated unexpectedly"),
+    ];
+
+    await initializeEnvironmentConfiguration();
+
+    expect(credentialOps).toEqual([]);
+    expect(deletes()).toEqual([]);
+    expect(
+      warnLinesOf().find((line) =>
+        line.includes("could not read DISABLE_BASIC_AUTH"),
+      ),
+    ).toBeDefined();
+  });
+
+  it("leaves the account as it was, and still finishes the boot, when the credential write fails", async () => {
+    arrangeRecreateScenario();
+    authContextMock.internalAdapter.updatePassword.mockRejectedValue(
+      new Error("write failed"),
+    );
+
+    await expect(initializeEnvironmentConfiguration()).resolves.toBeUndefined();
+
+    expect(deletes()).toEqual([]);
+    expect(
+      warnLinesOf().find((line) =>
+        line.includes("failed to update the password"),
+      ),
+    ).toBeDefined();
+    // No fingerprint for a credential that was not applied.
+    expect(
+      statementLog.some(
+        (s) =>
+          s.op === "insert" &&
+          s.table === configTable &&
+          String(s.values?.id).startsWith(
+            "BOOTSTRAP_USER_PASSWORD_FINGERPRINT_",
+          ),
+      ),
+    ).toBe(false);
+  });
+
+  it("leaves the account unchanged when the configured password is shorter than Better Auth accepts", async () => {
+    arrangeRecreateScenario();
+    process.env.BOOTSTRAP_USER_PASSWORD = "short";
+
+    await initializeEnvironmentConfiguration();
+
+    expect(credentialOps).toEqual([]);
+    expect(deletes()).toEqual([]);
+  });
+
+  it("does nothing to an existing account when the flag is off (the default)", async () => {
+    arrangeRecreateScenario();
+    delete process.env.BOOTSTRAP_RECREATE_USER;
+
+    await initializeEnvironmentConfiguration();
+
+    expect(credentialOps).toEqual([]);
+    expect(deletes()).toEqual([]);
+    expect(authCallLog).toHaveLength(0);
+  });
+
+  it("says BOOTSTRAP_PRESERVE_API_KEYS is ignored now that keys are never deleted", async () => {
+    process.env.BOOTSTRAP_PRESERVE_API_KEYS = "false";
+
+    await initializeEnvironmentConfiguration();
+
+    expect(
+      warnLinesOf().find((line) =>
+        line.includes("BOOTSTRAP_PRESERVE_API_KEYS is no longer used"),
+      ),
+    ).toBeDefined();
+  });
+});
+
+describe("a row bootstrap adopts is not marked verified; a row it creates is", () => {
+  it("leaves emailVerified out of the update for a pre-existing row", async () => {
+    process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
+    process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
+    readFixtures.usersFindFirstQueue = [
+      { id: "adopted-id", email: "admin@example.com", emailVerified: false },
+    ];
+
+    await initializeEnvironmentConfiguration();
+
+    const updates = userRowUpdates();
+    expect(updates).toHaveLength(1);
+    expect(updates[0].values).not.toHaveProperty("emailVerified");
+    expect(authCallLog).toHaveLength(0);
+  });
+
+  it("marks the row verified when this boot created it", async () => {
+    arrangeNewUserScenario();
+
+    await initializeEnvironmentConfiguration();
+
+    expect(authCallLog).toHaveLength(1);
+    const updates = userRowUpdates();
+    expect(updates).toHaveLength(1);
+    expect(updates[0].values).toMatchObject({ emailVerified: true });
   });
 });
 
@@ -445,53 +655,7 @@ describe("bootstrap wiring — deferred api-key restore ordering (PR #84 residua
  */
 const CONFIGURED_KEY = `sk_mt_${"c3D4".repeat(16)}`;
 
-describe("bootstrapApiKeys log truth — pending restore for the same (user_id, name)", () => {
-  it("amends the 'Created ... API key' line instead of presenting the doomed fresh value as live", async () => {
-    // The config declares a key with the SAME name as the preserved key
-    // ("consumer-scoped", owned by the recreated user): bootstrapApiKeys
-    // writes the configured value, then the deferred restore's
-    // onConflictDoUpdate overwrites it. The configured value never survives
-    // startup, so the log must not present its mask as the live credential.
-    arrangeRecreateScenario({
-      apiKeysEnv: JSON.stringify([
-        {
-          name: "consumer-scoped",
-          user_email: "admin@example.com",
-          key: CONFIGURED_KEY,
-        },
-      ]),
-    });
-    // bootstrapApiKeys' existence probe: the key is gone (the recreate
-    // deleted it), so the create path runs.
-    readFixtures.apiKeysFindFirstQueue = [undefined];
-
-    await initializeEnvironmentConfiguration();
-
-    const logCalls = (
-      console.log as unknown as ReturnType<typeof vi.fn>
-    ).mock.calls.map((call) => String(call[0]));
-    const createdLine = logCalls.find((line) =>
-      line.includes('Created private API key "consumer-scoped"'),
-    );
-    expect(createdLine).toBeDefined();
-    // Amended: names the pending restore, and does NOT log a masked value
-    // (the mask format is `sk_mt_xxxx…xxxx`) as if it were the live key.
-    expect(createdLine).toContain("preserved-key restore");
-    expect(createdLine).not.toMatch(/: sk_mt_/);
-
-    // Both writes still happened: the config write AND the restore upsert —
-    // net DB state is unchanged by the log fix.
-    const apiKeyInserts = statementLog.filter(
-      (s) => s.op === "insert" && s.table === apiKeysTable,
-    );
-    expect(apiKeyInserts).toHaveLength(2);
-    // Last write wins and it is the restore (the preserved value).
-    expect(apiKeyInserts[apiKeyInserts.length - 1].values).toMatchObject({
-      key_hash: hashApiKey("sk_mt_preserved_secret"),
-      last4: apiKeyLast4("sk_mt_preserved_secret"),
-    });
-  });
-
+describe("bootstrapApiKeys log line for a configured key", () => {
   it("a non-colliding config key keeps the normal masked-value log line", async () => {
     arrangeRecreateScenario({
       apiKeysEnv: JSON.stringify([
@@ -514,7 +678,6 @@ describe("bootstrapApiKeys log truth — pending restore for the same (user_id, 
     );
     expect(createdLine).toBeDefined();
     expect(createdLine).toMatch(/: sk_mt_/);
-    expect(createdLine).not.toContain("preserved-key restore");
     // Masked, never whole — the boot log must not carry a live credential.
     expect(createdLine).not.toContain(CONFIGURED_KEY);
   });
@@ -746,195 +909,6 @@ describe("bootstrapApiKeys — operator-supplied key values", () => {
   });
 });
 
-describe("ensureUser early-return credential loss — preserved keys warned loudly", () => {
-  function warnLines(): string[] {
-    return (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
-      (call) => String(call[0]),
-    );
-  }
-
-  it("warns with preserved-key count + names (never values) when Better Auth sign-up fails after the keys were deleted", async () => {
-    arrangeRecreateScenario();
-    readFixtures.authHandlerResponse = {
-      ok: false,
-      status: 500,
-      text: async () => "boom",
-    };
-
-    await initializeEnvironmentConfiguration();
-
-    const lossLine = warnLines().find((line) =>
-      line.includes("CANNOT be restored"),
-    );
-    expect(lossLine).toBeDefined();
-    expect(lossLine).toContain("1 preserved API key(s)");
-    expect(lossLine).toContain("admin@example.com");
-    expect(lossLine).toContain("consumer-scoped"); // names…
-    expect(lossLine).not.toContain("sk_mt_preserved_secret"); // …never values
-
-    // And the restore really never ran — no api_keys insert at all.
-    expect(
-      statementLog.some((s) => s.op === "insert" && s.table === apiKeysTable),
-    ).toBe(false);
-  });
-
-  it("warns identically when the user is missing after an ok sign-up", async () => {
-    arrangeRecreateScenario();
-    // Sign-up "succeeds" but the post-sign-up re-read finds nothing.
-    readFixtures.usersFindFirstQueue = [
-      { id: "old-user-id", email: "admin@example.com" },
-      undefined,
-    ];
-
-    await initializeEnvironmentConfiguration();
-
-    const lossLine = warnLines().find((line) =>
-      line.includes("CANNOT be restored"),
-    );
-    expect(lossLine).toBeDefined();
-    expect(lossLine).toContain("consumer-scoped");
-    expect(lossLine).not.toContain("sk_mt_preserved_secret");
-  });
-
-  it("stays silent on a healthy recreate (the restore handles the keys)", async () => {
-    arrangeRecreateScenario();
-
-    await initializeEnvironmentConfiguration();
-
-    expect(
-      warnLines().find((line) => line.includes("CANNOT be restored")),
-    ).toBeUndefined();
-  });
-});
-
-describe("bootstrap wiring — acts-as identity binding across the recreate (PR #85 round 2)", () => {
-  function warnLines(): string[] {
-    return (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
-      (call) => String(call[0]),
-    );
-  }
-
-  it("restores an identity-bound key RE-BOUND by email to the fresh user id (never the stale id, never unbound)", async () => {
-    arrangeRecreateScenario();
-    // Self-bound key (owner = acted-as user, the only mintable shape after
-    // the round-2 ownership invariant): both ids are the PRE-recreate ones.
-    readFixtures.preservedKeyRows = [
-      {
-        name: "alex-m365",
-        key_hash: hashApiKey("sk_mt_bound_secret"),
-        last4: apiKeyLast4("sk_mt_bound_secret"),
-        is_active: true,
-        user_id: "old-user-id",
-        endpoint_uuid: "stale-ep-uuid",
-        endpoint_name: "ep-a",
-        acts_as_user_id: "old-user-id",
-        acts_as_email: "admin@example.com",
-      },
-    ];
-
-    await initializeEnvironmentConfiguration();
-
-    const apiKeyInserts = statementLog.filter(
-      (s) => s.op === "insert" && s.table === apiKeysTable,
-    );
-    expect(apiKeyInserts).toHaveLength(1);
-    // Both stale handles were re-resolved: endpoint by NAME, identity by
-    // EMAIL — each to its post-recreate value.
-    expect(apiKeyInserts[0].values).toMatchObject({
-      name: "alex-m365",
-      key_hash: hashApiKey("sk_mt_bound_secret"),
-      last4: apiKeyLast4("sk_mt_bound_secret"),
-      user_id: "new-user-id",
-      endpoint_uuid: "fresh-ep-uuid",
-      acts_as_user_id: "new-user-id",
-    });
-  });
-
-  it("SKIPS loudly (no unbound restore) when the acted-as email resolves to no current user", async () => {
-    arrangeRecreateScenario();
-    readFixtures.preservedKeyRows = [
-      {
-        name: "bound-to-departed",
-        key_hash: hashApiKey("sk_mt_departed_secret"),
-        last4: apiKeyLast4("sk_mt_departed_secret"),
-        is_active: true,
-        user_id: "old-user-id",
-        endpoint_uuid: "stale-ep-uuid",
-        endpoint_name: "ep-a",
-        acts_as_user_id: "departed-user-id",
-        acts_as_email: "departed@example.com",
-      },
-    ];
-    // Post-recreate users: the acted-as account is gone.
-    readFixtures.userRows = [{ id: "new-user-id", email: "admin@example.com" }];
-
-    await initializeEnvironmentConfiguration();
-
-    // NOT restored at all — restoring unbound would silently degrade the
-    // key (it authenticates, m365 injection fail-closes, log says restored).
-    expect(
-      statementLog.some((s) => s.op === "insert" && s.table === apiKeysTable),
-    ).toBe(false);
-    const skipLine = warnLines().find((line) =>
-      line.includes('"bound-to-departed"'),
-    );
-    expect(skipLine).toBeDefined();
-    expect(skipLine).toContain("departed@example.com");
-    expect(skipLine).toContain("NOT restored");
-    expect(skipLine).not.toContain("sk_mt_departed_secret"); // names, never values
-  });
-
-  it("counts a foreign-owned identity-bound key in the loud warn and never restores it", async () => {
-    arrangeRecreateScenario();
-    // Captured only via the acts_as edge: owned by ANOTHER user but bound
-    // to the recreated user's identity (a pre-invariant legacy row). The
-    // user delete CASCADES it away; it must be warned about, not silently
-    // destroyed — and never restored (it violates the ownership invariant).
-    readFixtures.preservedKeyRows = [
-      {
-        name: "consumer-scoped",
-        key_hash: hashApiKey("sk_mt_preserved_secret"),
-        last4: apiKeyLast4("sk_mt_preserved_secret"),
-        is_active: true,
-        user_id: "old-user-id",
-        endpoint_uuid: "stale-ep-uuid",
-        endpoint_name: "ep-a",
-        acts_as_user_id: null,
-        acts_as_email: null,
-      },
-      {
-        name: "foreign-bound-key",
-        key_hash: hashApiKey("sk_mt_foreign_secret"),
-        last4: apiKeyLast4("sk_mt_foreign_secret"),
-        is_active: true,
-        user_id: "some-other-user",
-        endpoint_uuid: "stale-ep-uuid",
-        endpoint_name: "ep-a",
-        acts_as_user_id: "old-user-id",
-        acts_as_email: "admin@example.com",
-      },
-    ];
-
-    await initializeEnvironmentConfiguration();
-
-    const foreignLine = warnLines().find((line) =>
-      line.includes("foreign-bound-key"),
-    );
-    expect(foreignLine).toBeDefined();
-    expect(foreignLine).toContain("1 API key(s)");
-    expect(foreignLine).toContain("NOT owned");
-    expect(foreignLine).toContain("CANNOT be restored");
-    expect(foreignLine).not.toContain("sk_mt_foreign_secret"); // names, never values
-
-    // Only the owned key is restored; the foreign-bound one never is.
-    const apiKeyInserts = statementLog.filter(
-      (s) => s.op === "insert" && s.table === apiKeysTable,
-    );
-    expect(apiKeyInserts).toHaveLength(1);
-    expect(apiKeyInserts[0].values).toMatchObject({ name: "consumer-scoped" });
-  });
-});
-
 describe("registration controls — fail-closed defaults and audited boot-time flips", () => {
   /** Index of the `upsertConfig` write issued for one config key, or -1. */
   function configWriteIndex(key: string): number {
@@ -1051,45 +1025,107 @@ describe("registration controls — fail-closed defaults and audited boot-time f
     ]);
   });
 
-  it("creates the configured user BEFORE writing the lock, so a fresh boot still gets its admin", async () => {
-    // The first boot the reordering exists for: fresh database, fail-closed
-    // defaults, one configured administrator. `ensureUser` onboards through
-    // Better Auth's `/api/auth/sign-up/email`, and `auth.ts`'s
-    // `user.create.before` hook THROWS once DISABLE_SIGNUP is stored, so a
-    // lock written first leaves this deploy with no administrator at all.
-    process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
-    process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
-    // ensureUser: the existing-user probe (nothing there), then the
-    // post-sign-up re-read.
-    readFixtures.usersFindFirstQueue = [
-      undefined,
-      { id: "new-user-id", email: "admin@example.com" },
-    ];
+  it("writes the lock BEFORE creating the configured user, and the exemption still lets a fresh boot create its admin", async () => {
+    // Fresh database, fail-closed defaults, one configured administrator.
+    // `ensureUser` onboards through Better Auth's `/api/auth/sign-up/email`,
+    // which `auth.ts`'s `user.create.before` hook refuses once the gate is
+    // closed. The closed gate no longer depends on the user pass finishing
+    // (validation or a failed user pass cannot leave it unwritten), so the
+    // lock lands first and the exemption is what carries bootstrap through.
+    arrangeNewUserScenario();
 
     await initializeEnvironmentConfiguration();
 
-    // The lock still lands — this is a fail-closed boot, not an exemption.
     expect(configWrite("DISABLE_SIGNUP")).toMatchObject({ value: "true" });
     expect(configWrite("DISABLE_SSO_SIGNUP")).toMatchObject({ value: "true" });
 
-    // And the sign-up POST was issued while both locks were still absent: it
-    // saw a statement log shorter than the index either write landed at.
     expect(authCallLog).toHaveLength(1);
-    expect(authCallLog[0].statementsAtCall).toBeLessThanOrEqual(
+    expect(authCallLog[0].statementsAtCall).toBeGreaterThan(
       configWriteIndex("DISABLE_SIGNUP"),
     );
-    expect(authCallLog[0].statementsAtCall).toBeLessThanOrEqual(
+    expect(authCallLog[0].statementsAtCall).toBeGreaterThan(
       configWriteIndex("DISABLE_SSO_SIGNUP"),
     );
+    expect(authCallLog[0].bootstrapSignupAllowed).toBe(true);
+  });
+
+  it("writes both controls BEFORE validation can stop the pass", async () => {
+    // A placeholder bootstrap password in production makes `validateConfig`
+    // throw, which ends the pass. The controls were being written after that
+    // point, so a refused bootstrap left registration wherever it was.
+    process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
+    process.env.BOOTSTRAP_USER_PASSWORD = "short";
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await expect(initializeEnvironmentConfiguration()).rejects.toThrow(
+        /Refusing to create bootstrap user/,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(configWrite("DISABLE_SIGNUP")).toMatchObject({ value: "true" });
+    expect(configWrite("DISABLE_SSO_SIGNUP")).toMatchObject({ value: "true" });
+    // And that was all: no user was signed up or touched.
+    expect(authCallLog).toHaveLength(0);
+    expect(statementLog.every((s) => s.table === configTable)).toBe(true);
+  });
+
+  it("STOPS the pass when a registration write fails, instead of logging success", async () => {
+    arrangeNewUserScenario();
+    readFixtures.failConfigWrites = new Set(["DISABLE_SIGNUP"]);
+
+    await expect(initializeEnvironmentConfiguration()).rejects.toThrow(
+      /Registration controls not applied \(DISABLE_SIGNUP\)/,
+    );
+
+    // The other control was still attempted, so one failure does not leave
+    // both unwritten.
+    expect(configWriteIndex("DISABLE_SSO_SIGNUP")).toBeGreaterThanOrEqual(0);
+    // No success line, no account work, and no audit row for the write that
+    // did not happen.
+    expect(
+      logLines().find((line) => line.includes("Registration controls set")),
+    ).toBeUndefined();
+    expect(authCallLog).toHaveLength(0);
+    expect(emitLog.map((e) => e.event.target_id)).not.toContain(
+      "DISABLE_SIGNUP",
+    );
+  });
+
+  it("a first boot against an empty table records nothing for a control that stays closed", async () => {
+    // A missing row is CLOSED, so writing `true` into an empty table moves no
+    // effective state. (Both reads are `undefined`: the fresh-database case.)
+    await initializeEnvironmentConfiguration();
+
+    expect(configWrite("DISABLE_SIGNUP")).toMatchObject({ value: "true" });
+    expect(emitLog).toHaveLength(0);
+  });
+
+  it("a first boot that OPENS a control records it as moving from closed", async () => {
+    process.env.BOOTSTRAP_DISABLE_REGISTRATION_UI = "false";
+
+    await initializeEnvironmentConfiguration();
+
+    expect(emitLog).toHaveLength(1);
+    expect(emitLog[0].event).toMatchObject({
+      action: "config.signup_disabled.set",
+      detail: { old_value: true, new_value: false, source: "bootstrap_env" },
+    });
   });
 
   it("still asserts both controls on a guarded (BOOTSTRAP_ONLY_FIRST_RUN) boot", async () => {
     process.env.BOOTSTRAP_ONLY_FIRST_RUN = "true";
     process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
     process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
-    // The completion-marker read comes first on this path, ahead of the two
-    // registration reads; "true" sends the entrypoint down the early return.
-    readFixtures.configFindFirstQueue = [{ value: "true" }];
+    // The two registration reads come first now, then the completion marker;
+    // "true" sends the entrypoint down the early return. Both flags are stored
+    // open so this boot moves them.
+    readFixtures.configFindFirstQueue = [
+      { value: "false" },
+      { value: "false" },
+      { value: "true" },
+    ];
 
     await initializeEnvironmentConfiguration();
 
@@ -1104,7 +1140,7 @@ describe("registration controls — fail-closed defaults and audited boot-time f
     // unguarded boot (or an administrator) left it.
     expect(configWrite("DISABLE_SIGNUP")).toMatchObject({ value: "true" });
     expect(configWrite("DISABLE_SSO_SIGNUP")).toMatchObject({ value: "true" });
-    // The audit half runs here too (no stored rows, so both flags moved).
+    // The audit half runs here too (both flags were stored open, so both moved).
     expect(emitLog.map((e) => e.event.action)).toEqual([
       "config.signup_disabled.set",
       "config.sso_signup_disabled.set",
@@ -1148,60 +1184,29 @@ describe("registration controls — fail-closed defaults and audited boot-time f
   });
 });
 
-describe("bootstrap signup exemption — the boot-2+ recreate lockout", () => {
+describe("bootstrap signup exemption — a closed gate does not lock bootstrap out", () => {
   function warnLines(): string[] {
     return (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
       (call) => String(call[0]),
     );
   }
 
-  it("recreates the administrator on a boot where DISABLE_SIGNUP is ALREADY stored true", async () => {
-    // The regression this exemption exists for, and the reason ordering alone
-    // was not a fix. This is not a fresh database: a previous boot already
-    // wrote DISABLE_SIGNUP=true, so the gate is closed before the entrypoint
-    // runs a single statement. BOOTSTRAP_RECREATE_USER=true (what example.env
-    // ships) means `ensureUser` DELETES the administrator and its user-scoped
-    // API keys FIRST. Without the exemption the re-signup that follows is
-    // refused and the deploy comes up with no administrator, registration
-    // closed, and the connector keys unrecoverable, on an ordinary restart.
-    arrangeRecreateScenario();
+  it("lets a NEW administrator through on a boot where DISABLE_SIGNUP is ALREADY stored true", async () => {
+    // Not a fresh database: a previous boot already wrote DISABLE_SIGNUP=true,
+    // so the gate is closed before the entrypoint runs a single statement, and
+    // a missing row now reads as closed too. A user that does not exist yet is
+    // signed up through the route that gate refuses; without the exemption the
+    // deploy comes up with no administrator.
+    arrangeNewUserScenario();
     readFixtures.storedSignupDisabled = true;
-    // The audit comparison read agrees: this boot re-asserts what is stored.
     readFixtures.configFindFirstQueue = [{ value: "true" }, { value: "true" }];
 
     await initializeEnvironmentConfiguration();
 
-    // The destructive half genuinely ran, so this is the real hazard path.
-    expect(
-      statementLog.some((s) => s.op === "delete" && s.table === apiKeysTable),
-    ).toBe(true);
-
-    // The sign-up POST was issued and was NOT refused: no sign-up failure, and
-    // no credential-loss warning. These two lines ARE the lockout when the
-    // exemption is missing, so they come first, ahead of any assertion about
-    // the mechanism.
     expect(authCallLog).toHaveLength(1);
     expect(warnLines().find((line) => line.includes("sign-up failed"))).toBe(
       undefined,
     );
-    expect(
-      warnLines().find((line) => line.includes("CANNOT be restored")),
-    ).toBe(undefined);
-
-    // The administrator came back, and so did the preserved key, carrying its
-    // original secret and the fresh ids.
-    const apiKeyInserts = statementLog.filter(
-      (s) => s.op === "insert" && s.table === apiKeysTable,
-    );
-    expect(apiKeyInserts).toHaveLength(1);
-    expect(apiKeyInserts[0].values).toMatchObject({
-      name: "consumer-scoped",
-      key_hash: hashApiKey("sk_mt_preserved_secret"),
-      last4: apiKeyLast4("sk_mt_preserved_secret"),
-      user_id: "new-user-id",
-      endpoint_uuid: "fresh-ep-uuid",
-    });
-
     // ... and it got through because the exemption was open, not by accident.
     expect(authCallLog[0].bootstrapSignupAllowed).toBe(true);
 
@@ -1216,11 +1221,27 @@ describe("bootstrap signup exemption — the boot-2+ recreate lockout", () => {
     expect(signupWrite?.values).toMatchObject({ value: "true" });
   });
 
+  it("needs no sign-up at all to keep an EXISTING administrator on a recreate boot", async () => {
+    // The old recreate deleted the administrator and then depended on the
+    // exemption to get it back. In place, a closed gate cannot matter.
+    arrangeRecreateScenario();
+    readFixtures.storedSignupDisabled = true;
+    readFixtures.configFindFirstQueue = [{ value: "true" }, { value: "true" }];
+
+    await initializeEnvironmentConfiguration();
+
+    expect(authCallLog).toHaveLength(0);
+    expect(deletes()).toEqual([]);
+    expect(credentialOps).toContain(
+      "updatePassword:existing-user-id:hashed:hunter2hunter2",
+    );
+  });
+
   it("closes the exemption once the user pass is done", async () => {
     // The flag must not outlive the pass. `index.ts` awaits this entrypoint
     // before `app.listen()`, so `false` here means no request can ever meet an
     // open exemption.
-    arrangeRecreateScenario();
+    arrangeNewUserScenario();
     readFixtures.storedSignupDisabled = true;
 
     await initializeEnvironmentConfiguration();
@@ -1295,11 +1316,46 @@ describe("bootstrap signup exemption — the boot-2+ recreate lockout", () => {
     process.env.BOOTSTRAP_ONLY_FIRST_RUN = "true";
     process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
     process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
-    readFixtures.configFindFirstQueue = [{ value: "true" }];
+    readFixtures.configFindFirstQueue = [
+      { value: "true" },
+      { value: "true" },
+      { value: "true" },
+    ];
 
     await initializeEnvironmentConfiguration();
 
     expect(authCallLog).toHaveLength(0);
     expect(isBootstrapSignupAllowed()).toBe(false);
+  });
+});
+
+describe("the boot shape production runs", () => {
+  it("issues only the two registration writes: no bootstrap user, no admin email, rows already closed", async () => {
+    // Production sets BOOTSTRAP_DISABLE_REGISTRATION_UI and _SSO to true,
+    // configures no bootstrap user and no administrator email, and its config
+    // table already holds DISABLE_SIGNUP=true, DISABLE_SSO_SIGNUP=true and
+    // DISABLE_BASIC_AUTH=true. This boot must change nothing but re-asserting
+    // the two controls, and must leave no audit row.
+    process.env.BOOTSTRAP_DISABLE_REGISTRATION_UI = "true";
+    process.env.BOOTSTRAP_DISABLE_REGISTRATION_SSO = "true";
+    readFixtures.configFindFirstQueue = [{ value: "true" }, { value: "true" }];
+
+    await initializeEnvironmentConfiguration();
+
+    expect(
+      statementLog.map((s) => [s.op, s.table, s.values?.id, s.values?.value]),
+    ).toEqual([
+      ["insert", configTable, "DISABLE_SIGNUP", "true"],
+      ["insert", configTable, "DISABLE_SSO_SIGNUP", "true"],
+    ]);
+    expect(authCallLog).toHaveLength(0);
+    expect(credentialOps).toEqual([]);
+    expect(emitAdminEventMock).not.toHaveBeenCalled();
+    expect(isBootstrapSignupAllowed()).toBe(false);
+    expect(
+      (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
+        (call) => String(call[0]),
+      ),
+    ).toContain("✅ Environment-based configuration initialized successfully");
   });
 });
