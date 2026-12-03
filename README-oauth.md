@@ -74,6 +74,11 @@ same validator runs again on every authorize request.
 - Consent info, the consent decision and both token grants (authorization code and refresh)
   also check the stored client and answer `unauthorized_client` unless its status is exactly
   `approved`.
+- Have the redirect URIs checked for control and whitespace characters (any in the string
+  refuses the registration with `invalid_redirect_uri`), and have control, bidi and
+  zero-width characters removed from `client_name`, which is then trimmed, before it is
+  stored and shown on the consent screen. Policy approval below still compares the name
+  exactly as it was sent.
 
 Administrators approve or reject pending self-registered clients on the OAuth Clients page,
 which shows each client's status, how it was created, and the network address its

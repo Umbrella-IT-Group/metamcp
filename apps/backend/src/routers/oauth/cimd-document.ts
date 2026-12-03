@@ -4,6 +4,7 @@ import { buildClientRegistration } from "./client-registration";
 import {
   isAllowedRedirectUri,
   isLoopbackRedirectUri,
+  stripUnprintableText,
   validateRedirectUri,
 } from "./utils";
 
@@ -65,9 +66,6 @@ const SHARED_SECRET_METHODS: ReadonlySet<string> = new Set([
   "client_secret_basic",
   "client_secret_jwt",
 ]);
-
-/** Controls, format characters (bidi overrides, zero-width marks) and line separators. */
-const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 const refuse = (
   reason: CimdDocumentRefusal,
@@ -240,7 +238,7 @@ export function parseCimdDocument(
   // stands in for a missing one so the screen never reads "Unnamed".
   const cleanName =
     typeof doc.client_name === "string"
-      ? doc.client_name.replace(UNPRINTABLE, "").trim().slice(0, 255)
+      ? stripUnprintableText(doc.client_name).slice(0, 255)
       : "";
   const name = cleanName === "" ? new URL(clientId).host : cleanName;
 

@@ -93,6 +93,9 @@ vi.mock("./introspection-auth", () => ({
 const { default: tokenRouter } = await import("./token");
 const { default: userinfoRouter } = await import("./userinfo");
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
+const { resetExpiredTokenGateForTesting } = await import(
+  "@/lib/audit/expired-token-gate"
+);
 const { armUserLockFakes, FAKE_OAUTH_TX } = await import(
   "./user-lock-test-fakes"
 );
@@ -237,6 +240,7 @@ const sha256 = (value: string) =>
 beforeEach(() => {
   vi.clearAllMocks();
   rows = [];
+  resetExpiredTokenGateForTesting();
   setAuditSinkForTesting(async (event) => {
     rows.push(event as AuditRow);
   });
@@ -835,10 +839,11 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
     expect(serialized()).not.toContain(liveToken);
   });
 
-  it("DOES record an introspection that finds an EXPIRED token, which it deletes", async () => {
-    // The introspect twin of the expired-refresh branch: the handler destroys
-    // the row it just read. Bounded by that destruction, so it emits — unlike
-    // the ACTIVE branch above, which consumes nothing and is replayable.
+  it("records an introspection that finds an EXPIRED token and keeps its row", async () => {
+    // The expired access token is answered inactive, but the row it sits in
+    // also holds a refresh token that must keep working, so nothing is
+    // deleted. The row is bounded by the once-per-credential gate instead
+    // (next test), unlike the ACTIVE branch above, which is replayable.
     const expiredToken = "mcp_token_aged_out_value";
     const issuedAt = new Date(Date.now() - 2 * 86400000);
     const accessExpiredAt = new Date(Date.now() - 86400000);
@@ -858,9 +863,8 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
     await flush();
 
     expect(grantBody(res).active).toBe(false);
-    expect(oauthRepositoryMock.deleteAccessToken).toHaveBeenCalledWith(
-      expiredToken,
-    );
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
+    expect(oauthRepositoryMock.deleteAccessTokenByHash).not.toHaveBeenCalled();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       action: "oauth.token.introspect",
@@ -877,15 +881,37 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
       token_sha256: sha256(expiredToken),
       created_at: issuedAt.toISOString(),
       expires_at: accessExpiredAt.toISOString(),
-      // The delete takes the whole row, so a refresh token that had NOT
-      // expired dies with it. The record has to show that.
+      // How long the refresh token stored with this row stays usable.
       refresh_token_expires_at: refreshExpiresAt.toISOString(),
     });
     expect(serialized()).not.toContain(expiredToken);
     expect(serialized()).not.toContain("mcp_refresh_still_alive");
   });
 
-  it("still answers and still deletes on introspect when the sink REJECTS", async () => {
+  it("writes ONE row however often the same expired token is introspected", async () => {
+    // With no delete there is no destroy bound, so a replay of one aged-out
+    // token would otherwise write a permanent row per request.
+    const expiredToken = "mcp_token_aged_out_value";
+    oauthRepositoryMock.getAccessToken.mockResolvedValue({
+      access_token: expiredToken,
+      client_id: CLIENT_ID,
+      user_id: USER_ID,
+      scope: SCOPE,
+      created_at: new Date(Date.now() - 2 * 86400000),
+      expires_at: new Date(Date.now() - 86400000),
+      refresh_token_expires_at: null,
+    });
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await post({ token: expiredToken }, "/oauth/introspect");
+      expect(grantBody(res).active).toBe(false);
+    }
+    await flush();
+
+    expect(rows).toHaveLength(1);
+  });
+
+  it("still answers inactive on introspect when the sink REJECTS", async () => {
     setAuditSinkForTesting(async () => {
       throw new Error("connection pool exhausted");
     });
@@ -904,47 +930,11 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
     await flush();
 
     expect(grantBody(res).active).toBe(false);
-    expect(oauthRepositoryMock.deleteAccessToken).toHaveBeenCalledWith(
-      expiredToken,
-    );
-  });
-
-  it("keeps the row when the introspect DELETE throws — emit runs FIRST", async () => {
-    // Ordering, on the introspect branch. Here the failed delete is caught by
-    // the endpoint's own try/catch and answered 500, so the request outcome is
-    // observable — but the row is the point: it exists because the emit ran
-    // before the statement that threw.
-    const expiredToken = "mcp_token_aged_out_value";
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: expiredToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      created_at: new Date(Date.now() - 2 * 86400000),
-      expires_at: new Date(Date.now() - 86400000),
-      refresh_token_expires_at: null,
-    });
-    oauthRepositoryMock.deleteAccessToken.mockRejectedValue(
-      new Error("connection pool exhausted"),
-    );
-
-    const res = await post({ token: expiredToken }, "/oauth/introspect");
-    await flush();
-
-    expect(res.statusCode).toBe(500);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: "oauth.token.introspect",
-      outcome: "failure",
-    });
-    expect(rows[0].detail).toMatchObject({
-      reason: "access_token_expired",
-      token_sha256: sha256(expiredToken),
-    });
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
   });
 });
 
-describe("oauth.token.userinfo — the third destroy-on-expiry branch", () => {
+describe("oauth.token.userinfo — an expired access token keeps its row", () => {
   const expiredToken = "mcp_token_userinfo_aged_out";
   const issuedAt = new Date(Date.now() - 2 * 86400000);
   const accessExpiredAt = new Date(Date.now() - 86400000);
@@ -963,14 +953,13 @@ describe("oauth.token.userinfo — the third destroy-on-expiry branch", () => {
     });
   });
 
-  it("records the destruction and still answers 401", async () => {
+  it("records the presentation, answers 401 and keeps the row", async () => {
     const res = await getUserinfo(expiredToken);
     await flush();
 
     expect(res.statusCode).toBe(401);
-    expect(oauthRepositoryMock.deleteAccessToken).toHaveBeenCalledWith(
-      expiredToken,
-    );
+    // The refresh token in the same row stays usable; cleanupExpired reaps it.
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       action: "oauth.token.userinfo",
@@ -1030,7 +1019,17 @@ describe("oauth.token.userinfo — the third destroy-on-expiry branch", () => {
     expect(rows).toEqual([]);
   });
 
-  it("still answers and still deletes when the sink REJECTS", async () => {
+  it("writes ONE row however often the same expired token is presented", async () => {
+    for (let i = 0; i < 5; i += 1) {
+      const res = await getUserinfo(expiredToken);
+      expect(res.statusCode).toBe(401);
+    }
+    await flush();
+
+    expect(rows).toHaveLength(1);
+  });
+
+  it("still answers 401 when the sink REJECTS", async () => {
     setAuditSinkForTesting(async () => {
       throw new Error("connection pool exhausted");
     });
@@ -1039,32 +1038,7 @@ describe("oauth.token.userinfo — the third destroy-on-expiry branch", () => {
     await flush();
 
     expect(res.statusCode).toBe(401);
-    expect(oauthRepositoryMock.deleteAccessToken).toHaveBeenCalledWith(
-      expiredToken,
-    );
-  });
-
-  it("keeps the row when the userinfo DELETE throws — emit runs FIRST", async () => {
-    // Ordering, on the fourth branch. Same shape as the introspect case: the
-    // handler's try/catch turns the failed delete into a 500, and the row is
-    // there because the emit preceded it.
-    oauthRepositoryMock.deleteAccessToken.mockRejectedValue(
-      new Error("connection pool exhausted"),
-    );
-
-    const res = await getUserinfo(expiredToken);
-    await flush();
-
-    expect(res.statusCode).toBe(500);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: "oauth.token.userinfo",
-      outcome: "failure",
-    });
-    expect(rows[0].detail).toMatchObject({
-      reason: "access_token_expired",
-      token_sha256: sha256(expiredToken),
-    });
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
   });
 });
 

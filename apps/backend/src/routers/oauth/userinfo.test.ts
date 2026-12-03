@@ -158,8 +158,8 @@ describe("GET /oauth/userinfo — disabled accounts get no claims", () => {
   });
 
   it("leaves the token row in place", async () => {
-    // Contrast the expired branch, which deletes. Disable is a reversible
-    // lockout; deleting here would make it outlive Enable.
+    // Disable is a reversible lockout; deleting here would make it outlive
+    // Enable. (The expired branch keeps its row too, for the refresh token.)
     usersRepositoryMock.isDisabled.mockResolvedValue(true);
 
     await bearer();
@@ -204,5 +204,31 @@ describe("GET /oauth/userinfo — disabled accounts get no claims", () => {
 
     expect(res.statusCode).toBe(401);
     expect(usersRepositoryMock.isDisabled).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /oauth/userinfo — an expired access token", () => {
+  const expiredRow = () => ({
+    access_token: ACCESS_TOKEN,
+    refresh_token: "mcp_refresh_still_valid",
+    client_id: "mcp_client_test",
+    user_id: USER_ID,
+    scope: SCOPE,
+    expires_at: new Date(Date.now() - 60 * 1000),
+    refresh_token_expires_at: new Date(Date.now() + 86400 * 1000),
+    created_at: new Date(Date.now() - 2 * 86400 * 1000),
+  });
+
+  it("answers 401 invalid_token without deleting the row", async () => {
+    // The row also holds the refresh token. Deleting it here would end a
+    // session that can still refresh; cleanupExpired reaps the row once both
+    // tokens have expired.
+    oauthRepositoryMock.getAccessToken.mockResolvedValue(expiredRow());
+
+    const res = await bearer();
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toMatchObject({ error: "invalid_token" });
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
   });
 });

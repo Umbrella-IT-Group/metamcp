@@ -1,8 +1,11 @@
 import express from "express";
 
-import { ApiKeysRepository } from "../../db/repositories";
+import { ApiKeysRepository, usersRepository } from "../../db/repositories";
+import { resolveActsAsUserId } from "../../lib/api-key-identity";
 import { auditRequestContext } from "../../lib/audit/audit-emitter";
 import { resolveClientIp } from "../../lib/client-ip";
+import { findDisabledIdentity } from "../../lib/disabled-identity";
+import logger from "../../utils/logger";
 
 /**
  * The credential gate on `POST /oauth/introspect`.
@@ -66,7 +69,12 @@ export type IntrospectionCredentialCheck =
   // The key is real but its IP policy (migration 0041) refuses this caller's
   // address. Distinct so the handler answers 403 and does NOT count it toward
   // the failed-lookup limiter, the same way the data plane treats it.
-  | { ok: false; reason: "ip_not_allowed" };
+  | { ok: false; reason: "ip_not_allowed" }
+  // The key is real but its owner (or the account an admin key acts as) is
+  // disabled. Distinct so the handler answers with the data plane's generic 403
+  // and does not count it toward the failed-lookup limiter: the credential is
+  // real, the account behind it is locked out.
+  | { ok: false; reason: "account_disabled" };
 
 /**
  * Pull the presented API key off the request.
@@ -126,6 +134,20 @@ export async function requireIntrospectionCredential(
   }
   if (!result.valid) {
     return { ok: false, reason: "invalid_credential" };
+  }
+
+  // `users.disabled` (migration 0027): the same identity check the data plane
+  // runs on a key, owner and acts-as account both. A disabled owner must not
+  // keep reading token metadata through its key, which never expires.
+  const disabledUserId = await findDisabledIdentity(
+    [result.user_id, resolveActsAsUserId(result)],
+    (userId) => usersRepository.isDisabled(userId),
+  );
+  if (disabledUserId) {
+    logger.warn(
+      `[oauth] introspect key rejected reason=disabled key=${result.key_uuid} user=${disabledUserId}`,
+    );
+    return { ok: false, reason: "account_disabled" };
   }
 
   return { ok: true, userId: result.user_id ?? null };

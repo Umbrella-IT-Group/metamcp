@@ -10,6 +10,7 @@ import {
   generateSecureClientSecret,
   GRANTED_OAUTH_SCOPE,
   isAllowedRedirectUri,
+  stripUnprintableText,
 } from "./utils";
 
 /**
@@ -362,7 +363,15 @@ export function buildClientRegistration(
     client: {
       client_id: clientId,
       client_secret: clientSecret,
-      client_name: (client_name as string) || DEFAULT_CLIENT_NAME,
+      // Control, bidi and zero-width characters are stripped, the same
+      // treatment a client metadata document's name gets, so the consent screen
+      // and the admin list show what was typed rather than a reordered or
+      // partly hidden name. A name that is only such characters falls back to
+      // the default.
+      client_name:
+        (typeof client_name === "string"
+          ? stripUnprintableText(client_name)
+          : "") || DEFAULT_CLIENT_NAME,
       redirect_uris: redirect_uris as string[],
       grant_types: clientGrantTypes as string[],
       response_types: clientResponseTypes as string[],

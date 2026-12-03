@@ -14,7 +14,10 @@
 
 import { describe, expect, it } from "vitest";
 
-import { buildClientRegistration } from "./client-registration";
+import {
+  buildClientRegistration,
+  DEFAULT_CLIENT_NAME,
+} from "./client-registration";
 import { GRANTED_OAUTH_SCOPE } from "./utils";
 
 // The two canonical Anthropic connector callbacks the create dialog's Claude
@@ -328,6 +331,53 @@ describe("buildClientRegistration — input caps", () => {
       expect(result.error).toBe("invalid_request");
       expect(result.error_description).toContain("client_name");
       expect(result.error_description).toContain("255");
+    }
+  });
+
+  it.each([
+    ["a bidi override", "Safe\u202eexe.txt", "Safeexe.txt"],
+    ["a zero-width space", "Cla\u200bude", "Claude"],
+    [
+      "a control character and a newline",
+      "My\u0007 Client\nName",
+      "My ClientName",
+    ],
+    ["a line separator", "A\u2028B", "AB"],
+    ["surrounding whitespace", "  Padded  ", "Padded"],
+  ])("strips %s from a DCR client_name", (_label, raw, expected) => {
+    // The same set a client metadata document's name loses (cimd-document), so
+    // the consent screen shows what was typed rather than a reordered or
+    // partly hidden name.
+    const result = buildClientRegistration({
+      redirect_uris: CLAUDE_CALLBACKS,
+      client_name: raw,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.client.client_name).toBe(expected);
+  });
+
+  it("falls back to the default name when nothing printable is left", () => {
+    const result = buildClientRegistration({
+      redirect_uris: CLAUDE_CALLBACKS,
+      client_name: "\u200b\u202e\u0000 ",
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.client.client_name).toBe(DEFAULT_CLIENT_NAME);
+  });
+
+  it("refuses a redirect_uri containing whitespace or a control character", () => {
+    for (const uri of [
+      "http://localhost:8080/cb\n",
+      "http://localhost:8080/c b",
+      " http://localhost:8080/cb",
+      "http://localhost:8080/c\tb",
+    ]) {
+      const result = buildClientRegistration({ redirect_uris: [uri] });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toBe("invalid_redirect_uri");
+        expect(result.error_description).toContain("control_or_whitespace");
+      }
     }
   });
 

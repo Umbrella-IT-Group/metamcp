@@ -19,6 +19,7 @@ import {
   oauthAccessTokensTable,
   oauthAuthorizationCodesTable,
   oauthClientsTable,
+  oauthConsumedConsentRequestsTable,
   oauthRotatedRefreshTokensTable,
   oauthSpentAuthorizationCodesTable,
   usersTable,
@@ -486,6 +487,39 @@ export class OAuthRepository {
       code_challenge_method: data.code_challenge_method,
       expires_at: new Date(data.expires_at),
     });
+  }
+
+  // One signed consent request mints at most one code. Marks `requestId` (the
+  // `cid` of the signed request) as used and reports whether THIS call was the
+  // one that marked it. INSERT ... ON CONFLICT DO NOTHING on the primary key is
+  // the gate: the first insert returns the row, every later one returns none.
+  //
+  // Must run in the same transaction, under the owner's credential lock
+  // (withUserLock), as the setAuthCode it guards: a code insert that fails then
+  // rolls the marker back with it and the request stays usable, and two
+  // concurrent submissions for the same user are serialised by the lock, so the
+  // second sees the first's committed marker.
+  //
+  // `expiresAtMs` is the signed request's own expiry plus a margin. The marker
+  // is NOT removed when the code is redeemed: it has to outlive the code for
+  // the whole request lifetime or the request could mint again. cleanupExpired
+  // reaps it afterwards.
+  async consumeConsentRequest(
+    requestId: string,
+    userId: string,
+    expiresAtMs: number,
+    executor: OAuthDbExecutor = db,
+  ): Promise<boolean> {
+    const inserted = await executor
+      .insert(oauthConsumedConsentRequestsTable)
+      .values({
+        request_id: requestId,
+        user_id: userId,
+        expires_at: new Date(expiresAtMs),
+      })
+      .onConflictDoNothing()
+      .returning({ request_id: oauthConsumedConsentRequestsTable.request_id });
+    return inserted.length > 0;
   }
 
   async deleteAuthCode(code: string): Promise<void> {
@@ -975,6 +1009,11 @@ export class OAuthRepository {
       db
         .delete(oauthRotatedRefreshTokensTable)
         .where(lt(oauthRotatedRefreshTokensTable.expires_at, now)),
+      // Consumed consent-request markers (migration 0048) live until the
+      // signed request they belong to has expired, then dissolve here.
+      db
+        .delete(oauthConsumedConsentRequestsTable)
+        .where(lt(oauthConsumedConsentRequestsTable.expires_at, now)),
       // `off` also bypasses this table in the periodic sweep: it is the full
       // rollback when the table is missing or broken. Existing records are
       // reaped once the feature is enabled again. Every other value keeps the

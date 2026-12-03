@@ -37,6 +37,8 @@ vi.mock("@/utils/logger", () => ({ default: loggerMock }));
 const oauthRepositoryMock = {
   getClient: vi.fn(),
   setAuthCode: vi.fn(),
+  // One signed request mints one code: true means this call took the marker.
+  consumeConsentRequest: vi.fn(),
   getAuthCode: vi.fn(),
   deleteAuthCode: vi.fn(),
   upsertClient: vi.fn(),
@@ -290,6 +292,7 @@ beforeEach(() => {
     redirect_uris: [REDIRECT_URI],
   });
   oauthRepositoryMock.setAuthCode.mockResolvedValue(undefined);
+  oauthRepositoryMock.consumeConsentRequest.mockResolvedValue(true);
   oauthRepositoryMock.deleteAuthCode.mockResolvedValue(undefined);
   oauthRepositoryMock.upsertClient.mockResolvedValue(undefined);
   oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(0);

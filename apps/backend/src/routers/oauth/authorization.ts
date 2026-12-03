@@ -28,6 +28,7 @@ import {
 } from "./client-not-approved-page";
 import { sendLoopbackConsentSuccess } from "./consent-success-page";
 import {
+  CONSENT_MARKER_MARGIN_MS,
   CONSENT_REQUEST_TTL_MS,
   consentCsrfCookieName,
   readCookieValues,
@@ -518,8 +519,11 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
         : undefined,
     };
 
+    // The three values are caller text (registration stores a redirect_uri
+    // verbatim), so each is JSON-quoted and bounded: a control character or a
+    // newline in one cannot start a second log line.
     logger.info(
-      `Using client_id: ${finalClientId} (original: ${client_id}) for redirect_uri: ${redirect_uri}`,
+      `Using client_id: ${JSON.stringify(String(finalClientId).slice(0, 200))} (original: ${JSON.stringify(String(client_id).slice(0, 200))}) for redirect_uri: ${JSON.stringify(String(redirect_uri).slice(0, 500))}`,
     );
 
     const baseUrl = getBaseUrl(req);
@@ -991,6 +995,20 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
         (await usersRepository.isDisabled(userId, tx))
       ) {
         return "session_revoked";
+      }
+      // One signed request, one code. Consumed under the same lock and in the
+      // same transaction as the code insert below, so a failed insert rolls the
+      // marker back and a concurrent or later submission of this request finds
+      // it taken, even after the first code has been redeemed.
+      if (
+        !(await oauthRepository.consumeConsentRequest(
+          consentRequest.cid,
+          userId,
+          consentRequest.exp + CONSENT_MARKER_MARGIN_MS,
+          tx,
+        ))
+      ) {
+        return "request_already_used";
       }
       await oauthRepository.setAuthCode(
         code,

@@ -35,6 +35,19 @@ import {
   rateLimitRegistration,
 } from "./utils";
 
+/**
+ * The client name exactly as the caller sent it, for the one comparison that
+ * must not see the cleaned-up form (policy approval). Falls back to the stored
+ * name when none was sent.
+ */
+function sentClientName(body: unknown, stored: string): string {
+  const sent =
+    body && typeof body === "object"
+      ? (body as { client_name?: unknown }).client_name
+      : undefined;
+  return typeof sent === "string" && sent !== "" ? sent : stored;
+}
+
 const registrationRouter = express.Router(oauthRouterOptions);
 
 /**
@@ -189,10 +202,23 @@ registrationRouter.post(
       // slot spent. The caller address is CF-Connecting-IP through
       // resolveClientIp: never req.ip, another forwarded header or a body
       // field.
+      //
+      // The one exception to "the client the core produced" is the name: the
+      // core strips control, bidi and zero-width characters and trims it for
+      // display, but an entry's name is compared exactly as the caller sent it
+      // (README-oauth.md), so a name that only matches once those are stripped
+      // stays pending for a person to approve rather than gaining approval from
+      // the cleanup.
       const policyDecision: DcrAutoApprovalDecision =
         mode === "pending"
           ? decideDcrAutoApproval(
-              registration.client,
+              {
+                ...registration.client,
+                client_name: sentClientName(
+                  req.body,
+                  registration.client.client_name,
+                ),
+              },
               resolveClientIp(req.headers),
             )
           : { outcome: "none" };

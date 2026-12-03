@@ -291,7 +291,18 @@ describe("POST /oauth/introspect — a first-party key still works", () => {
     // The `users.disabled` control (migration 0027) sits behind the gate and
     // must survive it: an authorized caller asking about a locked-out
     // account's token gets `active: false`, not the token's details.
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
+    //
+    // The presenting key belongs to a different, enabled account: a disabled
+    // key OWNER is refused earlier (see the disabled-owner suite below), so
+    // this isolates the token-owner check.
+    validateApiKeyMock.mockResolvedValueOnce({
+      valid: true,
+      user_id: "an-enabled-key-owner",
+      key_uuid: "key-uuid",
+    });
+    usersRepositoryMock.isDisabled.mockImplementation(
+      async (id: string) => id === USER_ID,
+    );
 
     const res = await post(
       "/oauth/introspect",
@@ -301,6 +312,109 @@ describe("POST /oauth/introspect — a first-party key still works", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ active: false });
+  });
+});
+
+describe("POST /oauth/introspect — a key whose owner is disabled", () => {
+  it("is refused with the generic 403 and never reaches the token row", async () => {
+    // The data plane refuses a key whose owner is locked out
+    // (findDisabledIdentity); the introspection gate applies the same check.
+    usersRepositoryMock.isDisabled.mockImplementation(
+      async (id: string) => id === USER_ID,
+    );
+
+    const res = await post(
+      "/oauth/introspect",
+      { token: LIVE_TOKEN },
+      { "x-api-key": VALID_API_KEY },
+    );
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      error: "access_denied",
+      error_description: expect.any(String),
+    });
+    expect(res.body).not.toHaveProperty("active");
+    expect(oauthRepositoryMock.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it("is refused when the account the key acts as is disabled", async () => {
+    validateApiKeyMock.mockResolvedValueOnce({
+      valid: true,
+      user_id: USER_ID,
+      key_uuid: "key-uuid",
+      endpoint_uuid: "endpoint-uuid",
+      acts_as_user_id: "acted-as-user",
+    });
+    usersRepositoryMock.isDisabled.mockImplementation(
+      async (id: string) => id === "acted-as-user",
+    );
+
+    const res = await post(
+      "/oauth/introspect",
+      { token: LIVE_TOKEN },
+      { "x-api-key": VALID_API_KEY },
+    );
+
+    expect(res.statusCode).toBe(403);
+    expect(oauthRepositoryMock.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it("still serves a key with no owner (a public key has no account)", async () => {
+    validateApiKeyMock.mockResolvedValueOnce({
+      valid: true,
+      user_id: null,
+      key_uuid: "public-key-uuid",
+    });
+
+    const res = await post(
+      "/oauth/introspect",
+      { token: LIVE_TOKEN },
+      { "x-api-key": VALID_API_KEY },
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body?.active).toBe(true);
+    expect(usersRepositoryMock.isDisabled).not.toHaveBeenCalledWith(null);
+  });
+});
+
+describe("POST /oauth/introspect — the token parameter", () => {
+  it.each([
+    ["a number", 12345],
+    ["an object", { a: 1 }],
+    ["an array", ["mcp_token_x"]],
+    ["an empty string", ""],
+    ["a boolean", true],
+  ])("answers 400 invalid_request for %s, not 500", async (_name, token) => {
+    const res = await post(
+      "/oauth/introspect",
+      { token } as Record<string, unknown>,
+      { "x-api-key": VALID_API_KEY },
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body?.error).toBe("invalid_request");
+    expect(oauthRepositoryMock.getAccessToken).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /oauth/introspect — an expired access token", () => {
+  it("answers inactive and leaves the row, and its refresh token, alone", async () => {
+    oauthRepositoryMock.getAccessToken.mockResolvedValue({
+      ...liveAccessTokenRow(),
+      expires_at: new Date(Date.now() - 60 * 1000),
+    });
+
+    const res = await post(
+      "/oauth/introspect",
+      { token: LIVE_TOKEN },
+      { "x-api-key": VALID_API_KEY },
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ active: false });
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
   });
 });
 

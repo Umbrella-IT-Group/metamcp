@@ -99,6 +99,16 @@ export function consentCsrfCookieName(secure: boolean, cid: string): string {
 export const CONSENT_REQUEST_TTL_MS = 10 * 60 * 1000;
 
 /**
+ * Extra time a consumed-request marker is kept past the signed request's own
+ * expiry (migration 0048). The signature check refuses a request once `exp` has
+ * passed, so the marker only has to outlive `exp`; the margin absorbs the clock
+ * difference between this process (which stamps `exp` and checks it) and the
+ * reaper's comparison, so a marker is never reaped while the request could
+ * still verify.
+ */
+export const CONSENT_MARKER_MARGIN_MS = 60 * 1000;
+
+/**
  * Read at call time rather than module load so a process that somehow starts
  * without the secret fails on the request instead of importing a module that
  * silently signs with `undefined`. `auth.ts` already hard-fails at boot without
@@ -113,6 +123,8 @@ function signingKey(): string {
   }
   return secret;
 }
+
+const MAC_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
 function computeMac(encodedPayload: string): string {
   return crypto
@@ -152,10 +164,20 @@ export function verifyConsentRequest(
     return null;
   }
 
-  // timingSafeEqual throws on a length mismatch, so length is compared first.
-  // The length of a hex SHA-256 is a public constant; nothing leaks here.
-  if (provided.length !== expected.length) return null;
-  if (!crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) {
+  // The signature is exactly 64 lowercase hex characters (SHA-256). Checked
+  // before the comparison because timingSafeEqual throws on buffers of unequal
+  // BYTE length, and a string of the right character length that contains
+  // non-ASCII characters encodes to more bytes than characters, which would
+  // surface as a 500 instead of a refusal. Both sides are compared as decoded
+  // bytes, so equal-length buffers are guaranteed. The shape of a hex SHA-256 is
+  // a public constant; nothing leaks here.
+  if (!MAC_HEX_PATTERN.test(provided)) return null;
+  if (
+    !crypto.timingSafeEqual(
+      Buffer.from(provided, "hex"),
+      Buffer.from(expected, "hex"),
+    )
+  ) {
     return null;
   }
 

@@ -108,7 +108,7 @@ describe("isAllowedRedirectUri — the security review cases", () => {
   });
 
   it("rejects unparseable input and non-strings", () => {
-    expect(isAllowedRedirectUri("not a url")).toEqual({
+    expect(isAllowedRedirectUri("not-a-url")).toEqual({
       ok: false,
       reason: "unparseable",
     });
@@ -121,6 +121,39 @@ describe("isAllowedRedirectUri — the security review cases", () => {
         ok: false,
         reason: "not_a_string",
       });
+    }
+  });
+
+  it.each([
+    ["a space", "http://localhost:8080/call back"],
+    ["a leading space", " http://localhost:8080/cb"],
+    ["a trailing space", "http://localhost:8080/cb "],
+    ["a tab", "http://localhost:8080/c\tb"],
+    ["a newline", "http://localhost:8080/cb\n"],
+    ["a carriage return", "http://localhost:8080/\rcb"],
+    ["a NUL", "http://localhost:8080/cb\u0000"],
+    ["a DEL", "http://localhost:8080/cb\u007f"],
+    ["a no-break space", "http://localhost:8080/c\u00a0b"],
+    ["a line separator", "http://localhost:8080/c\u2028b"],
+  ])("refuses a redirect_uri with %s before parsing it", (_label, uri) => {
+    // The WHATWG parser strips or ignores these, so the parsed URL would not be
+    // the string that gets stored, compared and logged.
+    expect(isAllowedRedirectUri(uri)).toEqual({
+      ok: false,
+      reason: "control_or_whitespace",
+    });
+  });
+
+  it("does not require the parsed form to equal the input (legitimate URIs normalize)", () => {
+    // Default port, host case and an empty path are all rewritten by the
+    // parser; none of them is a reason to refuse.
+    for (const uri of [
+      "http://LOCALHOST:8080/cb",
+      "http://localhost:80/cb",
+      "https://claude.ai",
+    ]) {
+      expect(new URL(uri).href).not.toBe(uri);
+      expect(isAllowedRedirectUri(uri).ok).toBe(true);
     }
   });
 

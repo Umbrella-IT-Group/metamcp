@@ -934,6 +934,33 @@ export const oauthSpentAuthorizationCodesTable = pgTable(
   ],
 );
 
+// Consent requests that have already minted an authorization code (migration
+// 0048). One row per approved signed request, keyed on the request's `cid`,
+// written in the same transaction as the code under the owner's credential
+// lock so one request mints at most one code. Kept until the signed request
+// itself has expired (plus a margin), even after the code is redeemed, then
+// reaped by `cleanupExpired`. Redeeming a code deletes the code row, which is
+// why the marker lives in its own table.
+export const oauthConsumedConsentRequestsTable = pgTable(
+  "oauth_consumed_consent_requests",
+  {
+    request_id: text("request_id").primaryKey(),
+    user_id: text("user_id")
+      .notNull()
+      .references(() => usersTable.id, { onDelete: "cascade" }),
+    expires_at: timestamp("expires_at", { withTimezone: true }).notNull(),
+    created_at: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    // The reaper sweeps on expiry.
+    index("oauth_consumed_consent_requests_expires_at_idx").on(
+      table.expires_at,
+    ),
+  ],
+);
+
 // MCP Sessions table — persists Streamable HTTP session metadata so that
 // metamcp restarts don't force every consumer to re-initialize. When a
 // request arrives with an unknown `Mcp-Session-Id` (in-memory transport
