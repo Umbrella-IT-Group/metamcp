@@ -1655,6 +1655,9 @@ function isoOrNull(value: Date | null | undefined): string | null {
  *    credential per process, however often the same token is presented. The
  *    in-memory gate resets on restart, so a token still being presented after a
  *    restart writes one more row.
+ *  - AN INTROSPECTION REFUSED BECAUSE THE ACCOUNT IS DISABLED: also destroys
+ *    nothing (disable stays reversible), so it goes through the same gate under
+ *    its own key: one row per credential per process, not one per request.
  *  - Every OTHER refusal on the grant half of /oauth/token — missing or
  *    mismatched client, bad client secret (on either grant, including the
  *    refresh grant's `OAUTH_REFRESH_CLIENT_AUTH=enforce` refusal), PKCE
@@ -1982,14 +1985,28 @@ tokenRouter.post("/oauth/introspect", async (req, res) => {
       logger.warn(
         `[oauth] introspect reported inactive reason=disabled client=${tokenData.client_id} user=${tokenData.user_id}`,
       );
-      emitTokenLifecycle(req, {
-        action: "oauth.token.introspect",
-        clientId: tokenData.client_id,
-        userId: tokenData.user_id,
-        token,
-        outcome: "failure",
-        detail: { active: false, reason: "disabled" },
-      });
+      // Like the expired branch, this refusal destroys nothing, so a relying
+      // party that keeps asking about one locked-out account's token would
+      // write a permanent row per request. Same once-per-credential gate, under
+      // its own key so an expired sighting and a disabled sighting of one
+      // credential each get their row. The `logger.warn` above stays per
+      // request. A token whose account is disabled, re-enabled and disabled
+      // again inside one process writes its row once; a restart resets it.
+      if (
+        firstExpiredTokenSighting(
+          "oauth.token.introspect.disabled",
+          credentialFingerprint(token).sha256,
+        )
+      ) {
+        emitTokenLifecycle(req, {
+          action: "oauth.token.introspect",
+          clientId: tokenData.client_id,
+          userId: tokenData.user_id,
+          token,
+          outcome: "failure",
+          detail: { active: false, reason: "disabled" },
+        });
+      }
       return res.json({
         active: false,
       });

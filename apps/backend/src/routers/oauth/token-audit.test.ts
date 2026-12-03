@@ -839,6 +839,31 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
     expect(serialized()).not.toContain(liveToken);
   });
 
+  it("writes ONE row however often a disabled account's token is introspected", async () => {
+    // The disabled branch destroys nothing, so without the gate a relying
+    // party polling one locked-out account's token would write a permanent
+    // row per request.
+    oauthRepositoryMock.getAccessToken.mockResolvedValue({
+      access_token: liveToken,
+      client_id: CLIENT_ID,
+      user_id: USER_ID,
+      scope: SCOPE,
+      expires_at: new Date(Date.now() + 3600000),
+      created_at: new Date(),
+    });
+    usersRepositoryMock.isDisabled.mockResolvedValue(true);
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await post({ token: liveToken }, "/oauth/introspect");
+      expect(grantBody(res)).toEqual({ active: false });
+    }
+    await flush();
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].detail).toMatchObject({ reason: "disabled" });
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
+  });
+
   it("records an introspection that finds an EXPIRED token and keeps its row", async () => {
     // The expired access token is answered inactive, but the row it sits in
     // also holds a refresh token that must keep working, so nothing is

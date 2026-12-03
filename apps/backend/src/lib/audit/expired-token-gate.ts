@@ -11,6 +11,9 @@
  * gate restores the old bound: the first sighting of a credential writes its
  * row, later sightings in the same process write none.
  *
+ * The disabled-account refusal on POST /oauth/introspect destroys nothing either
+ * and uses the same gate under its own action key.
+ *
  * Per process and in memory on purpose: a restart lets a still-presented token
  * write one more row, which is cheap and keeps this free of a new table. The
  * set is cleared when it fills, the same bounded-memory trade the sibling
