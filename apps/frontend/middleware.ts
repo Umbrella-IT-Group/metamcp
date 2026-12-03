@@ -100,6 +100,11 @@ export async function middleware(request: NextRequest) {
       pathname,
       request.nextUrl.searchParams.get("areq"),
     ),
+    // The Inspector's OAuth callback exchanges the code with the upstream
+    // server's authorization server from the browser, a cross-origin fetch.
+    // That one document may connect to any https origin; everything else
+    // about its policy is the same as every other page.
+    connectSources: isCspOnlyRoute(pathname) ? ["https:"] : undefined,
   });
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(NONCE_HEADER, nonce);

@@ -59,7 +59,20 @@ describe("buildContentSecurityPolicy (production)", () => {
   });
 
   it("keeps connect-src same-origin", () => {
-    expect(csp).toContain("connect-src 'self'");
+    expect(directive(csp, "connect-src")).toBe("connect-src 'self'");
+  });
+
+  it("widens connect-src only by the given sources and touches nothing else", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const widened = buildContentSecurityPolicy("TESTNONCE==", {
+      connectSources: ["https:"],
+    });
+    expect(directive(widened, "connect-src")).toBe("connect-src 'self' https:");
+    expect(directive(widened, "script-src")).toBe(
+      "script-src 'self' 'nonce-TESTNONCE=='",
+    );
+    expect(directive(widened, "form-action")).toBe("form-action 'self'");
+    expect(directive(widened, "frame-src")).toBe("frame-src 'none'");
   });
 
   it("pins form-action to exactly 'self' when no extra source is given", () => {
