@@ -3,26 +3,28 @@ name: Build and Push to GHCR
 # This is UPSTREAM's tag publisher (0 runs on this fork in 2 months, per
 # GH Actions run history). We deliberately do NOT delete this file — that
 # keeps future upstream-merge diffs small — but its trigger is defused
-# below. Its main-branch tag path pushes :latest — on this fork, the
+# below, and it no longer writes the :latest tag at all. On this fork the
 # umbrella-build.yml push-to-`umbrella` path is the ONLY thing allowed to
-# write :latest, because that's the image Watchtower pulls onto the
-# deploy host. Any semver tag reachable from our `main` (which mirrors
-# upstream's `main`) would fire this workflow and overwrite the umbrella
-# deploy image out from under Watchtower with an untested upstream build.
-# Triggers are pinned to workflow_dispatch only until/unless this fork
-# adopts its own tag-based release process. See UMBRELLA_FORK.md.
+# write :latest, because that is the tag the deploy host's image bump
+# resolves. A build from our `main` (which mirrors upstream's `main`) is an
+# upstream build, not the tested umbrella line, so it must never take that tag.
+# This workflow now publishes only the semver tags (and, for a dispatch that
+# is not on a tag, an `upstream-<sha>` tag so the push still has a name that
+# cannot collide with the fork's own `<sha>` tags). Triggers are pinned to workflow_dispatch only
+# until/unless this fork adopts its own tag-based release process. See
+# UMBRELLA_FORK.md.
 #
-# workflow_dispatch alone doesn't close the hole: the "Check branch for
-# tag" step's `git merge-base --is-ancestor` check trivially passes when
-# manually dispatched with ref=main (a commit is always its own ancestor),
-# so a stray "Run workflow" click on the default branch would still walk
-# the on-main path and push :latest. confirm_overwrite_latest forces an
-# explicit opt-in before the job runs at all.
+# workflow_dispatch alone does not make a stray run harmless on its own: the
+# "Check branch for tag" step's `git merge-base --is-ancestor` check trivially
+# passes when manually dispatched with ref=main (a commit is always its own
+# ancestor), so a stray "Run workflow" click on the default branch would still
+# walk the on-main path and publish an upstream build into the package.
+# confirm_publish forces an explicit opt-in before the job runs at all.
 on:
   workflow_dispatch:
     inputs:
-      confirm_overwrite_latest:
-        description: "Overwrite the umbrella :latest deploy image with an upstream build? (Watchtower will pull it onto the deploy host.)"
+      confirm_publish:
+        description: "Publish an upstream build to the metamcp package? (Never writes :latest; the deploy image bump only follows :latest.)"
         type: choice
         options:
           - "no"
@@ -41,7 +43,7 @@ permissions:
 
 jobs:
   build-and-push:
-    if: inputs.confirm_overwrite_latest == 'yes'
+    if: inputs.confirm_publish == 'yes'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -57,36 +59,42 @@ jobs:
 
     - name: Check branch for tag
       id: check-branch
+      # The ref name is free-form text (a branch or tag name can hold shell
+      # metacharacters), so it reaches the script as an environment variable
+      # and is only ever expanded quoted, never substituted into the script
+      # source by the expression engine.
+      env:
+        REF_NAME: ${{ github.ref_name }}
       run: |
         # Check if the tag name contains -test suffix
-        if [[ "${{ github.ref_name }}" == *"-test" ]]; then
-          echo "on-main=false" >> $GITHUB_OUTPUT
-          echo "on-test=true" >> $GITHUB_OUTPUT
-          echo "on-docker-per-mcp=false" >> $GITHUB_OUTPUT
+        if [[ "$REF_NAME" == *"-test" ]]; then
+          echo "on-main=false" >> "$GITHUB_OUTPUT"
+          echo "on-test=true" >> "$GITHUB_OUTPUT"
+          echo "on-docker-per-mcp=false" >> "$GITHUB_OUTPUT"
         # Check if the tag name contains -docker-per-mcp suffix
-        elif [[ "${{ github.ref_name }}" == *"-docker-per-mcp" ]]; then
-          echo "on-main=false" >> $GITHUB_OUTPUT
-          echo "on-test=false" >> $GITHUB_OUTPUT
-          echo "on-docker-per-mcp=true" >> $GITHUB_OUTPUT
+        elif [[ "$REF_NAME" == *"-docker-per-mcp" ]]; then
+          echo "on-main=false" >> "$GITHUB_OUTPUT"
+          echo "on-test=false" >> "$GITHUB_OUTPUT"
+          echo "on-docker-per-mcp=true" >> "$GITHUB_OUTPUT"
         # Check if the current tag is reachable from main branch
-        elif git merge-base --is-ancestor ${{ github.sha }} origin/main; then
-          echo "on-main=true" >> $GITHUB_OUTPUT
-          echo "on-test=false" >> $GITHUB_OUTPUT
-          echo "on-docker-per-mcp=false" >> $GITHUB_OUTPUT
+        elif git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          echo "on-main=true" >> "$GITHUB_OUTPUT"
+          echo "on-test=false" >> "$GITHUB_OUTPUT"
+          echo "on-docker-per-mcp=false" >> "$GITHUB_OUTPUT"
         # Check if the current tag is reachable from test branch
-        elif git merge-base --is-ancestor ${{ github.sha }} origin/test; then
-          echo "on-main=false" >> $GITHUB_OUTPUT
-          echo "on-test=true" >> $GITHUB_OUTPUT
-          echo "on-docker-per-mcp=false" >> $GITHUB_OUTPUT
+        elif git merge-base --is-ancestor "$GITHUB_SHA" origin/test; then
+          echo "on-main=false" >> "$GITHUB_OUTPUT"
+          echo "on-test=true" >> "$GITHUB_OUTPUT"
+          echo "on-docker-per-mcp=false" >> "$GITHUB_OUTPUT"
         # Check if the current tag is reachable from docker-per-mcp branch
-        elif git merge-base --is-ancestor ${{ github.sha }} origin/docker-per-mcp; then
-          echo "on-main=false" >> $GITHUB_OUTPUT
-          echo "on-test=false" >> $GITHUB_OUTPUT
-          echo "on-docker-per-mcp=true" >> $GITHUB_OUTPUT
+        elif git merge-base --is-ancestor "$GITHUB_SHA" origin/docker-per-mcp; then
+          echo "on-main=false" >> "$GITHUB_OUTPUT"
+          echo "on-test=false" >> "$GITHUB_OUTPUT"
+          echo "on-docker-per-mcp=true" >> "$GITHUB_OUTPUT"
         else
-          echo "on-main=false" >> $GITHUB_OUTPUT
-          echo "on-test=false" >> $GITHUB_OUTPUT
-          echo "on-docker-per-mcp=false" >> $GITHUB_OUTPUT
+          echo "on-main=false" >> "$GITHUB_OUTPUT"
+          echo "on-test=false" >> "$GITHUB_OUTPUT"
+          echo "on-docker-per-mcp=false" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Set up Docker Buildx
@@ -111,7 +119,7 @@ jobs:
           type=semver,pattern={{version}}
           type=semver,pattern={{major}}.{{minor}}
           type=semver,pattern={{major}}
-          type=raw,value=latest
+          type=sha,prefix=upstream-,format=long
 
     - name: Extract metadata for test branch
       if: steps.check-branch.outputs.on-test == 'true'
@@ -131,7 +139,6 @@ jobs:
         images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-docker-per-mcp
         tags: |
           type=raw,value=${{ github.ref_name }}
-          type=raw,value=latest
 
     - name: Build and push Docker image for main branch
       if: steps.check-branch.outputs.on-main == 'true'

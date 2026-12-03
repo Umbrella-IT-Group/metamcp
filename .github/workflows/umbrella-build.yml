@@ -15,6 +15,16 @@ name: Umbrella — Build & Push (umbrella branch)
 # ever matched push events, so no PR ever ran the build (this is why
 # Dependabot PR #54's break reached the prod image unseen). See
 # fix/ci-pr-build-check-20260713.
+#
+# Two jobs, one per event, so the permissions follow the event: `build` runs on
+# pull requests with a read-only token and nothing that can write to the
+# registry, and `publish` runs only on a push to `umbrella` and is the only job
+# holding packages: write and id-token: write. They used to be one job whose
+# registry steps were switched off by `if`, which left the write-capable token
+# present in every PR run. Neither job name is a required status check (branch
+# protection requires only `test-and-typecheck` and `postgres-integration`,
+# both from umbrella-ci.yml), so the rename from the old `build-and-push` name
+# breaks no gate; check that list again before renaming either one.
 
 on:
   push:
@@ -102,13 +112,40 @@ jobs:
   # our cherry-picks. Upstream itself only runs docker-publish on tags so
   # these never get noticed there. Tracked as a follow-up — see
   # UMBRELLA_FORK.md "Our own patches" backlog.
-  build-and-push:
-    # push-to-umbrella: unchanged — full build + push. pull_request-to-umbrella:
-    # same job, same build, but every registry-touching step below is gated
-    # off via its own `if` so a PR only ever proves the image builds.
-    if: |
-      (github.event_name == 'push' && github.ref == 'refs/heads/umbrella') ||
-      github.event_name == 'pull_request'
+
+  # Pull requests: prove the image still builds, and nothing else. Read-only
+  # token, no registry login, no tags, no cache write (a PR build never writes
+  # the shared `metamcp-umbrella` GHA cache scope it does not own), no
+  # attestation. The first PR-triggered build has no cache-to write, so it may
+  # run slower than a push build; later PR builds still read whatever the push
+  # path wrote.
+  build:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
+        with:
+          context: .
+          # The deploy host is amd64-only; arm64 cross-build doubles CI time
+          # for an artifact nothing consumes. Re-add if we ever publish for
+          # a community arm64 host.
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=metamcp-umbrella
+
+  # Push to `umbrella`: the full build, then login, tag, push and attest. The
+  # only job in this workflow with write access to the registry.
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/umbrella'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -118,21 +155,18 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      # Login, tag metadata, and attestation only make sense on the push
-      # path — a PR build never touches the registry, so there's nothing
-      # to authenticate, tag, or attest.
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        if: github.event_name == 'push'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta
-        if: github.event_name == 'push'
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
@@ -148,15 +182,11 @@ jobs:
           # for an artifact nothing consumes. Re-add if we ever publish for
           # a community arm64 host.
           platforms: linux/amd64
-          # PR builds verify the Dockerfile still produces an image; empty
-          # tags/labels/cache-to below just drop the corresponding docker
-          # buildx flag (confirmed against build-push-action's own arg
-          # builder), so a PR run stays untagged and never writes cache.
-          push: ${{ github.event_name == 'push' }}
-          tags: ${{ github.event_name == 'push' && steps.meta.outputs.tags || '' }}
-          labels: ${{ github.event_name == 'push' && steps.meta.outputs.labels || '' }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=metamcp-umbrella
-          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=metamcp-umbrella' || '' }}
+          cache-to: type=gha,mode=max,scope=metamcp-umbrella
 
       # Attestation talks to Sigstore (Fulcio and the Rekor transparency log),
       # which answers an occasional transient 500. Run 578 failed only here with
@@ -170,7 +200,6 @@ jobs:
       # availability, which is why one retry is the bound. Same action pin on both.
       - id: attest
         uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1.4.4
-        if: github.event_name == 'push'
         continue-on-error: true
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
@@ -178,14 +207,14 @@ jobs:
           push-to-registry: true
 
       - name: Wait before retrying attestation
-        if: github.event_name == 'push' && steps.attest.outcome == 'failure'
+        if: steps.attest.outcome == 'failure'
         run: |
           echo "::warning::attest-build-provenance failed (Sigstore transient?); retrying once in 30s"
           sleep 30
 
       - name: Attest build provenance (retry)
         uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1.4.4
-        if: github.event_name == 'push' && steps.attest.outcome == 'failure'
+        if: steps.attest.outcome == 'failure'
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.build.outputs.digest }}

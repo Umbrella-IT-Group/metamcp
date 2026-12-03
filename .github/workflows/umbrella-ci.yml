@@ -49,15 +49,15 @@ jobs:
       # hard-errors if an input and that field disagree — so leaving it out
       # keeps the repo's own pin the single source of truth and means a
       # future bump to `packageManager` doesn't silently skip CI. (The
-      # Dockerfile installs its own, newer pnpm; that's the image's
-      # business, not this job's.)
+      # Dockerfile installs pnpm at the same version, and
+      # supply-chain-pinning.test.ts fails if the two drift.)
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # The exact Node build the Dockerfile installs (nodesource
-          # nodejs=24.22.3), so a type or runtime error CI catches is one the
-          # image would hit. supply-chain-pinning.test.ts fails if they drift.
+          # The exact Node build the Dockerfile ships (the digest-pinned
+          # node:24.22.3 image), so a type or runtime error CI catches is one
+          # the image would hit. supply-chain-pinning.test.ts fails if they drift.
           node-version: 24.22.3
           cache: pnpm
 

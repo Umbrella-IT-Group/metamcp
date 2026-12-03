@@ -1,3 +1,23 @@
+# Node.js comes from the official node image, digest-pinned like the base
+# image below, and only its runtime is copied in below. It used to arrive by
+# piping the NodeSource setup script into a root shell at build time, which
+# runs whatever that URL serves that day. A digest names one image whose
+# contents cannot change, and the Dependabot docker ecosystem bumps the tag and
+# digest together as a reviewable PR. The trixie-slim variant matches the
+# trixie userland of the base image, so the binary links against the same
+# glibc it was built for.
+#
+# Node 24, not 20: Node 20 reached end of life on 2026-04-30 and its last
+# build (20.20.2) carries CVE-2026-111497 in the bundled Brotli decoder with
+# no 20.x fix (#284). 24.22.3 is the newest 24.x security release; the fix
+# landed in 24.22.1. When you change this pin, change every `node-version:`
+# in .github/workflows to the same exact version and keep the node stage in
+# Dockerfile.dev and .devcontainer/Dockerfile on the same image reference, and
+# apps/backend's @types/node on the same major:
+# apps/backend/src/supply-chain-pinning.test.ts fails on any drift, and on a
+# pin below the fixed build.
+FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS node-runtime
+
 # Base image: the official uv image, digest-pinned so the build is
 # reproducible and the base layer cannot shift under us between builds. The
 # :debian tag is kept for human context; the @sha256 index digest is what
@@ -5,26 +25,26 @@
 # .github/dependabot.yml), which opens a reviewable PR when the tag moves.
 FROM ghcr.io/astral-sh/uv:debian@sha256:b2b767dc8bbe5b9f813ca4958a43cc8421ca8eab6c954c74e5b1e641fea7a6ad AS base
 
-# Install Node.js and pnpm directly. nodejs is pinned to an exact nodesource
-# version so the image ships a known Node build instead of "whatever 24.x is
-# current at build time"; bump it by hand when moving Node (Dependabot's
-# docker ecosystem tracks the base image digest, not apt package versions
-# inside RUN layers). pnpm is already version-pinned.
-#
-# Node 24, not 20: Node 20 reached end of life on 2026-04-30 and its last
-# build (20.20.2) carries CVE-2026-111497 in the bundled Brotli decoder with
-# no 20.x fix (#284). 24.22.3 is the newest 24.x security release; the fix
-# landed in 24.22.1. When you change this pin, change every `node-version:`
-# in .github/workflows to the same exact version and keep the setup_<major>.x
-# line, Dockerfile.dev, .devcontainer/Dockerfile and apps/backend's
-# @types/node on the same major: apps/backend/src/supply-chain-pinning.test.ts
-# fails on any drift, and on a pin below the fixed build.
+# The Node runtime, laid out the way the official image lays it out: the
+# binary, the bundled npm and corepack, and the three launcher symlinks.
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
+
+# pnpm is pinned to exactly the root package.json `packageManager` version
+# (supply-chain-pinning.test.ts keeps the two equal). A newer pnpm than that
+# field makes pnpm fetch the version the field names on its own, into the home
+# directory, on every build step and on every container start (the entrypoint
+# runs `pnpm exec` and `pnpm start`), so the version actually used would
+# depend on the network at start time and the image would not be what was
+# built. Matching them means the install here is the only pnpm download there
+# is. 9.0.0 predates that self-switch entirely. The same release runs the
+# frozen lockfile in CI.
 RUN apt-get update && apt-get install -y \
     curl \
-    gnupg \
-    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
-    && apt-get install -y nodejs=24.22.3-1nodesource1 \
-    && npm install -g pnpm@10.12.0 \
+    && npm install -g pnpm@9.0.0 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -134,6 +154,18 @@ COPY --from=builder --chown=nextjs:nodejs /app/pnpm-lock.yaml ./
 # unlinked. The old ad-hoc `pnpm add` masked this by triggering its own full
 # reconcile; with that gone, the prod install has to complete on its own.
 RUN CI=1 pnpm install --prod --frozen-lockfile
+
+# Production by default. Several code paths choose their stricter behavior on
+# NODE_ENV (error detail in responses, cookie flags, the shipped-placeholder
+# checks), so an operator who runs the image without setting it, or with a
+# compose file that drops it, would otherwise get development behavior on a
+# production image. The deploy compose already sets this, so it changes nothing
+# there; a variable set at run time still overrides it. Only the runner stage:
+# the builder needs the development dependency set. It sits after the production
+# install on purpose: the install above is explicit about --prod, and setting
+# the variable first would make pnpm's behavior depend on it, so the set of
+# installed packages is decided by the command line alone.
+ENV NODE_ENV=production
 
 # Copy startup script
 COPY --chown=nextjs:nodejs docker-entrypoint.sh ./

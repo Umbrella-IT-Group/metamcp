@@ -252,7 +252,9 @@ export const createContext = async ({
 // attaches the stack when its `isDev` flag is on, and `isDev` defaults to
 // `process.env.NODE_ENV !== "production"`, which makes stack disclosure a
 // property of how the deployment was assembled rather than of this code. The
-// image and the compose files set no NODE_ENV themselves, but both compose
+// image used to set no NODE_ENV (its runner stage now defaults it to
+// `production`, and the stripping stays unconditional so the payload never
+// depends on that), and the compose files set none themselves, but both compose
 // files pass the whole `.env` in through `env_file:` and `example.env` ships
 // `NODE_ENV=production` on its first line: a quickstart deployment derived
 // from that file has the flag set, one that dropped or edited the line does

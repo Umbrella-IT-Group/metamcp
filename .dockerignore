@@ -13,10 +13,17 @@ pnpm-debug.log*
 **/build
 **/.turbo
 
-# Environment files
-.env
-.env.local
-.env.production
+# Environment files, at the context root and in every workspace. The bare names
+# only match at the root, so an env file inside apps/* or packages/* (a local
+# dev copy with real credentials, say) would be sent to the builder and could
+# be copied into an image layer by the `COPY . .` step. The `**/` forms match
+# at any depth, and `.env.*` covers every variant (.env.local, .env.production,
+# .env.development.local, ...). No file the build needs matches: the only
+# tracked example file is example.env at the root, which does not start with a
+# dot, so nothing needs allowlisting back in. If one ever does, add a
+# `!path/to/.env.example` line after these, and name it in the build workflow.
+**/.env
+**/.env.*
 
 # Git
 .git
