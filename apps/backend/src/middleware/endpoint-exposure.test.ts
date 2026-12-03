@@ -269,6 +269,33 @@ describe("CONDITION 1: an endpoint with both auth toggles off", () => {
     expect(res.statusCode).toBe(200);
   });
 
+  it.each(["true", undefined])(
+    "a restricted endpoint is REFUSED with the same 401, even when the flag is %o",
+    async (flag) => {
+      if (flag !== undefined) {
+        process.env.ALLOW_UNAUTHENTICATED_ENDPOINTS = flag;
+      }
+      const restricted = makeEndpoint({
+        enable_api_key_auth: false,
+        enable_oauth: false,
+        restricted: true,
+      });
+
+      const { served, res } = await authenticate({ endpoint: restricted });
+      const open = await authenticate({ endpoint: bothOff() });
+
+      // Restriction is an access-group rule and there is no caller to judge,
+      // so the anonymous branch is never taken. The refusal is the one every
+      // other unauthenticated endpoint gets: same status, body and headers.
+      expect(served).toBe(false);
+      expect(res.statusCode).toBe(401);
+      expect(res.body).toMatchObject({ error: "authentication_required" });
+      if (flag === undefined) {
+        expect(comparable(res)).toEqual(comparable(open.res));
+      }
+    },
+  );
+
   it("names the endpoint in a warning so the misconfiguration is visible", async () => {
     await authenticate({ endpoint: bothOff() });
 

@@ -73,6 +73,9 @@ const { authenticateApiKey } = await import(
   "../../middleware/api-key-oauth.middleware"
 );
 const { trpcDenialSink } = await import("./trpc-denial-sink");
+const { __resetAnonymousDenialBudgetForTesting } = await import(
+  "./anonymous-denial-budget"
+);
 const { resetAuditFailureReportingForTesting } = await import(
   "./audit-emitter"
 );
@@ -117,6 +120,9 @@ beforeEach(() => {
   // The emitter throttles failure reports to one a minute process-wide, so
   // without this only whichever case ran first would see a line.
   resetAuditFailureReportingForTesting();
+  // Cases share one caller address, endpoint and reason; the anonymous-denial
+  // budget would otherwise write a row for whichever ran first only.
+  __resetAnonymousDenialBudgetForTesting();
 });
 
 describe("MCP bearer path with a failing audit_log", () => {

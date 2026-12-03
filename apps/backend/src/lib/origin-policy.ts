@@ -443,13 +443,19 @@ interface BucketState {
   warned: boolean;
 }
 
-class VolumeLimiter {
+/**
+ * The per-key collapse plus hourly ceiling, exported so another recorder can
+ * keep its own instance (its own keys, its own buckets, its own ceiling)
+ * instead of spending origin-policy's. `logPrefix` only names the WARN line.
+ */
+export class VolumeLimiter {
   private readonly keys = new Map<string, KeyEntry>();
   private readonly buckets = new Map<string, BucketState>();
 
   constructor(
     private readonly ceiling: number,
     private readonly label: string,
+    private readonly logPrefix: string = "origin-policy",
   ) {}
 
   decide(key: string, bucketName: string, now: number): OriginReportDecision {
@@ -490,7 +496,7 @@ class VolumeLimiter {
       if (!bucket.warned) {
         bucket.warned = true;
         logger.warn(
-          `[origin-policy] hourly ceiling of ${this.ceiling} ${this.label} reached (bucket ${bucketName}); ` +
+          `[${this.logPrefix}] hourly ceiling of ${this.ceiling} ${this.label} reached (bucket ${bucketName}); ` +
             `further ones are counted and carried on the next one written, not recorded individually.`,
         );
       }

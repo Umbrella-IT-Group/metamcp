@@ -100,6 +100,15 @@ Self-registered clients still pending after `DCR_CLIENT_RETENTION_DAYS` (default
 deleted by the 5-minute cleanup, and rejected ones a day after rejection. Approved,
 administrator-created and older clients are never deleted by that sweep.
 
+At most `DCR_MAX_PENDING_CLIENTS` (default 100) self-registered clients can be waiting for
+approval at once. Past that, a registration that would be stored pending answers
+`400 {"error": "registration_limit_reached", "error_description": "This gateway has reached its limit of client registrations waiting for approval. Ask an administrator for a client, or try again later."}`
+and stores nothing, and the refusal is audited as `oauth.dcr.register` with outcome `denied`
+(throttled, like the other anonymous refusals). A registration the policy below approves, and
+any registration in `open` mode, is never refused. Approving or rejecting a pending client, or
+the retention sweep deleting it, frees its slot. `0` or a negative value turns the cap off.
+`registration_limit_reached` is this gateway's own error code, not an RFC 7591 one.
+
 #### Policy approval of matching registrations (optional)
 
 A deployment can let the gateway approve some self-registrations itself, at the moment they

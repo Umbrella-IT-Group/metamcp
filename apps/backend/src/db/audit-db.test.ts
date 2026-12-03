@@ -19,6 +19,7 @@
  * parseable DATABASE_URL.
  */
 
+import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const ORIGINAL_DATABASE_URL = process.env.DATABASE_URL;
@@ -69,6 +70,27 @@ describe("audit pool isolation", () => {
     // Unbounded queueing would relocate the starvation into memory instead of
     // removing it. The error this produces is swallowed by the emitter.
     expect(auditDbModule.auditPool.options.connectionTimeoutMillis).toBe(1000);
+  });
+
+  it("keeps the statement timeout with startup options in the connection URL", () => {
+    const url = new URL("postgres://127.0.0.1:1/audit_pool_unit_test");
+    const startupOptions = "-c search_path=public";
+    url.searchParams.set("options", startupOptions);
+
+    // Pool.options alone misses settings that pg replaces when it parses
+    // the connection string. Construct a client without opening a socket.
+    const client = new Client({
+      ...auditDbModule.auditPool.options,
+      connectionString: url.href,
+    }) as Client & {
+      connectionParameters: {
+        options: string;
+        statement_timeout: number | false;
+      };
+    };
+
+    expect(client.connectionParameters.options).toBe(startupOptions);
+    expect(client.connectionParameters.statement_timeout).toBe(5000);
   });
 
   it("leaves the shared pool's settings untouched", () => {

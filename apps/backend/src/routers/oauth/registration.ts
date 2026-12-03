@@ -1,5 +1,6 @@
 import express from "express";
 
+import { decideAnonymousDenialRow } from "@/lib/audit/anonymous-denial-budget";
 import {
   auditRequestContext,
   clampAuditText,
@@ -21,6 +22,11 @@ import {
   type OAuthDcrMode,
   REGISTRATION_DISABLED_BODY,
 } from "./dcr-mode";
+import {
+  REGISTRATION_PENDING_LIMIT_BODY,
+  resolveDcrMaxPendingClients,
+  withPendingCapLock,
+} from "./dcr-pending-cap";
 import {
   getBaseUrl,
   GRANTED_OAUTH_SCOPE,
@@ -74,6 +80,19 @@ function emitRegistrationDenied(
   detail: Record<string, unknown>,
 ): void {
   const audit = auditRequestContext(req);
+
+  // Anonymous and unauthenticated, so bounded: collapsed per (address, route,
+  // reason) and capped per hour, with the counts carried on the next row
+  // written. Only the row is skipped; the caller's answer is unchanged. See
+  // lib/audit/anonymous-denial-budget.
+  const budget = decideAnonymousDenialRow({
+    surface: "oauth_register",
+    clientAddress: audit.actor_ip,
+    target: "/oauth/register",
+    reason: typeof detail.reason === "string" ? detail.reason : "(none)",
+  });
+  if (!budget.report) return;
+
   emit({
     actor_type: "anonymous",
     actor_id: null,
@@ -86,7 +105,12 @@ function emitRegistrationDenied(
     outcome: "denied",
     request_id: audit.request_id,
     http_status: httpStatus,
-    detail: { dcr_mode: mode, ...detail },
+    detail: {
+      dcr_mode: mode,
+      ...detail,
+      suppressed_since_last: budget.suppressed,
+      dropped_by_ceiling: budget.droppedByCeiling,
+    },
   });
 }
 
@@ -200,8 +224,35 @@ registrationRouter.post(
       };
       const clientSecret = clientRegistration.client_secret;
 
-      // Store the client registration
-      await oauthRepository.upsertClient(clientRegistration);
+      // Store the client registration. One that would be stored PENDING is
+      // checked against the cap on standing pending registrations first
+      // (./dcr-pending-cap): the count and the insert run together under one
+      // in-process lock so a burst cannot all read the last free slot. An
+      // approved registration (the `open` mode stamp, or a policy match above)
+      // is never counted and never refused. A refusal stores nothing and
+      // writes no success row; its own audit row goes through the
+      // anonymous-denial budget like the door's other refusals.
+      const pendingCap = approvedNow ? 0 : resolveDcrMaxPendingClients();
+      if (pendingCap > 0) {
+        const stored = await withPendingCapLock(async () => {
+          const standing =
+            await oauthRepository.countPendingDcrClients(pendingCap);
+          if (standing >= pendingCap) return false;
+          await oauthRepository.upsertClient(clientRegistration);
+          return true;
+        });
+        if (!stored) {
+          // No log line here on purpose: this path is anonymous, so a line
+          // per refusal would be the flood the audit budget exists to bound.
+          emitRegistrationDenied(req, mode, 400, {
+            reason: "pending_limit_reached",
+            pending_cap: pendingCap,
+          });
+          return res.status(400).json(REGISTRATION_PENDING_LIMIT_BODY);
+        }
+      } else {
+        await oauthRepository.upsertClient(clientRegistration);
+      }
 
       // The highest-signal anonymous write this gateway accepts, and until now
       // it was invisible. RFC 7591 dynamic registration needs no credential, so

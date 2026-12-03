@@ -40,6 +40,8 @@ const oauthRepositoryMock = {
   getAuthCode: vi.fn(),
   deleteAuthCode: vi.fn(),
   upsertClient: vi.fn(),
+  // The registration door's pending-client cap reads this before it stores.
+  countPendingDcrClients: vi.fn(),
   // The per-user credential lock the decision inserts its code under; armed
   // in beforeEach by armUserLockFakes (./user-lock-test-fakes).
   withUserLock: vi.fn(),
@@ -290,6 +292,7 @@ beforeEach(() => {
   oauthRepositoryMock.setAuthCode.mockResolvedValue(undefined);
   oauthRepositoryMock.deleteAuthCode.mockResolvedValue(undefined);
   oauthRepositoryMock.upsertClient.mockResolvedValue(undefined);
+  oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(0);
   usersRepositoryMock.isDisabled.mockResolvedValue(false);
   usersRepositoryMock.hasLiveSession.mockResolvedValue(true);
   armUserLockFakes(oauthRepositoryMock);

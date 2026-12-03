@@ -67,6 +67,18 @@ export const auditPool = new Pool({
   // emitter is detached, so this timeout costs nothing on the request path,
   // and an unbounded queue would just relocate the starvation into memory.
   connectionTimeoutMillis: 1000,
+  // The checkout timeout above bounds ACQUIRING a connection, not how long a
+  // statement holds one afterwards, and two connections is this pool's whole
+  // budget. An audit INSERT takes a ROW EXCLUSIVE lock on `audit_log`, which
+  // conflicts with ACCESS EXCLUSIVE (a boot-time migration, a `VACUUM FULL`,
+  // the README's break-glass `ALTER TABLE ... DISABLE TRIGGER`), so a write
+  // stuck behind one holds half the budget for as long as the lock lives and
+  // the 1s checkout timeout never fires. A server-side statement timeout
+  // bounds it. Five seconds is far past a single-row INSERT, so it only fires
+  // on a stall; the fire-and-forget emitter already treats an error as a
+  // dropped row. Keep the timeout separate from startup options, which pg
+  // takes from the connection URL when it contains an `options` parameter.
+  statement_timeout: 5000,
   ...(POSTGRES_CA_CERT && {
     ssl: {
       ca: POSTGRES_CA_CERT,

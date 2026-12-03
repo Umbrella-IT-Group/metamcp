@@ -42,6 +42,7 @@ vi.mock("@/utils/logger", () => ({
 const oauthRepositoryMock = {
   upsertClient: vi.fn(),
   getClient: vi.fn(),
+  countPendingDcrClients: vi.fn(),
 };
 
 vi.mock("../../db/repositories", () => ({
@@ -130,6 +131,13 @@ const AUTO_APPROVE_POLICY = {
       1,
     ),
     policyEntry(
+      "pending-cap",
+      "Example Pending Cap Client",
+      "localhost",
+      ["203.0.113.0/26"],
+      2,
+    ),
+    policyEntry(
       "open-mode",
       "Example Open Client",
       "localhost",
@@ -144,9 +152,14 @@ const AUTO_APPROVE_POLICY_VERSION = createHash("sha256")
   .digest("hex");
 process.env[AUTO_APPROVE_ENV] = AUTO_APPROVE_POLICY_TEXT;
 
+const {
+  __resetAnonymousDenialBudgetForTesting,
+  ANONYMOUS_DENIAL_CEILING_PER_WINDOW,
+} = await import("@/lib/audit/anonymous-denial-budget");
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
 const utils = await import("./utils");
 const dcrMode = await import("./dcr-mode");
+const pendingCap = await import("./dcr-pending-cap");
 const { default: registrationRouter } = await import("./registration");
 const { default: metadataRouter } = await import("./metadata");
 const { default: authorizationRouter } = await import("./authorization");
@@ -162,6 +175,14 @@ let baseUrl: string;
 
 beforeAll(async () => {
   const app = express();
+  // What audit-context.middleware does in production: the audit address is the
+  // edge-set CF-Connecting-IP, which the anonymous-denial budget keys on.
+  app.use((req, _res, next) => {
+    const header = req.headers["cf-connecting-ip"];
+    (req as unknown as { auditClientIp?: string }).auditClientIp =
+      typeof header === "string" ? header : undefined;
+    next();
+  });
   app.use(utils.jsonParsingMiddleware);
   app.use(utils.urlencodedParsingMiddleware);
   app.use(metadataRouter);
@@ -191,7 +212,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   oauthRepositoryMock.upsertClient.mockResolvedValue(undefined);
   oauthRepositoryMock.getClient.mockResolvedValue(null);
+  oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(0);
   utils.resetRegistrationRateLimitForTests();
+  __resetAnonymousDenialBudgetForTesting();
   rows = [];
   setAuditSinkForTesting(async (event) => {
     rows.push(event as unknown as AuditRow);
@@ -327,6 +350,8 @@ describe("self-registration accepts loopback callbacks only", () => {
       reason: "non_loopback_redirect_uri",
       refused_hosts: ["claude.ai"],
       redirect_uri_count: 2,
+      suppressed_since_last: 0,
+      dropped_by_ceiling: 0,
     });
     expect(JSON.stringify(denied[0])).not.toContain("do-not-store");
     expect(JSON.stringify(denied[0])).not.toContain("auth_callback");
@@ -402,6 +427,8 @@ describe("OAUTH_DCR_MODE=off", () => {
     expect(denied[0].detail).toEqual({
       dcr_mode: "off",
       reason: "registration_disabled",
+      suppressed_since_last: 0,
+      dropped_by_ceiling: 0,
     });
   });
 
@@ -937,9 +964,340 @@ describe("policy approval of matching registrations (OAUTH_DCR_AUTO_APPROVE_POLI
       expect(Object.keys(oauthRepositoryMock)).toEqual([
         "upsertClient",
         "getClient",
+        "countPendingDcrClients",
       ]);
     } finally {
       policyModule.initDcrAutoApproval();
     }
+  });
+});
+
+describe("anonymous registration refusals are bounded", () => {
+  it("a burst from one address writes one row, answers every request the same, and the next row carries the count", async () => {
+    setMode("off");
+    const ip = "203.0.113.50";
+
+    const answers: Array<{ status: number; body: Record<string, unknown> }> =
+      [];
+    for (let i = 0; i < 8; i++) {
+      answers.push(await postRegister({}, ip));
+    }
+    for (const answer of answers) {
+      expect(answer.status).toBe(400);
+      expect(answer.body).toEqual(answers[0].body);
+      expect(answer.body.error).toBe("registration_disabled");
+    }
+    expect(rows.filter((r) => r.action === "oauth.dcr.register")).toHaveLength(
+      1,
+    );
+
+    const realNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(realNow + 61_000);
+    try {
+      expect((await postRegister({}, ip)).status).toBe(400);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const written = rows.filter((r) => r.action === "oauth.dcr.register");
+    expect(written).toHaveLength(2);
+    expect(written[1].detail).toMatchObject({
+      reason: "registration_disabled",
+      suppressed_since_last: 7,
+      dropped_by_ceiling: 0,
+    });
+  });
+
+  it("different reasons from one address are different keys", async () => {
+    const ip = "203.0.113.51";
+    setMode("off");
+    await postRegister({}, ip);
+    setMode(undefined);
+    await postRegister(
+      { redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+      ip,
+    );
+    const reasons = rows
+      .filter((r) => r.action === "oauth.dcr.register")
+      .map((r) => r.detail?.reason);
+    expect(reasons).toEqual([
+      "registration_disabled",
+      "non_loopback_redirect_uri",
+    ]);
+  });
+
+  it("many distinct addresses are capped at the hourly ceiling, and a successful registration is still stored and recorded", async () => {
+    const ceiling = ANONYMOUS_DENIAL_CEILING_PER_WINDOW.oauth_register;
+    const extra = 5;
+    for (let i = 0; i < ceiling + extra; i++) {
+      const res = await postRegister(
+        { redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+        `100.64.${Math.floor(i / 200)}.${(i % 200) + 1}`,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(NON_LOOPBACK_BODY);
+    }
+    const refused = () =>
+      rows.filter(
+        (r) => r.action === "oauth.dcr.register" && r.outcome === "denied",
+      );
+    expect(refused()).toHaveLength(ceiling);
+
+    // A loopback registration is not a refusal: stored, answered 201, recorded.
+    const ok = await postRegister(
+      {
+        client_name: "Claude Code",
+        redirect_uris: ["http://127.0.0.1:41000/cb"],
+      },
+      "203.0.113.52",
+    );
+    expect(ok.status).toBe(201);
+    expect(oauthRepositoryMock.upsertClient).toHaveBeenCalledTimes(1);
+    expect(
+      rows.filter(
+        (r) => r.action === "oauth.dcr.register" && r.outcome === "success",
+      ),
+    ).toHaveLength(1);
+
+    // The hour rolls: the next refusal written reports what the ceiling dropped.
+    const realNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(realNow + 60 * 60 * 1000 + 1);
+    try {
+      await postRegister(
+        { redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+        "203.0.113.53",
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(refused()).toHaveLength(ceiling + 1);
+    expect(refused()[ceiling].detail).toMatchObject({
+      dropped_by_ceiling: extra,
+    });
+  });
+
+  it("does not spend the origin guard's audit budget", async () => {
+    const { decideAuditRow, __resetOriginPolicyStateForTesting } = await import(
+      "@/lib/origin-policy"
+    );
+    __resetOriginPolicyStateForTesting();
+    setMode("off");
+    for (let i = 0; i < 5; i++) await postRegister({}, `203.0.113.${60 + i}`);
+    // The origin guard's own first decision for a fresh key still reports.
+    expect(decideAuditRow("fresh-key").report).toBe(true);
+    __resetOriginPolicyStateForTesting();
+  });
+});
+
+describe("the cap on standing pending registrations (DCR_MAX_PENDING_CLIENTS)", () => {
+  const CAP_ENV = pendingCap.DCR_MAX_PENDING_CLIENTS_ENV;
+  const originalCap = process.env[CAP_ENV];
+  const DEFAULT_CAP = pendingCap.DEFAULT_DCR_MAX_PENDING_CLIENTS;
+  const LOOPBACK = "http://localhost:53682/callback";
+  const pendingBody = () => ({
+    client_name: "Some Local Client",
+    redirect_uris: [LOOPBACK],
+  });
+  const policyBody = () => ({
+    client_name: "Example Desktop Client",
+    redirect_uris: [LOOPBACK],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  });
+  let insideCounter = 0;
+  const insideIp = () => `203.0.113.${(++insideCounter % 60) + 1}`;
+  const registerRows = (outcome: "success" | "denied") =>
+    rows.filter(
+      (r) => r.action === "oauth.dcr.register" && r.outcome === outcome,
+    );
+
+  beforeEach(() => {
+    delete process.env[CAP_ENV];
+  });
+  afterEach(() => {
+    if (originalCap === undefined) delete process.env[CAP_ENV];
+    else process.env[CAP_ENV] = originalCap;
+  });
+
+  it("defaults to 100", () => {
+    expect(DEFAULT_CAP).toBe(100);
+    expect(pendingCap.resolveDcrMaxPendingClients()).toBe(100);
+  });
+
+  it("stores a pending registration while under the cap, and records it", async () => {
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(
+      DEFAULT_CAP - 1,
+    );
+    const res = await postRegister(pendingBody());
+    expect(res.status).toBe(201);
+    expect(res.body.approval_status).toBe("pending");
+    expect(oauthRepositoryMock.countPendingDcrClients).toHaveBeenCalledWith(
+      DEFAULT_CAP,
+    );
+    expect(storedClient().approval_status).toBe("pending");
+    expect(registerRows("success")).toHaveLength(1);
+    expect(registerRows("denied")).toHaveLength(0);
+  });
+
+  it("refuses a registration that would be stored pending once the cap is reached, storing and recording no success", async () => {
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(DEFAULT_CAP);
+    const res = await postRegister(pendingBody());
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual(pendingCap.REGISTRATION_PENDING_LIMIT_BODY);
+    expect(oauthRepositoryMock.upsertClient).not.toHaveBeenCalled();
+    expect(registerRows("success")).toHaveLength(0);
+    const denied = registerRows("denied");
+    expect(denied).toHaveLength(1);
+    expect(denied[0].actor_type).toBe("anonymous");
+    expect(denied[0].http_status).toBe(400);
+    expect(denied[0].detail).toMatchObject({
+      dcr_mode: "pending",
+      reason: "pending_limit_reached",
+      pending_cap: DEFAULT_CAP,
+      suppressed_since_last: 0,
+      dropped_by_ceiling: 0,
+    });
+  });
+
+  it("never refuses a registration the auto-approval policy approves, even at the cap", async () => {
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(DEFAULT_CAP);
+    const res = await postRegister(policyBody(), insideIp());
+    expect(res.status).toBe(201);
+    expect(res.body.approval_status).toBe("approved");
+    expect(oauthRepositoryMock.countPendingDcrClients).not.toHaveBeenCalled();
+    expect(storedClient().approval_status).toBe("approved");
+    expect(registerRows("success")[0].detail).toMatchObject({
+      auto_approval: { entry_id: "desktop" },
+    });
+  });
+
+  it("refuses a policy match that the hourly limit held back, because it would be stored pending", async () => {
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(DEFAULT_CAP);
+    const body = {
+      ...policyBody(),
+      client_name: "Example Pending Cap Client",
+    };
+    // The entry's budget is two an hour: two approvals, then a held third.
+    expect((await postRegister(body, insideIp())).status).toBe(201);
+    expect((await postRegister(body, insideIp())).status).toBe(201);
+    const held = await postRegister(body, insideIp());
+    expect(held.status).toBe(400);
+    expect(held.body.error).toBe("registration_limit_reached");
+    expect(oauthRepositoryMock.upsertClient).toHaveBeenCalledTimes(2);
+  });
+
+  it("never refuses in open mode, which stores approved", async () => {
+    setMode("open");
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(DEFAULT_CAP);
+    const res = await postRegister(pendingBody());
+    expect(res.status).toBe(201);
+    expect(res.body.approval_status).toBe("approved");
+    expect(oauthRepositoryMock.countPendingDcrClients).not.toHaveBeenCalled();
+  });
+
+  it("a burst at the cap from one address writes one row, answers every request alike, and the next row carries the count", async () => {
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(DEFAULT_CAP);
+    const ip = "203.0.113.200";
+    const answers: Array<{ status: number; body: Record<string, unknown> }> =
+      [];
+    for (let i = 0; i < 8; i++)
+      answers.push(await postRegister(pendingBody(), ip));
+    for (const answer of answers) {
+      expect(answer.status).toBe(400);
+      expect(answer.body).toEqual(pendingCap.REGISTRATION_PENDING_LIMIT_BODY);
+    }
+    expect(registerRows("denied")).toHaveLength(1);
+    expect(oauthRepositoryMock.upsertClient).not.toHaveBeenCalled();
+
+    const realNow = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(realNow + 61_000);
+    try {
+      expect((await postRegister(pendingBody(), ip)).status).toBe(400);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const written = registerRows("denied");
+    expect(written).toHaveLength(2);
+    expect(written[1].detail).toMatchObject({
+      reason: "pending_limit_reached",
+      suppressed_since_last: 7,
+    });
+  });
+
+  it("a burst at the cap from many addresses is held to the hourly ceiling of denial rows", async () => {
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(DEFAULT_CAP);
+    const ceiling = ANONYMOUS_DENIAL_CEILING_PER_WINDOW.oauth_register;
+    const extra = 5;
+    for (let i = 0; i < ceiling + extra; i++) {
+      const res = await postRegister(
+        pendingBody(),
+        `100.65.${Math.floor(i / 200)}.${(i % 200) + 1}`,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe("registration_limit_reached");
+    }
+    expect(registerRows("denied")).toHaveLength(ceiling);
+    expect(registerRows("success")).toHaveLength(0);
+    expect(oauthRepositoryMock.upsertClient).not.toHaveBeenCalled();
+  });
+
+  it("is set by DCR_MAX_PENDING_CLIENTS", async () => {
+    process.env[CAP_ENV] = "3";
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(3);
+    const refused = await postRegister(pendingBody());
+    expect(refused.status).toBe(400);
+    expect(oauthRepositoryMock.countPendingDcrClients).toHaveBeenCalledWith(3);
+
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(2);
+    expect((await postRegister(pendingBody())).status).toBe(201);
+  });
+
+  it.each(["0", "-1"])("%s turns the cap off", async (value) => {
+    process.env[CAP_ENV] = value;
+    oauthRepositoryMock.countPendingDcrClients.mockResolvedValue(1_000_000);
+    const res = await postRegister(pendingBody());
+    expect(res.status).toBe(201);
+    expect(oauthRepositoryMock.countPendingDcrClients).not.toHaveBeenCalled();
+  });
+
+  it.each(["many", "100abc", "1.5", "1e2"])(
+    "an unusable value (%s) keeps the default instead of switching the cap off",
+    (value) => {
+      process.env[CAP_ENV] = value;
+      expect(pendingCap.resolveDcrMaxPendingClients()).toBe(DEFAULT_CAP);
+    },
+  );
+
+  it("serializes the count with the insert, so concurrent requests cannot all take the last slot", async () => {
+    process.env[CAP_ENV] = "3";
+    let standing = 0;
+    oauthRepositoryMock.countPendingDcrClients.mockImplementation(async () => {
+      const seen = standing;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return seen;
+    });
+    oauthRepositoryMock.upsertClient.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      standing += 1;
+    });
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        postRegister(pendingBody(), `100.66.0.${i + 1}`),
+      ),
+    );
+    expect(results.filter((r) => r.status === 201)).toHaveLength(3);
+    expect(results.filter((r) => r.status === 400)).toHaveLength(5);
+    expect(standing).toBe(3);
+  });
+
+  it("does not let one failed count block the registrations queued behind it", async () => {
+    oauthRepositoryMock.countPendingDcrClients.mockRejectedValueOnce(
+      new Error("connection lost"),
+    );
+    const failed = await postRegister(pendingBody());
+    expect(failed.status).toBe(500);
+    expect(oauthRepositoryMock.upsertClient).not.toHaveBeenCalled();
+    const next = await postRegister(pendingBody());
+    expect(next.status).toBe(201);
   });
 });
