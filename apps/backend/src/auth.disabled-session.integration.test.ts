@@ -233,6 +233,34 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(accounts).toHaveLength(1);
     });
 
+    it("refuses a profile update when the session lookup fails", async () => {
+      const { id, email } = await createAccount();
+      const cookie = await signIn(email);
+      await lock(id);
+
+      const { auth } = await import("./auth");
+      const { internalAdapter } = await auth.$context;
+      const lookup = vi
+        .spyOn(internalAdapter, "findSession")
+        .mockRejectedValueOnce(new Error("transient session read failure"));
+      try {
+        const update = await api("/update-user", {
+          cookie,
+          body: { name: "Locked Out Edit" },
+        });
+        const [user] = await db
+          .select({ name: schema.usersTable.name })
+          .from(schema.usersTable)
+          .where(eq(schema.usersTable.id, id));
+
+        expect(update.status).toBe(500);
+        expect(user?.name).toBe("Fixture");
+        expect(lookup).toHaveBeenCalledTimes(1);
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
     it("a locked account can still sign out, and get-session answers as before", async () => {
       const { id, email } = await createAccount();
       const cookie = await signIn(email);

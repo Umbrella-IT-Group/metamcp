@@ -12,17 +12,10 @@
  */
 
 import { APIError } from "better-auth/api";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { isDisabledMock, getSessionFromCtxMock } = vi.hoisted(() => ({
-  isDisabledMock: vi.fn(),
-  getSessionFromCtxMock: vi.fn(),
-}));
-
-vi.mock("better-auth/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("better-auth/api")>()),
-  getSessionFromCtx: getSessionFromCtxMock,
-}));
+const { isDisabledMock } = vi.hoisted(() => ({ isDisabledMock: vi.fn() }));
+const getSessionMock = vi.fn();
 
 vi.mock("./db/repositories/users.repo", () => ({
   usersRepository: { isDisabled: isDisabledMock },
@@ -102,13 +95,19 @@ const SESSION_INDEPENDENT = [
   "/error",
 ];
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  getSessionFromCtxMock.mockResolvedValue({
+  const { auth } = await import("./auth");
+  vi.spyOn(auth.api, "getSession").mockImplementation(getSessionMock);
+  getSessionMock.mockResolvedValue({
     session: { id: "session-1" },
     user: { id: "user-1" },
   });
   isDisabledMock.mockResolvedValue(true);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("hooks.before: a disabled account's session on self-service routes", () => {
@@ -131,7 +130,7 @@ describe("hooks.before: a disabled account's session on self-service routes", ()
     "leaves %s alone, without even resolving the session",
     async (path) => {
       await expect(call(path)).resolves.toBeUndefined();
-      expect(getSessionFromCtxMock).not.toHaveBeenCalled();
+      expect(getSessionMock).not.toHaveBeenCalled();
       expect(isDisabledMock).not.toHaveBeenCalled();
     },
   );
@@ -144,7 +143,7 @@ describe("hooks.before: a disabled account's session on self-service routes", ()
   });
 
   it("passes a request that carries no session", async () => {
-    getSessionFromCtxMock.mockResolvedValue(null);
+    getSessionMock.mockResolvedValue(null);
     await expect(call("/update-user")).resolves.toBeUndefined();
     expect(isDisabledMock).not.toHaveBeenCalled();
   });
@@ -158,7 +157,7 @@ describe("hooks.before: a disabled account's session on self-service routes", ()
     await expect(
       (await getBeforeHook())({ path: "/update-user" }),
     ).resolves.toBeUndefined();
-    expect(getSessionFromCtxMock).not.toHaveBeenCalled();
+    expect(getSessionMock).not.toHaveBeenCalled();
   });
 
   it("does not match a path by a prefix it was not given", async () => {

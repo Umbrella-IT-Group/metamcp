@@ -1,10 +1,6 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import {
-  APIError,
-  createAuthMiddleware,
-  getSessionFromCtx,
-} from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { genericOAuth, GenericOAuthConfig } from "better-auth/plugins";
 
 import { db } from "./db/index";
@@ -191,22 +187,21 @@ const isSessionIndependentPath = (path: string): boolean =>
 //
 // `ctx.path` is the endpoint better-auth ROUTED the request to, after its own
 // path normalisation, so a respelling of the URL cannot name one thing to this
-// check and another to the router. The session is resolved the way the endpoint
-// itself resolves it (`getSessionFromCtx`), and cached on the context so the
-// endpoint does not read it twice. A request with no session passes through
-// untouched: whether it may proceed is the endpoint's own decision.
-//
-// A failed account lookup refuses (the thrown error is the refusal's answer
-// too, as a 500), so a database fault cannot open the surface.
+// check and another to the router. Keep the session check separate from the
+// endpoint's own session handling: getSessionFromCtx hides read failures as
+// null, so a transient failure here could let the endpoint retry successfully
+// without checking the account again. getSession propagates failures and the
+// exempt /get-session path keeps this call from re-entering the check.
 async function refuseDisabledSession(ctx: {
   path: string;
   headers?: Headers;
 }): Promise<void> {
   if (isSessionIndependentPath(ctx.path)) return;
   if (!ctx.headers) return;
-  const session = await getSessionFromCtx(
-    ctx as Parameters<typeof getSessionFromCtx>[0],
-  );
+  const session = await auth.api.getSession({
+    headers: ctx.headers,
+    query: { disableCookieCache: true, disableRefresh: true },
+  });
   const userId = session?.user?.id;
   if (!userId) return;
   if (await usersRepository.isDisabled(userId)) {

@@ -78,9 +78,9 @@ export const authApiRelay = async (
     // this app whose responses carry the session.
     //
     // `Set-Cookie` is the one header that cannot go through `forEach` and
-    // `setHeader`: a Headers object folds repeated headers into one comma-joined
-    // value on iteration, and `setHeader` replaces rather than appends, so a
-    // response carrying two cookies (the session token plus the "remember me"
+    // `setHeader`: `forEach` yields each cookie as its own entry (Node 24), and
+    // `setHeader` replaces rather than appends, so each call overwrites the last
+    // and a response carrying two cookies (the session token plus the "remember me"
     // marker, or the several cookies a sign-out expires) would reach the browser
     // with only the last one. `getSetCookie()` returns each cookie as its own
     // entry, and `setHeader` with an array writes one header line per entry.
