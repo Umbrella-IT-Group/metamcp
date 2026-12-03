@@ -1,6 +1,10 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import {
+  APIError,
+  createAuthMiddleware,
+  getSessionFromCtx,
+} from "better-auth/api";
 import { genericOAuth, GenericOAuthConfig } from "better-auth/plugins";
 
 import { db } from "./db/index";
@@ -129,10 +133,97 @@ function refuseBareIdToken(path: string, body: unknown): void {
   });
 }
 
-// better-auth takes ONE `hooks.before`, so both request checks run from it.
+// The endpoints that do not act on the caller's CURRENT session, as they appear
+// in `ctx.path`. A request to one of these is served whatever the session
+// cookie it carries belongs to; every other endpoint is better-auth self-service
+// (update-user, change-password, change-email, delete-user, link and unlink of
+// an account, the session and account listings, token reads, and whatever a
+// later release adds) and is refused for a disabled account.
+//
+// WHY A LIST OF THE EXCEPTIONS, NOT OF THE REFUSED ROUTES. A list of refused
+// routes fails open: a route better-auth adds in a point release is reachable
+// by a locked account until someone notices. A list of exceptions fails
+// closed, and the cost of a miss is a refusal to a disabled account only.
+//
+// WHY THESE ARE THE EXCEPTIONS.
+//  - `/sign-in/*`, `/sign-up/*` and `/callback/*` create a session for whoever
+//    authenticates; the cookie they carry is irrelevant to them. A locked
+//    account's stale cookie in a shared browser must not stop a different,
+//    enabled person from signing in. A locked account that signs in again is
+//    refused by `databaseHooks.session.create.before`.
+//  - `/reset-password*` and `/request-password-reset` act on a token or an
+//    address in the request, not on the session (and are refused separately
+//    when DISABLE_BASIC_AUTH is on).
+//  - `/sign-out` stays open so a locked account can still end its own session.
+//  - `/get-session` stays untouched: its answer for a signed-out caller is the
+//    JSON `null` the login page and `auth.api.getSession` callers read, and the
+//    server-side callers (tRPC context, OAuth authorize, the M365 router) apply
+//    their own `users.disabled` check to what it returns. Refusing here would
+//    change that shape for them. It returns the account's own profile only.
+//  - `/ok` and `/error` carry no account data; `/error` is where a refused
+//    OAuth callback lands, so a locked account has to be able to read it.
+const SESSION_INDEPENDENT_PATHS = new Set([
+  "/sign-out",
+  "/get-session",
+  "/request-password-reset",
+  "/reset-password",
+  "/ok",
+  "/error",
+]);
+const SESSION_INDEPENDENT_PREFIXES = [
+  "/sign-in/",
+  "/sign-up/",
+  "/callback/",
+  "/reset-password/",
+];
+
+const isSessionIndependentPath = (path: string): boolean =>
+  SESSION_INDEPENDENT_PATHS.has(path) ||
+  SESSION_INDEPENDENT_PREFIXES.some((prefix) => path.startsWith(prefix));
+
+// Refuse self-service requests made with a locked account's session.
+//
+// `users.disabled` is enforced at session creation (`session.create.before`),
+// in the tRPC context, the OAuth authorize handler and the M365 router, but
+// sessions here live 30 days and `/api/auth/*` is served by better-auth
+// directly, so a locked account's existing cookie still reached its own
+// profile and credential routes. This closes that surface.
+//
+// `ctx.path` is the endpoint better-auth ROUTED the request to, after its own
+// path normalisation, so a respelling of the URL cannot name one thing to this
+// check and another to the router. The session is resolved the way the endpoint
+// itself resolves it (`getSessionFromCtx`), and cached on the context so the
+// endpoint does not read it twice. A request with no session passes through
+// untouched: whether it may proceed is the endpoint's own decision.
+//
+// A failed account lookup refuses (the thrown error is the refusal's answer
+// too, as a 500), so a database fault cannot open the surface.
+async function refuseDisabledSession(ctx: {
+  path: string;
+  headers?: Headers;
+}): Promise<void> {
+  if (isSessionIndependentPath(ctx.path)) return;
+  if (!ctx.headers) return;
+  const session = await getSessionFromCtx(
+    ctx as Parameters<typeof getSessionFromCtx>[0],
+  );
+  const userId = session?.user?.id;
+  if (!userId) return;
+  if (await usersRepository.isDisabled(userId)) {
+    logger.warn(
+      `Refused auth self-service request for disabled account ${userId} path=${ctx.path}`,
+    );
+    throw new APIError("FORBIDDEN", {
+      message: "This account has been disabled.",
+    });
+  }
+}
+
+// better-auth takes ONE `hooks.before`, so every request check runs from it.
 const authBeforeHook = createAuthMiddleware(async (ctx) => {
   refuseBareIdToken(ctx.path, ctx.body);
   await enforceBasicAuthSetting(ctx.path);
+  await refuseDisabledSession(ctx);
 });
 
 // One boot-time signal for the effective DISABLE_BASIC_AUTH state, called from
@@ -306,16 +397,37 @@ export const auth = betterAuth({
     // a refresh token is generally not issued and the stored access token is
     // short-lived and low-scope, but encrypting at rest is the correct default.
     encryptOAuthTokens: true,
+    // THE LINKING RULE, as better-auth 1.7.17 applies it (oauth2/link-account,
+    // `handleOAuthUserInfo`): when an SSO sign-in names an email that already
+    // belongs to a local account, the provider account is linked to it (instead
+    // of the sign-in being refused) only when ALL of these hold:
+    //   1. linking is enabled (`enabled` below);
+    //   2. the provider is trusted (it is in `trustedProviders`) OR the
+    //      provider reports the email as verified;
+    //   3. the local account's own email is verified. That is better-auth's
+    //      `requireLocalEmailVerified`, which defaults to true and is not set
+    //      here, so it stays on. Accounts created by the SSO callback itself
+    //      take the provider's verified flag; accounts created by password
+    //      sign-up are unverified (`emailAndPassword.requireEmailVerification`
+    //      is off and nothing here sends verification mail), so those are
+    //      never linked implicitly.
+    // An explicit link by a signed-in user (`/link-social`) additionally needs
+    // the provider's email to equal the account's unless
+    // `allowDifferentEmails` is true; it is false.
+    //
+    // TWO OPTIONS THAT USED TO BE HERE WERE NOT BETTER-AUTH SETTINGS:
+    // `allowSameEmail` and an account-linking-level `requireEmailVerification`.
+    // Neither name is read anywhere in better-auth 1.7.17's `dist` (checked
+    // against the published package), so they changed nothing while reading as
+    // if they were the controls for the rule above. They were removed; the
+    // behavior is the rule above. `requireEmailVerification` is a real option
+    // only on a provider (`socialProviders.<id>.requireEmailVerification`) and
+    // on `emailAndPassword`; neither is wanted here.
     accountLinking: {
       enabled: true,
-      // Allow linking accounts with the same email address
       allowDifferentEmails: false,
-      // Trusted providers for automatic linking (add your OIDC provider here)
+      // Every configured OIDC provider is trusted for implicit linking.
       trustedProviders: oidcProviders.map((p) => p.providerId),
-      // Allow automatic linking for same email addresses
-      allowSameEmail: true,
-      // Require email verification for account linking
-      requireEmailVerification: false,
     },
   },
   // Umbrella fork: session lifetime is env-var configurable so we can pull

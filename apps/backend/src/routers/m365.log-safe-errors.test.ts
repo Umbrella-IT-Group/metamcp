@@ -27,6 +27,7 @@ vi.mock("@/auth", () => ({
     api: {
       getSession: vi.fn(async () => ({
         user: { id: "user-1", email: "member@example.test" },
+        session: { id: "session-1" },
       })),
     },
   },
@@ -70,12 +71,15 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // `/m365/disconnect` answers only a request from the gateway's own origin.
+  vi.stubEnv("APP_URL", "https://mcp.example.com");
   const error = new DrizzleQueryError(
     QUERY,
     [SECRET],
@@ -96,7 +100,10 @@ describe("M365 repository errors reaching the terminal handler", () => {
   ])(
     "%s %s keeps row data out of the log and response",
     async (method, path) => {
-      const response = await fetch(`${baseUrl}${path}`, { method });
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { Origin: "https://mcp.example.com" },
+      });
       expect(response.status).toBe(500);
       expect(await response.json()).toEqual(INTERNAL_ERROR_BODY);
 
