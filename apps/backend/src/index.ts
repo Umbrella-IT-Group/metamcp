@@ -80,6 +80,21 @@ app.disable("x-powered-by");
 // trust assumption and for why `trust proxy` is deliberately NOT set with it.
 app.use(auditContextMiddleware);
 
+// App-wide security response headers, ahead of the body policy and every
+// router. helmet was only mounted per-router on /trpc and /mcp-proxy, so the
+// /api/auth relay (which answers with the session cookie), /health, /metamcp
+// and the OAuth surface each carried whatever the framework left behind: no
+// nosniff, no frame denial, no default CSP. Mounting it here gives them all
+// the same baseline in one place, and ahead of the declared-length guard and
+// the body parsers so the early refusals they send (413, a malformed-body
+// error) carry the baseline too rather than answering bare. The OAuth router's
+// own securityHeaders and the per-router helmet still run afterwards and
+// override the specific headers they set (X-Frame-Options DENY, the OAuth CSP),
+// so this only fills the gaps and never weakens their tighter values. It does
+// not touch the request body or CORS, so the deliberate /api/auth CORS policy
+// mounted below is unaffected.
+app.use(helmet());
+
 // Request-body policy: the declared-length guard, then the per-surface JSON
 // lanes. Both ahead of every router, and the guard ahead of every body parser,
 // including each router's own: it answers 413, from the headers alone, any
@@ -95,19 +110,6 @@ app.use(auditContextMiddleware);
 // why the OAuth skip is what makes the 256kb router limit bind at all.
 app.use(declaredLengthGuard);
 app.use(globalBodyParser);
-
-// App-wide security response headers, ahead of every router. helmet was only
-// mounted per-router on /trpc and /mcp-proxy, so the /api/auth relay (which
-// answers with the session cookie), /health, /metamcp and the OAuth surface
-// each carried whatever the framework left behind: no nosniff, no frame
-// denial, no default CSP. Mounting it here gives them all the same baseline in
-// one place. It sits BEFORE the routers on purpose: the OAuth router's own
-// securityHeaders and the per-router helmet still run afterwards and override
-// the specific headers they set (X-Frame-Options DENY, the OAuth CSP), so this
-// only fills the gaps and never weakens their tighter values. It does not touch
-// the request body or CORS, so the deliberate /api/auth CORS policy mounted
-// below is unaffected.
-app.use(helmet());
 
 // Mount OAuth metadata endpoints at root level for .well-known discovery
 app.use(oauthRouter);
@@ -328,7 +330,14 @@ async function start(): Promise<void> {
 
 start().catch((err) => {
   console.error("❌ Fatal startup error:", describeDbError(err));
-  // Do not throw - keep consistent with other startup behavior
+  // Exit non-zero rather than return. The rejection happens before
+  // `app.listen()`, so nothing is serving, but the database pools and timers
+  // opened by the imports above keep the event loop alive: a bare return
+  // leaves a process that never listens and never exits, and the container
+  // around it (whose frontend still answers) looks ready with a dead backend.
+  // Exiting lets the entrypoint see the backend gone and stop the container,
+  // so the restart policy and the operator's alerting both get the failure.
+  process.exit(1);
 });
 
 // Graceful shutdown: clean up MCP server pools on SIGTERM/SIGINT

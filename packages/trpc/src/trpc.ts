@@ -748,8 +748,10 @@ function changeFields(
 // errorFormatter strips `stack` from every error payload. @trpc/server only
 // attaches the stack when its `isDev` flag is on, and `isDev` defaults to
 // `process.env.NODE_ENV !== "production"`, so whether a stack ships is a
-// property of the deployment rather than of this code. The image and the
-// compose files set no NODE_ENV themselves, but both compose files pass the
+// property of the deployment rather than of this code. The image used to set
+// no NODE_ENV (its runner stage now defaults it to `production`, and the
+// stripping stays unconditional so the payload never depends on that), and
+// the compose files set none themselves, but both pass the
 // whole `.env` in through `env_file:` and `example.env` ships
 // `NODE_ENV=production` on its first line, so the flag is set on a quickstart
 // deployment derived from that file and unset on one that dropped the line.

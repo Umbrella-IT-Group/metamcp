@@ -6,9 +6,14 @@
  * packages:write and id-token:write, or shift the deployed image out from
  * under a digest nobody reviewed. So every `uses:` in .github/workflows is
  * pinned to a full 40-char commit SHA, the root Dockerfile base image is
- * pinned to a sha256 digest, and its Node install names an exact version,
- * one at or above its major's CVE-2026-111497 fixed build, that every CI
- * setup-node step, the dev images and backend's @types/node agree with.
+ * pinned to a sha256 digest, and its Node comes from a digest-pinned official
+ * node image at an exact version, one at or above its major's
+ * CVE-2026-111497 fixed build, that every CI setup-node step, the dev images
+ * and backend's @types/node agree with. No Dockerfile pipes a downloaded
+ * script into a shell, pnpm is installed at the exact `packageManager`
+ * version, the runner image defaults to production, `.dockerignore` keeps
+ * nested env files out of the build context, and the workflows keep ref names
+ * out of shell source and registry write access out of pull-request jobs.
  * This reads those files from source and fails the moment any of them drifts
  * back to a moving reference, including in a workflow added later. Same
  * source-reading technique as the cors() call-site guard in
@@ -24,6 +29,83 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const WORKFLOWS_DIR = path.join(REPO_ROOT, ".github", "workflows");
 const DOCKERFILE = path.join(REPO_ROOT, "Dockerfile");
 const DEPENDABOT = path.join(REPO_ROOT, ".github", "dependabot.yml");
+const DOCKERIGNORE = path.join(REPO_ROOT, ".dockerignore");
+const ROOT_PACKAGE_JSON = path.join(REPO_ROOT, "package.json");
+
+/** Directories that never hold a Dockerfile this repo owns. */
+const SKIPPED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".turbo",
+  "dist",
+  "build",
+  "coverage",
+]);
+
+/** Every Dockerfile in the repo (`Dockerfile`, `Dockerfile.dev`, ...), as repo-relative paths. */
+function dockerfiles(dir = REPO_ROOT): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!SKIPPED_DIRS.has(entry.name)) {
+        found.push(...dockerfiles(path.join(dir, entry.name)));
+      }
+    } else if (/^Dockerfile(\.|$)/.test(entry.name)) {
+      found.push(path.relative(REPO_ROOT, path.join(dir, entry.name)));
+    }
+  }
+  return found.sort();
+}
+
+/** Everything under the top-level `jobs:` key, where only job names sit at two spaces of indent. */
+function jobsSection(source: string): string {
+  const at = source.search(/^jobs:\s*$/m);
+  if (at === -1) throw new Error("no jobs: section");
+  return source.slice(at);
+}
+
+/** The text of one top-level job in a workflow file (from `  name:` to the next job). */
+function jobBlock(source: string, job: string): string {
+  const lines = jobsSection(source).split("\n");
+  const start = lines.findIndex((l) => l === `  ${job}:`);
+  if (start === -1) throw new Error(`no job named ${job}`);
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start, end).join("\n");
+}
+
+/** The script text of every `run:` step in a workflow file. */
+function runScripts(source: string): string[] {
+  const lines = source.split("\n");
+  const scripts: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)(?:-\s*)?run:\s*(.*)$/);
+    if (!m) continue;
+    const indent = m[1].length;
+    if (!/^[|>][+-]?$/.test(m[2].trim())) {
+      scripts.push(m[2]);
+      continue;
+    }
+    const body: string[] = [];
+    for (
+      let j = i + 1;
+      j < lines.length &&
+      (lines[j].trim() === "" ||
+        lines[j].length - lines[j].trimStart().length > indent);
+      j++
+    ) {
+      body.push(lines[j]);
+    }
+    scripts.push(body.join("\n"));
+  }
+  return scripts;
+}
 
 function workflowFiles(): string[] {
   return readdirSync(WORKFLOWS_DIR).filter(
@@ -90,14 +172,118 @@ describe("supply-chain pinning", () => {
     }
   });
 
-  it("pins the Dockerfile Node install to an exact version", () => {
+  it("takes Node from a digest-pinned official node image at an exact version", () => {
     const dockerfile = readFileSync(DOCKERFILE, "utf8");
-    // Bare `apt-get install -y nodejs` takes whatever release of the major
-    // is current at build time; the pinned form names the nodesource
-    // version explicitly.
-    expect(dockerfile, "Dockerfile installs a floating nodejs").toMatch(
-      /apt-get install -y nodejs=\d+\.\d+\.\d+/,
+    // `FROM node:24` or a bare `apt-get install nodejs` takes whatever release
+    // is current at build time; the pinned form names an exact version and the
+    // digest that fixes its contents.
+    expect(dockerfile, "Dockerfile has no pinned official node image").toMatch(
+      /^FROM node:\d+\.\d+\.\d+-[a-z0-9.-]+@sha256:[0-9a-f]{64}\s+AS\s+\S+/im,
     );
+    expect(
+      dockerfile,
+      "Dockerfile installs Node from a package repository",
+    ).not.toMatch(/apt-get install[^\n]*\bnodejs\b/);
+  });
+
+  it("finds the Dockerfiles it is meant to be guarding", () => {
+    // A walk that silently matched nothing would make the Dockerfile
+    // assertions below pass without checking anything.
+    expect(dockerfiles()).toEqual(
+      expect.arrayContaining([
+        "Dockerfile",
+        "Dockerfile.dev",
+        ".devcontainer/Dockerfile",
+      ]),
+    );
+  });
+
+  it("never pipes a downloaded script into a shell in any Dockerfile", () => {
+    // `curl ... | bash` runs whatever the URL serves at build time with the
+    // build's privileges, outside the lockfile, the digest pins and review.
+    const pipedToShell = /\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:ba|da|z|k)?sh\b/;
+    const shellFromSubstitution =
+      /\b(?:ba|da|z|k)?sh\s+-c\s+["']?\$\(\s*(?:curl|wget)\b/;
+    for (const rel of dockerfiles()) {
+      const source = readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      // Join backslash continuations so a pipe on the next physical line of
+      // the same RUN is still seen next to its curl; drop comment lines.
+      const instructions = source
+        .replace(/\\\n/g, " ")
+        .split("\n")
+        .filter((l) => !l.trimStart().startsWith("#"));
+      for (const line of instructions) {
+        expect(line, `${rel} pipes a script into a shell`).not.toMatch(
+          pipedToShell,
+        );
+        expect(line, `${rel} runs a shell on a downloaded script`).not.toMatch(
+          shellFromSubstitution,
+        );
+      }
+    }
+  });
+
+  it("recognises a piped setup script, so the refusal above bites", () => {
+    // Control for the matcher itself: the exact shapes the guard must refuse.
+    const pipedToShell = /\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:ba|da|z|k)?sh\b/;
+    for (const line of [
+      "RUN curl -fsSL https://example.test/setup_24.x | bash -",
+      "RUN curl -fsSL https://example.test/setup.sh | sh",
+      "RUN wget -qO- https://example.test/setup.sh | sudo -E bash -",
+    ]) {
+      expect(line).toMatch(pipedToShell);
+    }
+    expect("RUN apt-get update | grep -c shell-utils").not.toMatch(
+      pipedToShell,
+    );
+  });
+
+  it("installs pnpm at exactly the packageManager version in every Dockerfile", () => {
+    // A newer pnpm than the `packageManager` field fetches the version the
+    // field names, into the home directory, on every invocation, so the image
+    // would depend on the network at start and not be what was built.
+    const pkg = JSON.parse(readFileSync(ROOT_PACKAGE_JSON, "utf8")) as {
+      packageManager?: string;
+    };
+    const declared = pkg.packageManager?.match(/^pnpm@(\d+\.\d+\.\d+)$/)?.[1];
+    expect(
+      declared,
+      "package.json packageManager is not pnpm@x.y.z",
+    ).toBeTruthy();
+    for (const rel of dockerfiles()) {
+      const source = readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      const installs = [...source.matchAll(/npm install -g\s+pnpm@(\S+)/g)].map(
+        (m) => m[1],
+      );
+      expect(installs.length, `${rel} does not install pnpm`).toBeGreaterThan(
+        0,
+      );
+      for (const version of installs) {
+        expect(version, `${rel} installs pnpm@${version}`).toBe(declared);
+      }
+    }
+  });
+
+  it("defaults the runner image to NODE_ENV=production", () => {
+    const dockerfile = readFileSync(DOCKERFILE, "utf8");
+    const runner = dockerfile.slice(
+      dockerfile.search(/^FROM\s+\S+\s+AS\s+runner\s*$/im),
+    );
+    expect(runner.startsWith("FROM"), "no runner stage").toBe(true);
+    expect(runner, "runner stage does not default NODE_ENV").toMatch(
+      /^ENV NODE_ENV=production\s*$/m,
+    );
+    // The builder needs the development dependency set.
+    const beforeRunner = dockerfile.slice(0, dockerfile.indexOf(runner));
+    expect(beforeRunner).not.toMatch(/^ENV NODE_ENV[= ]production/m);
+  });
+
+  it("keeps env files out of the build context at any depth", () => {
+    const lines = readFileSync(DOCKERIGNORE, "utf8")
+      .split("\n")
+      .map((l) => l.trim());
+    expect(lines).toContain("**/.env");
+    expect(lines).toContain("**/.env.*");
   });
 
   describe("the Node the image ships", () => {
@@ -116,10 +302,8 @@ describe("supply-chain pinning", () => {
 
     function pinnedNode(): [number, number, number] {
       const dockerfile = readFileSync(DOCKERFILE, "utf8");
-      const m = dockerfile.match(
-        /apt-get install -y nodejs=(\d+)\.(\d+)\.(\d+)-\d+nodesource\d+/,
-      );
-      if (!m) throw new Error("Dockerfile has no pinned nodesource nodejs");
+      const m = dockerfile.match(/^FROM node:(\d+)\.(\d+)\.(\d+)-/im);
+      if (!m) throw new Error("Dockerfile has no pinned official node image");
       return [Number(m[1]), Number(m[2]), Number(m[3])];
     }
 
@@ -147,23 +331,22 @@ describe("supply-chain pinning", () => {
       ).toBe(true);
     });
 
-    it("adds the nodesource repository for the same major it pins", () => {
-      // setup_<major>.x adds the apt source; a pin from another major would
-      // fail the build, and a mismatch in the dev images would hand
-      // developers a different runtime than the gateway runs.
-      const [major] = pinnedNode();
-      for (const rel of [
-        "Dockerfile",
-        "Dockerfile.dev",
-        ".devcontainer/Dockerfile",
-      ]) {
+    it("is the same digest-pinned node image in every Dockerfile", () => {
+      // A dev image on a different Node than the gateway runs would hide a
+      // runtime difference until it reached the image.
+      const reference = (rel: string): string => {
         const source = readFileSync(path.join(REPO_ROOT, rel), "utf8");
-        const setups = [...source.matchAll(/nodesource\.com\/setup_(\d+)\.x/g)];
-        expect(setups.length, `${rel} has no nodesource setup line`).toBe(1);
-        expect(
-          Number(setups[0][1]),
-          `${rel} adds nodesource setup_${setups[0][1]}.x, the image pins Node ${major}`,
-        ).toBe(major);
+        const refs = [
+          ...source.matchAll(/^FROM (node:\S+@sha256:[0-9a-f]{64})\s/gim),
+        ];
+        expect(refs.length, `${rel} has no digest-pinned node stage`).toBe(1);
+        return refs[0][1];
+      };
+      const pinned = reference("Dockerfile");
+      for (const rel of ["Dockerfile.dev", ".devcontainer/Dockerfile"]) {
+        expect(reference(rel), `${rel} uses a different node image`).toBe(
+          pinned,
+        );
       }
     });
 
@@ -196,6 +379,95 @@ describe("supply-chain pinning", () => {
         range,
         `apps/backend @types/node is ${range}, the image runs Node ${major}`,
       ).toMatch(new RegExp(`^\\^${major}\\.`));
+    });
+  });
+
+  it("never expands a ref or event value inside a workflow run script", () => {
+    // `${{ ... }}` is substituted into the script text before the shell
+    // parses it, so free-form values (branch and tag names, PR titles) must
+    // reach a script through `env:` and be expanded quoted.
+    const forbidden =
+      /\$\{\{\s*(?:github\.(?:ref_name|ref|head_ref|base_ref|event\.)|inputs\.)/;
+    let scripts = 0;
+    for (const file of workflowFiles()) {
+      const source = readFileSync(path.join(WORKFLOWS_DIR, file), "utf8");
+      for (const script of runScripts(source)) {
+        scripts++;
+        expect(
+          script,
+          `${file}: a run script substitutes a ref or event expression`,
+        ).not.toMatch(forbidden);
+      }
+    }
+    expect(scripts).toBeGreaterThanOrEqual(5);
+  });
+
+  it("passes the ref name to the tag-publisher script through env", () => {
+    const source = readFileSync(
+      path.join(WORKFLOWS_DIR, "docker-publish.yml"),
+      "utf8",
+    );
+    expect(source).toMatch(
+      /env:\s*\n\s+REF_NAME: \$\{\{ github\.ref_name \}\}/,
+    );
+    expect(source).toMatch(/"\$REF_NAME"/);
+    expect(source).not.toMatch(/[^"]\$REF_NAME[^"]/);
+  });
+
+  it("does not let the tag publisher write the :latest tag", () => {
+    // `:latest` is what the deploy image bump follows, and only the umbrella
+    // build may write it.
+    const source = readFileSync(
+      path.join(WORKFLOWS_DIR, "docker-publish.yml"),
+      "utf8",
+    );
+    const tagLines = source
+      .split("\n")
+      .filter((l) => l.trimStart().startsWith("type="));
+    expect(tagLines.length).toBeGreaterThan(0);
+    for (const line of tagLines) {
+      expect(line, "docker-publish.yml tags :latest").not.toMatch(/latest/);
+    }
+  });
+
+  describe("the umbrella image build", () => {
+    const source = readFileSync(
+      path.join(WORKFLOWS_DIR, "umbrella-build.yml"),
+      "utf8",
+    );
+
+    it("builds pull requests in a job with a read-only token", () => {
+      const build = jobBlock(source, "build");
+      expect(build).toMatch(/if: github\.event_name == 'pull_request'/);
+      expect(build).toMatch(/permissions:\s*\n\s+contents: read\s*(\n|$)/);
+      for (const write of [
+        "packages: write",
+        "id-token: write",
+        "attestations: write",
+        "contents: write",
+      ]) {
+        expect(build, `build job holds ${write}`).not.toContain(write);
+      }
+      expect(build).not.toContain("docker/login-action");
+      expect(build).not.toContain("attest-build-provenance");
+      expect(build).toMatch(/push: false/);
+    });
+
+    it("keeps registry write access in the push-only publish job", () => {
+      const publish = jobBlock(source, "publish");
+      expect(publish).toMatch(/github\.event_name == 'push'/);
+      expect(publish).toContain("refs/heads/umbrella");
+      expect(publish).toContain("packages: write");
+      expect(publish).toContain("id-token: write");
+      expect(publish).toMatch(/push: true/);
+      expect(publish).not.toMatch(/pull_request/);
+    });
+
+    it("has no third job that could write the registry", () => {
+      const jobs = [
+        ...jobsSection(source).matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm),
+      ].map((m) => m[1]);
+      expect(jobs).toEqual(["build", "publish"]);
     });
   });
 

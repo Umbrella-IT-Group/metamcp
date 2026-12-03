@@ -1,13 +1,22 @@
 # Development Dockerfile with hot reload support
+FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS node-runtime
+
 FROM ghcr.io/astral-sh/uv:debian AS base
 
-# Install Node.js, pnpm, and Tini
+# Node comes from the same digest-pinned official image the production
+# Dockerfile uses (keep the two references identical; the pinning test checks),
+# not from a NodeSource setup script piped into a shell.
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
+
+# pnpm at exactly the root package.json `packageManager` version, so pnpm never
+# fetches a second copy of itself at start (see the production Dockerfile).
 RUN apt-get update && apt-get install -y \
     curl \
-    gnupg \
-    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
-    && apt-get install -y nodejs \
-    && npm install -g pnpm@10.12.0 \
+    && npm install -g pnpm@9.0.0 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

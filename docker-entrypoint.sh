@@ -148,7 +148,9 @@ fi
 echo "✅ Frontend server started successfully (PID: $FRONTEND_PID)"
 
 # Function to cleanup on exit
+SHUTTING_DOWN=0
 cleanup() {
+    SHUTTING_DOWN=1
     echo "Shutting down services..."
     kill $BACKEND_PID 2>/dev/null || true
     kill $FRONTEND_PID 2>/dev/null || true
@@ -164,6 +166,36 @@ echo "Services started successfully!"
 echo "Backend running on port 12009"
 echo "Frontend running on port 12008"
 
-# Wait for both processes
-wait $BACKEND_PID
-wait $FRONTEND_PID 
+# Supervise both processes and leave as soon as either one is gone.
+#
+# This replaces a pair of `wait`s, backend first, which only ever noticed the
+# backend: a frontend that died first left the container "running" on a live
+# backend for as long as nothing else looked, and the reverse order hid the
+# other process's exit entirely. Either process ending outside a shutdown is a
+# failed container, so the other one is stopped and the script exits non-zero,
+# which is what lets the restart policy and the operator's alerting see it. A
+# backend that hits a fatal startup error exits non-zero (apps/backend/src/
+# index.ts) and lands here.
+#
+# `sleep & wait $!` rather than a bare `sleep 1`: a trapped TERM/INT is only
+# run once the foreground command finishes, so a bare sleep would delay the
+# graceful shutdown by up to a second, while `wait` is interrupted at once.
+# `kill -0` is reliable here because dash reaps its finished children, so a
+# dead process reads as gone rather than as a zombie.
+while :; do
+    if [ "$SHUTTING_DOWN" -eq 1 ]; then
+        exit 0
+    fi
+    if ! kill -0 $BACKEND_PID 2>/dev/null; then
+        echo "❌ Backend server exited! Stopping the container..."
+        cleanup
+        exit 1
+    fi
+    if ! kill -0 $FRONTEND_PID 2>/dev/null; then
+        echo "❌ Frontend server exited! Stopping the container..."
+        cleanup
+        exit 1
+    fi
+    sleep 1 &
+    wait $! || true
+done
