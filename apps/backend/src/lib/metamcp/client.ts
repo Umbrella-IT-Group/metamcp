@@ -1129,16 +1129,27 @@ export const connectMetaMcpClient = async (
           );
         }
       } else {
-        // Unwrap undici's nested `.cause` so the log names the actionable
-        // leaf (connect ECONNREFUSED 172.18.0.13:3000) rather than the
-        // generic "fetch failed" / "terminated" wrapper.
+        const errno =
+          transport instanceof ProcessManagedStdioTransport &&
+          error instanceof Error
+            ? (error as NodeJS.ErrnoException)
+            : undefined;
+        const syscall = errno?.syscall;
+        const spawnFailed =
+          syscall === "spawn" || syscall?.startsWith("spawn ");
+        // Node's spawn error prints the command in its message and the args
+        // on the error object. The server identity and errno are enough here.
+        // For other failures, unwrap the actionable network cause as before.
+        const detail = spawnFailed
+          ? `STDIO launch failed (${errno?.code ?? "unknown errno"})`
+          : describeConnectError(error);
         metamcpLogStore.record({
           category: "connection",
           serverName: serverParams.name,
           serverUuid: serverParams.uuid,
           level: "error",
-          message: `Connect attempt ${count + 1}/${maxAttempts} failed — ${describeConnectError(error)}`,
-          error,
+          message: `Connect attempt ${count + 1}/${maxAttempts} failed — ${detail}`,
+          ...(spawnFailed ? {} : { error }),
         });
       }
 

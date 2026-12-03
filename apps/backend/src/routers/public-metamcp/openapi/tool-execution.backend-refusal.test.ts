@@ -231,6 +231,20 @@ describe("OpenAPI route: a backend's HTTP 401 or 403 answer to a tool call", () 
 });
 
 describe("OpenAPI route: what the consumer reads for other backend failures", () => {
+  it("keeps an upstream 502 in the 5xx class when its body mentions an unknown tool", async () => {
+    const { sent } = await callThroughRoute(() =>
+      makeHttpRefusingBackend([502], {
+        serverName: "autotask",
+        body: "Upstream service failed: Unknown tool: helper",
+      }),
+    );
+
+    expect(sent.status).toBe(500);
+    expect(sent.body?.message).toBe(
+      "The backend failed the request (HTTP 5xx). Details are in the gateway log.",
+    );
+  });
+
   it.each([500, 502, 503])(
     "answers a backend HTTP %s with fixed text and the 5xx class, not the body",
     async (status) => {

@@ -15,6 +15,7 @@
  * JSON-RPC 2.0 rule that a response carries its request's id.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -278,6 +279,48 @@ describe("relay audit: one row per tools/call outcome", () => {
 });
 
 describe("relay audit: calls that get no answer", () => {
+  it("records an unknown tool outcome when the upstream POST returns 502", async () => {
+    const [browserSide, relayClientSide] = InMemoryTransport.createLinkedPair();
+    const relayServerSide = new StreamableHTTPClientTransport(
+      new URL("https://backend.test/mcp"),
+      {
+        fetch: async () =>
+          new Response("Upstream unavailable", { status: 502 }),
+      },
+    );
+    await relayServerSide.start();
+    const reply = vi.fn();
+    browserSide.onmessage = reply;
+    await browserSide.start();
+    cleanups.push(() => browserSide.close());
+    mcpProxy({
+      transportToClient: relayClientSide,
+      transportToServer: relayServerSide,
+      audit: { serverName: "registered-server", fallbackCaller: OPENER },
+    });
+
+    await browserSide.send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "write" },
+    });
+    const written = await rows(1);
+
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(reply.mock.calls[0][0]).toMatchObject({
+      id: 1,
+      error: { code: -32001 },
+    });
+    expect(written).toHaveLength(1);
+    expect(written[0]).toMatchObject({
+      tool_name: "write",
+      success: false,
+      error_code: "-32001",
+      error_detail: "outcome_unknown",
+    });
+  });
+
   it("records an unknown outcome for a call still open when the session ends", async () => {
     let release: () => void = () => undefined;
     const started = new Promise<void>((resolve) => {

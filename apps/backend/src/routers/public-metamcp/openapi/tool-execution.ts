@@ -116,7 +116,13 @@ export const executeToolWithMiddleware = async (
     }
 
     if (error instanceof Error) {
-      if (error.message.includes("Unknown tool")) {
+      // An upstream failure body may mention an unknown tool. Its transport
+      // classification takes precedence over the legacy message check.
+      const backendMessage = callerFacingBackendMessage(error);
+      if (
+        backendMessage === undefined &&
+        error.message.includes("Unknown tool")
+      ) {
         return res.status(404).json({
           error: "Tool not found",
           message: `Tool '${toolName}' not found`,
@@ -131,7 +137,7 @@ export const executeToolWithMiddleware = async (
       // correct the next call. The status stays 500 either way.
       return res.status(500).json({
         error: "Tool execution failed",
-        message: callerFacingBackendMessage(error) ?? error.message,
+        message: backendMessage ?? error.message,
         ...(error instanceof McpError &&
         typeof error.data === "object" &&
         error.data !== null &&

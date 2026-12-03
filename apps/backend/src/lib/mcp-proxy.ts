@@ -17,6 +17,7 @@ import {
   RELAY_CLOSED_CODE,
   type RelayedToolCallAudit,
 } from "./metamcp/metamcp-middleware/auditing.functional";
+import { isToolCallReplaySafeError } from "./metamcp/session-error";
 
 /**
  * Turns on the tool-call audit for a relay (`routers/mcp-proxy/server.ts`).
@@ -226,9 +227,15 @@ export default function mcpProxy({
         return;
       }
 
-      // The call never reached the server (or its answer is this error).
+      // A failed send can follow execution, for example if an upstream proxy
+      // returns 502 while delivering the answer. Only a replay-safe error
+      // proves the backend did not run the tool.
       if (isJSONRPCRequest(message)) {
-        settleAuditFor(message.id, { kind: "error", code: -32001 });
+        settleAuditFor(message.id, {
+          kind: "error",
+          code: -32001,
+          outcomeUnknown: !isToolCallReplaySafeError(error),
+        });
       }
 
       // Send error response back to client if it was a request (has id) and connection is still open

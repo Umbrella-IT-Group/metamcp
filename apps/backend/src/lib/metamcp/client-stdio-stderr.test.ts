@@ -9,25 +9,34 @@
  * query, an Authorization value and a `key=value` secret are replaced) and the
  * fan-out in `log-store.record`.
  */
-import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { format } from "node:util";
 
 import { ServerParameters } from "@repo/zod-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { stderrStream, recordEventMock, loggerMock } = vi.hoisted(() => ({
-  stderrStream: { current: undefined as unknown },
+  stderrStream: { current: undefined as PassThrough | undefined },
   recordEventMock: vi.fn(),
   loggerMock: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-vi.mock("../stdio-transport/process-managed-transport", () => ({
-  ProcessManagedStdioTransport: class {
-    stderr = stderrStream.current;
-    async start() {}
-    async close() {}
-    async send() {}
+vi.mock(
+  "../stdio-transport/process-managed-transport",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../stdio-transport/process-managed-transport")
+      >();
+    return {
+      ProcessManagedStdioTransport: class extends actual.ProcessManagedStdioTransport {
+        override get stderr() {
+          return stderrStream.current ?? super.stderr;
+        }
+      },
+    };
   },
-}));
+);
 vi.mock("./utils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./utils")>()),
   resolveEnvVariables: (env: Record<string, string>) => ({ ...env }),
@@ -50,7 +59,7 @@ vi.mock("@/lib/gateway-events/sink", () => ({
 }));
 vi.mock("@/utils/logger", () => ({ default: loggerMock }));
 
-import { createMetaMcpClient } from "./client";
+import { connectMetaMcpClient, createMetaMcpClient } from "./client";
 import { metamcpLogStore } from "./log-store";
 
 const API_KEY = "sk_mt_abcdefghijklmnopqrstuvwxyz012345";
@@ -75,7 +84,7 @@ const params = () =>
 /** Everything one stderr line reached, as searchable text per sink. */
 function sinks() {
   const dump = (calls: unknown[][]) =>
-    calls.map((args) => args.map((arg) => String(arg)).join(" ")).join("\n");
+    calls.map((args) => format(...args)).join("\n");
   return {
     ring: JSON.stringify(metamcpLogStore.getLogs(5)),
     logger: dump(Object.values(loggerMock).flatMap((fn) => fn.mock.calls)),
@@ -83,10 +92,13 @@ function sinks() {
   };
 }
 
+let stderr: PassThrough;
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("ALLOW_STDIO_SERVERS", "true");
-  stderrStream.current = new EventEmitter();
+  stderr = new PassThrough();
+  stderrStream.current = stderr;
 });
 
 afterEach(() => {
@@ -96,7 +108,6 @@ afterEach(() => {
 describe("STDIO stderr reaches the logs redacted", () => {
   it("replaces credential-shaped text in the ring, the logger and gateway_events", () => {
     createMetaMcpClient(params());
-    const stderr = stderrStream.current as EventEmitter;
 
     stderr.emit(
       "data",
@@ -125,7 +136,6 @@ describe("STDIO stderr reaches the logs redacted", () => {
 
   it("leaves ordinary diagnostic text readable", () => {
     createMetaMcpClient(params());
-    const stderr = stderrStream.current as EventEmitter;
 
     stderr.emit("data", Buffer.from("Error: listen EADDRINUSE: port 3000\n"));
 
@@ -136,7 +146,6 @@ describe("STDIO stderr reaches the logs redacted", () => {
 
   it("redacts the text of a stderr stream error too", () => {
     createMetaMcpClient(params());
-    const stderr = stderrStream.current as EventEmitter;
 
     stderr.emit(
       "error",
@@ -150,4 +159,19 @@ describe("STDIO stderr reaches the logs redacted", () => {
       expect(text, name).not.toContain(API_KEY);
     }
   });
+});
+
+it("logs a pooled STDIO launch failure without logging the command or arguments", async () => {
+  const command = "definitely-not-an-installed-metamcp-test-command";
+  const argument = "example-stdio-launch-argument";
+  await expect(
+    connectMetaMcpClient({ ...params(), command, args: [argument] }),
+  ).resolves.toBeUndefined();
+
+  for (const [name, text] of Object.entries(sinks())) {
+    expect(text, name).toContain("Connect attempt 1/1 failed");
+    expect(text, name).toContain("ENOENT");
+    expect(text, name).not.toContain(command);
+    expect(text, name).not.toContain(argument);
+  }
 });

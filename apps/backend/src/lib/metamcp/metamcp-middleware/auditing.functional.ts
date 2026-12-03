@@ -590,7 +590,7 @@ export const RELAY_CLOSED_CODE = "connection_closed";
 /** How a relayed `tools/call` ended, as the relay saw it on the wire. */
 export type RelayedCallOutcome =
   | { kind: "result"; result: unknown }
-  | { kind: "error"; code?: number | string }
+  | { kind: "error"; code?: number | string; outcomeUnknown?: boolean }
   | { kind: "cancelled" }
   | { kind: "closed" };
 
@@ -660,6 +660,7 @@ export function beginRelayedToolCallAudit(input: {
             typeof outcome.code === "number" || typeof outcome.code === "string"
               ? String(outcome.code)
               : "error";
+          if (outcome.outcomeUnknown) detail = TOOL_CALL_OUTCOME_UNKNOWN_DETAIL;
         } else {
           success = false;
           code =
