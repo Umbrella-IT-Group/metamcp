@@ -6,8 +6,11 @@
  *
  * The oracle is "no sink holds the backend's response body". The sinks are
  * every logger level, the Live Logs entries, the durable gateway events and the
- * `tool_call_audit` rows. The consumer's own reply is deliberately unchanged
- * (the 500 body still carries the error text), so the test pins that too.
+ * `tool_call_audit` rows. The consumer's own reply is held to the same rule: a
+ * transport failure or an upstream 401, 403 or 5xx answer reaches it as fixed
+ * text and the status class, with the raw text left to the log. A backend's own
+ * JSON-RPC answer and its `isError` result are the consumer's to read, and are
+ * pinned to pass through unchanged.
  *
  * The outer route catch used to log the rethrown error itself, which exposed
  * the body even though the handler fixes keep it out of their own lines. A 502
@@ -16,9 +19,11 @@
  */
 import { inspect } from "node:util";
 
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  makeBackend,
   makeHttpRefusingBackend,
   sleep,
 } from "../../../lib/metamcp/tool-call-harness.test-util";
@@ -111,12 +116,21 @@ function makeRes() {
   return { res, sent };
 }
 
-/** One tool call through the route, with every sink captured. */
-async function callThroughRoute(status: number) {
-  const made = await makeHttpRefusingBackend([status], {
+type MadeBackend = {
+  session: unknown;
+  close: () => Promise<unknown>;
+};
+
+/** A backend that answers every call after the handshake with `status`. */
+const refusingWith = (status: number) => () =>
+  makeHttpRefusingBackend([status], {
     serverName: "autotask",
     body: BODY_SECRET,
   });
+
+/** One tool call through the route, with every sink captured. */
+async function callThroughRoute(makeBackendFor: () => Promise<MadeBackend>) {
+  const made = await makeBackendFor();
   cleanups.push(() => made.close());
   getSessionMock.mockResolvedValue(made.session);
 
@@ -174,7 +188,7 @@ describe("OpenAPI route: a backend's HTTP 401 or 403 answer to a tool call", () 
   it.each([401, 403] as const)(
     "keeps the HTTP %s response body out of every log line, event and audit row",
     async (status) => {
-      const seen = await callThroughRoute(status);
+      const seen = await callThroughRoute(refusingWith(status));
 
       // The sinks were really written (the absence checks below are not
       // vacuous), and they name the status instead of the body.
@@ -194,21 +208,111 @@ describe("OpenAPI route: a backend's HTTP 401 or 403 answer to a tool call", () 
   );
 
   it.each([401, 403] as const)(
-    "still answers the consumer exactly as before for HTTP %s",
+    "answers the consumer with fixed text and the status class for HTTP %s, keeping HTTP 500",
     async (status) => {
-      const { sent } = await callThroughRoute(status);
+      const { sent } = await callThroughRoute(refusingWith(status));
 
       expect(sent.status).toBe(500);
       expect(sent.body).toMatchObject({ error: "Tool execution failed" });
-      expect(sent.body?.message).toContain(BODY_SECRET);
+      expect(sent.body?.message).toBe(
+        `The backend refused the request (HTTP ${status}). Details are in the gateway log.`,
+      );
+      expect(JSON.stringify(sent.body)).not.toContain(BODY_SECRET);
     },
   );
 
   it("keeps the diagnostic error in the log for a 502 (negative control)", async () => {
-    const seen = await callThroughRoute(502);
+    const seen = await callThroughRoute(refusingWith(502));
 
     expect(seen.logs).toContain(BODY_SECRET);
     expect(seen.auditRows).toHaveLength(1);
     expect(seen.auditRows[0]).toMatchObject({ error_code: "502" });
+  });
+});
+
+describe("OpenAPI route: what the consumer reads for other backend failures", () => {
+  it("keeps an upstream 502 in the 5xx class when its body mentions an unknown tool", async () => {
+    const { sent } = await callThroughRoute(() =>
+      makeHttpRefusingBackend([502], {
+        serverName: "autotask",
+        body: "Upstream service failed: Unknown tool: helper",
+      }),
+    );
+
+    expect(sent.status).toBe(500);
+    expect(sent.body?.message).toBe(
+      "The backend failed the request (HTTP 5xx). Details are in the gateway log.",
+    );
+  });
+
+  it.each([500, 502, 503])(
+    "answers a backend HTTP %s with fixed text and the 5xx class, not the body",
+    async (status) => {
+      const { sent } = await callThroughRoute(refusingWith(status));
+
+      expect(sent.status).toBe(500);
+      expect(sent.body?.message).toBe(
+        "The backend failed the request (HTTP 5xx). Details are in the gateway log.",
+      );
+      expect(JSON.stringify(sent.body)).not.toContain(BODY_SECRET);
+    },
+  );
+
+  it("answers a connection failure with fixed text that names no address", async () => {
+    const refused = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:8080"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+        address: "10.1.2.3",
+        port: 8080,
+      }),
+    });
+    const seen = await callThroughRoute(() =>
+      makeHttpRefusingBackend([200], {
+        serverName: "autotask",
+        failWith: refused,
+      }),
+    );
+
+    expect(seen.sent.status).toBe(500);
+    expect(seen.sent.body?.message).toBe(
+      "The backend could not be reached, or the connection to it failed. Details are in the gateway log.",
+    );
+    expect(JSON.stringify(seen.sent.body)).not.toMatch(/10\.1\.2\.3|ECONN/);
+    // The raw failure is still in the log for the operator.
+    expect(seen.logs).toContain("fetch failed");
+  });
+
+  it("passes a backend's own JSON-RPC error through unchanged", async () => {
+    const seen = await callThroughRoute(() =>
+      makeBackend(
+        async () => {
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "ticket_id must be a number",
+          );
+        },
+        { toolName: "slow_job", serverName: "autotask" },
+      ),
+    );
+
+    expect(seen.sent.status).toBe(500);
+    expect(seen.sent.body).toMatchObject({ error: "Tool execution failed" });
+    expect(seen.sent.body?.message).toContain("ticket_id must be a number");
+  });
+
+  it("passes a backend's isError result text through unchanged", async () => {
+    const seen = await callThroughRoute(() =>
+      makeBackend(
+        async () => ({
+          isError: true,
+          content: [{ type: "text", text: "ticket_id is required" }],
+        }),
+        { toolName: "slow_job", serverName: "autotask" },
+      ),
+    );
+
+    expect(seen.sent.status).toBe(403);
+    expect(seen.sent.body?.message).toBe("ticket_id is required");
   });
 });

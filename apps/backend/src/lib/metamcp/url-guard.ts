@@ -85,6 +85,15 @@ export const MCP_URL_HAS_NO_HOST =
 export const REDIRECT_TARGET_NOT_PARSABLE =
   "The MCP server URL redirected to a target that is not a valid URL.";
 
+/**
+ * A 307 or 308 to another origin for a request that carries a body, refused.
+ * Those statuses replay the method and the body, and the body is the caller's
+ * request (a tool call's arguments), which belongs to the destination the
+ * caller chose, not to wherever that destination points next.
+ */
+export const CROSS_ORIGIN_BODY_REDIRECT_REFUSED =
+  "The MCP server URL redirected a request across origins, and its request body is not resent to another origin.";
+
 /** A redirect chain that never terminates is refused rather than followed. */
 export const TOO_MANY_REDIRECTS =
   "The MCP server URL redirected too many times.";
@@ -1360,14 +1369,34 @@ export const createGuardedFetch = (
         throw new Error(CROSS_ORIGIN_REDIRECT_REFUSED);
       }
 
-      const next = await assertPublicMcpUrl(nextUrl, laterHopOptions);
-
-      if (
+      const rewritesToGet =
         response.status === 303 ||
         ((response.status === 301 || response.status === 302) &&
           method !== "GET" &&
-          method !== "HEAD")
+          method !== "HEAD");
+
+      // A redirect that would resend the request body to another origin is
+      // refused before that origin is resolved or dialled. Same-origin hops
+      // replay it as before, and a hop that becomes a bodyless GET carries no
+      // body. This is the by-url Inspector path's posture: it follows
+      // cross-origin redirects (credentials dropped) but never forwards a
+      // JSON-RPC body with them. It costs the http-to-https upgrade of a POST
+      // on that path; the admin types the https URL instead.
+      if (
+        !rewritesToGet &&
+        body !== undefined &&
+        body !== null &&
+        nextUrl.origin !== target.url.origin
       ) {
+        logger.warn(
+          "MCP proxy remote URL refused: cross-origin redirect would resend the request body",
+        );
+        throw new Error(CROSS_ORIGIN_BODY_REDIRECT_REFUSED);
+      }
+
+      const next = await assertPublicMcpUrl(nextUrl, laterHopOptions);
+
+      if (rewritesToGet) {
         // The rewrite every HTTP client performs: the follow-up is a plain GET
         // carrying no body.
         method = "GET";
@@ -1390,11 +1419,9 @@ export const createGuardedFetch = (
       }
 
       if (next.url.origin !== target.url.origin) {
-        // The body is deliberately still replayed across an origin change on a
-        // 307/308. It is a JSON-RPC message, not a credential — the credentials
-        // are in the headers, and those are dropped here. Refusing instead
-        // would break a legitimate http->https upgrade mid-session, which is
-        // the common cross-origin redirect in practice.
+        // Only a bodyless request reaches here across an origin change (a body
+        // is refused above, or was dropped by a method rewrite), so this strips
+        // the credentials from a GET such as the SSE stream.
         headers = new Headers(
           [...headers.entries()].filter(([name]) =>
             FORWARDABLE_ON_ORIGIN_CHANGE.has(name),

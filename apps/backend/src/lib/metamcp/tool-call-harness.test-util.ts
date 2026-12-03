@@ -199,7 +199,17 @@ export class DroppableTransport implements Transport {
 /** Real HTTP transport refusal shapes, without opening a network connection. */
 export async function makeHttpRefusingBackend(
   statuses: number[],
-  options: { serverName?: string; body?: string } = {},
+  options: {
+    serverName?: string;
+    body?: string;
+    /** Thrown by the fetch for every request after the handshake. */
+    failWith?: Error;
+    /**
+     * Refuse (or throw for) only this method; `tools/list` is then answered
+     * with one tool, so a call can be routed before it fails.
+     */
+    refuseOnly?: string;
+  } = {},
 ): Promise<{
   session: ConnectedClient;
   requests: string[];
@@ -231,8 +241,24 @@ export async function makeHttpRefusingBackend(
         if (request.id === undefined) {
           return new Response(null, { status: 202 });
         }
-        const status = statuses[Math.min(requests.length, statuses.length - 1)];
+        if (options.refuseOnly && request.method !== options.refuseOnly) {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            result:
+              request.method === "tools/list"
+                ? {
+                    tools: [
+                      { name: "long_job", inputSchema: { type: "object" } },
+                    ],
+                  }
+                : {},
+          });
+        }
         requests.push(request.method);
+        if (options.failWith) throw options.failWith;
+        const status =
+          statuses[Math.min(requests.length - 1, statuses.length - 1)];
         return new Response(
           status === 404 ? "Session not found" : (options.body ?? "denied"),
           { status },

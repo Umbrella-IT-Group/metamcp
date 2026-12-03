@@ -578,3 +578,116 @@ export function createAuditingMiddleware(
     }
   };
 }
+
+/**
+ * `error_code` of a relayed call whose session ended before any answer
+ * arrived. With `error_detail='outcome_unknown'` it reads, like a `cancelled`
+ * row, as possibly executed: the backend may have finished the work. Failure
+ * rate queries exclude it as they exclude `cancelled`.
+ */
+export const RELAY_CLOSED_CODE = "connection_closed";
+
+/** How a relayed `tools/call` ended, as the relay saw it on the wire. */
+export type RelayedCallOutcome =
+  | { kind: "result"; result: unknown }
+  | { kind: "error"; code?: number | string; outcomeUnknown?: boolean }
+  | { kind: "cancelled" }
+  | { kind: "closed" };
+
+export interface RelayedToolCallAudit {
+  /** Writes the row once; a second call is ignored. Never throws. */
+  settle(outcome: RelayedCallOutcome): void;
+}
+
+/**
+ * The audit row for a `tools/call` that a transport relay forwards without
+ * executing it (the Inspector's direct-to-one-server page,
+ * `/mcp-proxy/server/*`). The call goes client to server on a wire this
+ * process only pumps, so the outcome is read from the JSON-RPC answer the
+ * relay sees, with the same classifier and the same row shape as a call
+ * through the middleware chain above.
+ *
+ * `server_name` is the server the page is connected to, and `tool_name` is
+ * the tool's own name (no `<server>__` prefix: nothing here routes). The
+ * caller binding is the one the router resolved for the signed-in admin
+ * (`inspectorCaller`), taken whole from the caller passed in, never mixed
+ * with the request-scoped store. Arguments are never stored: the row holds
+ * their sha256 and their count-only shape (no schema is known on this path,
+ * so no key name or value is recorded).
+ *
+ * Call this when the request arrives (the hash and shape are taken from the
+ * arguments as sent) and `settle` it when the answer or the end of the
+ * session is known.
+ */
+export function beginRelayedToolCallAudit(input: {
+  serverName: string;
+  toolName: string;
+  args: unknown;
+  sessionId?: string;
+  caller?: CallerContext;
+}): RelayedToolCallAudit {
+  const start = performance.now();
+  const caller = input.caller ?? {};
+  const binding = {
+    api_key_uuid: caller.apiKeyUuid ?? null,
+    auth_method: caller.authMethod ?? null,
+    user_id: caller.userId ?? null,
+    acts_as_user_id: caller.actsAsUserId ?? null,
+    caller_ip: caller.callerIp ?? null,
+    request_id: caller.requestId ?? null,
+  };
+  const paramsHash = hashParams(input.args);
+  const argsShape = shapeOf(input.toolName, input.args);
+  let settled = false;
+
+  return {
+    settle(outcome) {
+      if (settled) return;
+      settled = true;
+      try {
+        const latency = Math.round(performance.now() - start);
+        let success = true;
+        let code: string | undefined;
+        let detail: string | undefined;
+        if (outcome.kind === "result") {
+          const verdict = safeVerdict(outcome.result);
+          success = !verdict.failed;
+          code = verdict.failed ? verdict.errorCode : undefined;
+          detail = verdict.failed ? verdict.errorDetail : undefined;
+        } else if (outcome.kind === "error") {
+          success = false;
+          code =
+            typeof outcome.code === "number" || typeof outcome.code === "string"
+              ? String(outcome.code)
+              : "error";
+          if (outcome.outcomeUnknown) detail = TOOL_CALL_OUTCOME_UNKNOWN_DETAIL;
+        } else {
+          success = false;
+          code =
+            outcome.kind === "cancelled"
+              ? TOOL_CALL_CANCELLED_CODE
+              : RELAY_CLOSED_CODE;
+          detail = TOOL_CALL_OUTCOME_UNKNOWN_DETAIL;
+        }
+        persist({
+          client_name: caller.clientName ?? null,
+          namespace_uuid: null,
+          session_id: input.sessionId ?? null,
+          server_name: input.serverName,
+          tool_name: input.toolName,
+          params_hash: paramsHash,
+          success,
+          error_code: code,
+          error_detail: detail,
+          latency_ms: latency,
+          args_shape: argsShape,
+          ...binding,
+        });
+      } catch {
+        // Best effort, like every audit write: never reaches the relay. The
+        // fault is not echoed (it could carry argument text).
+        logger.warn("Relayed tool-call audit fault; the row was not written");
+      }
+    },
+  };
+}

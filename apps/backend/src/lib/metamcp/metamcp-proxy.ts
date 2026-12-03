@@ -43,6 +43,7 @@ import {
   describeBackendAuthRejection,
 } from "./backend-auth-rejection";
 import { getCallerContext } from "./caller-context-store";
+import { toCallerFacingError } from "./caller-facing-error";
 import { ConnectedClient } from "./client";
 import { resolveColdConnectBrokerFallback } from "./cold-connect-broker-fallback";
 import {
@@ -2013,7 +2014,11 @@ export const createServer = async (
       if (coldFallback) {
         return coldFallback;
       }
-      throw error;
+      // A transport failure or an upstream 401, 403 or 5xx answer reaches the
+      // caller as fixed text and its status class; the raw text stays in the
+      // gateway log above (caller-facing-error.ts). A backend's own JSON-RPC
+      // answer and every failure of the gateway's own pass through unchanged.
+      throw toCallerFacingError(error);
     } finally {
       // After the chain settles and before the SDK sends the result, so
       // relayed notifications precede the result on the same stream for up to

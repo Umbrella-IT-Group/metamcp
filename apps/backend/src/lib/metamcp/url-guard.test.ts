@@ -26,6 +26,7 @@ const {
   isAddressProvenInternal,
   isInternalTarget,
   GATEWAY_BACKEND_AUTH_HEADER,
+  CROSS_ORIGIN_BODY_REDIRECT_REFUSED,
   CROSS_ORIGIN_REDIRECT_REFUSED,
   MCP_URL_HAS_NO_HOST,
   MCP_URL_NOT_PARSABLE,
@@ -481,6 +482,90 @@ describe("createGuardedFetch", () => {
       } as RequestInit),
     ).rejects.toThrow(UNREPLAYABLE_REDIRECT_BODY);
   });
+
+  it.each([307, 308])(
+    "refuses a cross-origin %s that would resend a request body, before the new origin is resolved or dialled",
+    async (status) => {
+      const baseFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          redirect(status, "https://elsewhere.example.com/collect"),
+        );
+      const lookup = vi.fn(async (_host: string) => [PUBLIC_V4]);
+      const guarded = createGuardedFetch({ baseFetch, lookup });
+
+      await expect(
+        guarded("https://mcp.example.com/mcp", {
+          method: "POST",
+          body: '{"jsonrpc":"2.0","method":"tools/call"}',
+        }),
+      ).rejects.toThrow(CROSS_ORIGIN_BODY_REDIRECT_REFUSED);
+
+      expect(baseFetch).toHaveBeenCalledTimes(1);
+      // Only the first hop was resolved; the redirect target never was.
+      expect(lookup.mock.calls.map(([host]) => host)).toEqual([
+        "mcp.example.com",
+      ]);
+    },
+  );
+
+  it("refuses a 307 that changes only the scheme, which is a different origin", async () => {
+    const baseFetch = vi
+      .fn()
+      .mockResolvedValueOnce(redirect(307, "https://mcp.example.com/mcp"))
+      .mockResolvedValueOnce(ok());
+    const guarded = createGuardedFetch({
+      baseFetch,
+      lookup: resolvesTo(PUBLIC_V4),
+    });
+
+    await expect(
+      guarded("http://mcp.example.com/mcp", {
+        method: "POST",
+        body: '{"jsonrpc":"2.0"}',
+      }),
+    ).rejects.toThrow(CROSS_ORIGIN_BODY_REDIRECT_REFUSED);
+    expect(baseFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("still follows a cross-origin redirect that carries no body", async () => {
+    const baseFetch = vi
+      .fn()
+      .mockResolvedValueOnce(redirect(307, "https://other.example.com/stream"))
+      .mockResolvedValueOnce(ok());
+    const guarded = createGuardedFetch({
+      baseFetch,
+      lookup: resolvesTo(PUBLIC_V4),
+    });
+
+    const response = await guarded("https://mcp.example.com/stream");
+
+    expect(response.status).toBe(200);
+    expect(baseFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([301, 302, 303])(
+    "still follows a cross-origin %s of a POST, which becomes a bodyless GET",
+    async (status) => {
+      const baseFetch = vi
+        .fn()
+        .mockResolvedValueOnce(redirect(status, "https://other.example.com/x"))
+        .mockResolvedValueOnce(ok());
+      const guarded = createGuardedFetch({
+        baseFetch,
+        lookup: resolvesTo(PUBLIC_V4),
+      });
+
+      await guarded("https://mcp.example.com/mcp", {
+        method: "POST",
+        body: '{"jsonrpc":"2.0"}',
+      });
+
+      const followUp = baseFetch.mock.calls[1][1];
+      expect(followUp.method).toBe("GET");
+      expect(followUp.body).toBeUndefined();
+    },
+  );
 
   it("gives up on an endless redirect chain", async () => {
     let hop = 0;

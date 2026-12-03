@@ -297,7 +297,12 @@ describe("metamcp-proxy tools/call: no replay once the call may have run", () =>
 
     const error = await rejectionOf(callTool(await connectConsumer()));
 
-    expect(error.message).toContain("Bad Gateway");
+    // The consumer reads the fixed 5xx sentence, not the upstream body
+    // (caller-facing-error.ts); the replay checks below are the point here.
+    expect(error.message).toContain(
+      "The backend failed the request (HTTP 5xx)",
+    );
+    expect(error.message).not.toContain("Bad Gateway");
     expect(stale.toolCalls()).toBe(1);
     expect(invalidateServerConnectionMock).not.toHaveBeenCalled();
   });

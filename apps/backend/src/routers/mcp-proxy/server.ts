@@ -38,15 +38,17 @@ import {
   oauthSessionsRepository,
 } from "../../db/repositories";
 import { getInjectedServerNames } from "../../lib/m365/config";
-import mcpProxy from "../../lib/mcp-proxy";
+import mcpProxy, { type RelayAuditOptions } from "../../lib/mcp-proxy";
 import {
   ASSERTED_ACTOR_HEADER,
   normalizeAssertedActor,
 } from "../../lib/metamcp/asserted-actor";
+import { runWithCallerContext } from "../../lib/metamcp/caller-context-store";
 import {
   POOL_GUARD_OPTIONS,
   transformDockerUrl,
 } from "../../lib/metamcp/client";
+import { inspectorCaller } from "../../lib/metamcp/inspector-caller";
 import {
   beginInspectorOpen,
   bindInspectorSession,
@@ -136,6 +138,18 @@ const setStdioCooldown = (
   const key = createStdioKey(command, args, env);
   stdioCommandCooldowns.set(key, Date.now() + STDIO_COOLDOWN_DURATION);
 };
+
+/**
+ * How a STDIO launch-failure or cooldown log line names its server: the row's
+ * name (quoted, because an admin wrote it) and uuid. Never the command line:
+ * arguments often carry a path, a token or a flag value, and the name and uuid
+ * say which row to look at.
+ */
+const stdioServerLabel = (params: StdioSpawnParams): string =>
+  `server=${JSON.stringify(params.serverName)} (${params.serverUuid})`;
+
+/** The cooldown a failed STDIO launch sets, as the lines below state it. */
+const STDIO_COOLDOWN_SECONDS = STDIO_COOLDOWN_DURATION / 1000;
 
 /** What a STDIO proxy session was actually started with. */
 export interface StdioSpawnParams {
@@ -349,6 +363,25 @@ const resolvedStdioParams = new WeakMap<express.Request, StdioSpawnParams>();
 const openedServerUuid = new WeakMap<express.Request, string>();
 
 /**
+ * The name the tool-call audit gives the server THIS request's transport was
+ * built for: the registered row's name, or `url:<origin>` for a url no row
+ * matched (the origin only, never a path or query). Set beside
+ * `openedServerUuid`; read when the relay is wired.
+ */
+const openedServerName = new WeakMap<express.Request, string>();
+
+/**
+ * What the relay records about the `tools/call` it forwards on this request's
+ * session (see `RelayAuditOptions`): the server and the signed-in admin who
+ * opened it. This router sits behind the admin session gate, as the namespace
+ * Inspector does, and attributes its calls the same way (`inspectorCaller`).
+ */
+const relayAudit = (req: express.Request): RelayAuditOptions => ({
+  serverName: openedServerName.get(req) ?? "unknown",
+  fallbackCaller: inspectorCaller(req),
+});
+
+/**
  * Refusal for a remote-transport request whose caller cannot be identified.
  * Same wording discipline as NO_SUCH_SERVER above: it describes nothing about
  * the estate.
@@ -522,6 +555,8 @@ interface RemoteConnection {
   logTarget: string;
   /** The registered row the connection was built from; none for a bare url. */
   serverUuid?: string;
+  /** The row's name, or `url:<origin>` for a bare url; what the audit names. */
+  serverName: string;
 }
 
 /**
@@ -796,6 +831,7 @@ const openRegisteredServer = async (
     headers: await registeredServerHeaders(req, transportType, server),
     logTarget: label,
     serverUuid: server.uuid,
+    serverName: server.name,
   };
 };
 
@@ -855,6 +891,7 @@ const openByUrl = async (
     // newline forges log lines.
     logTarget: `url=${JSON.stringify(target.url.origin + target.url.pathname)}`,
     serverUuid: matchingServer?.uuid,
+    serverName: matchingServer?.name ?? `url:${target.url.origin}`,
   };
 };
 
@@ -1106,16 +1143,23 @@ const createTransport = async (req: express.Request): Promise<Transport> => {
     const { cmd, args, env } = spawnParams;
     resolvedStdioParams.set(req, spawnParams);
     openedServerUuid.set(req, spawnParams.serverUuid);
+    openedServerName.set(req, spawnParams.serverName);
 
     // Check if this command is in cooldown
     if (isStdioInCooldown(cmd, args, env)) {
-      logger.info(`STDIO command in cooldown: ${cmd} ${args.join(" ")}`);
       const cooldownEnd = stdioCommandCooldowns.get(
         createStdioKey(cmd, args, env),
       );
+      const secondsLeft = Math.max(
+        1,
+        Math.ceil(((cooldownEnd ?? Date.now()) - Date.now()) / 1000),
+      );
+      logger.info(
+        `STDIO server in cooldown: ${stdioServerLabel(spawnParams)}, ${secondsLeft}s left`,
+      );
       if (cooldownEnd) {
         throw new Error(
-          `Command "${cmd} ${args.join(" ")}" is in cooldown. Please wait ${Math.ceil((cooldownEnd - Date.now()) / 1000)} seconds before retrying.`,
+          `Server ${JSON.stringify(spawnParams.serverName)} (${spawnParams.serverUuid}) is in cooldown. Please wait ${secondsLeft} seconds before retrying.`,
         );
       }
     }
@@ -1149,7 +1193,7 @@ const createTransport = async (req: express.Request): Promise<Transport> => {
       // If the transport fails to start, put it in cooldown
       setStdioCooldown(cmd, args, env);
       logger.info(
-        `STDIO command failed, setting cooldown: ${cmd} ${args.join(" ")}`,
+        `STDIO server failed to start, ${STDIO_COOLDOWN_SECONDS}s cooldown set: ${stdioServerLabel(spawnParams)}`,
       );
       throw error;
     }
@@ -1162,8 +1206,10 @@ const createTransport = async (req: express.Request): Promise<Transport> => {
       headers,
       logTarget,
       serverUuid,
+      serverName,
     } = await openRemoteServer(req, transportType);
     if (serverUuid) openedServerUuid.set(req, serverUuid);
+    openedServerName.set(req, serverName);
 
     // Header NAMES only. `headers` is the row's stored `headers` jsonb merged
     // with the request's passthrough `authorization`, so stringifying the whole
@@ -1204,8 +1250,10 @@ const createTransport = async (req: express.Request): Promise<Transport> => {
       fetch: guardedFetch,
       headers,
       serverUuid,
+      serverName,
     } = await openRemoteServer(req, transportType);
     if (serverUuid) openedServerUuid.set(req, serverUuid);
+    openedServerName.set(req, serverName);
 
     // Covers the transport's own reconnects and every redirect hop, which the
     // one-shot check cannot reach.
@@ -1365,10 +1413,13 @@ serverRouter.post("/mcp", refuseDeclaredOversize, async (req, res) => {
         onCleanup: async () => {
           await cleanupSession(sessionIdForRequest);
         },
+        audit: relayAudit(req),
       });
 
       // Handle the actual request - don't pass req.body since it wasn't parsed
-      await transportToClient.handleRequest(req, res);
+      await runWithCallerContext(inspectorCaller(req), () =>
+        transportToClient.handleRequest(req, res),
+      );
 
       // Answered without initializing: no session id went out, so close what
       // this request started. An initialized session is left as it is.
@@ -1409,9 +1460,10 @@ serverRouter.post("/mcp", refuseDeclaredOversize, async (req, res) => {
       if (!transport) {
         res.status(404).end("Transport not found for sessionId " + sessionId);
       } else {
-        await (transport as StreamableHTTPServerTransport).handleRequest(
-          req,
-          res,
+        // Each request runs in its own caller scope, so a `tools/call` it
+        // carries is attributed to this request (the relay reads the scope).
+        await runWithCallerContext(inspectorCaller(req), () =>
+          (transport as StreamableHTTPServerTransport).handleRequest(req, res),
         );
       }
     } catch (error) {
@@ -1579,7 +1631,7 @@ serverRouter.get("/stdio", async (req, res) => {
 
         setStdioCooldown(cmd, args, env);
         logger.info(
-          `STDIO process terminated quickly (${runTime}ms), setting cooldown: ${cmd} ${args.join(" ")}`,
+          `STDIO process terminated quickly (${runTime}ms), ${STDIO_COOLDOWN_SECONDS}s cooldown set: ${stdioServerLabel(spawnParams)}`,
         );
       }
     };
@@ -1617,7 +1669,7 @@ serverRouter.get("/stdio", async (req, res) => {
 
             setStdioCooldown(cmd, args, env);
             logger.info(
-              `STDIO process reported startup error, setting cooldown: ${cmd} ${args.join(" ")}`,
+              `STDIO process reported startup error, ${STDIO_COOLDOWN_SECONDS}s cooldown set: ${stdioServerLabel(spawnParams)}`,
             );
           }
 
@@ -1645,6 +1697,7 @@ serverRouter.get("/stdio", async (req, res) => {
       onCleanup: async () => {
         await cleanupSession(webAppTransport.sessionId);
       },
+      audit: relayAudit(req),
     });
   } catch (error) {
     logger.error("Error in /stdio route:", describeDbError(error));
@@ -1749,6 +1802,7 @@ serverRouter.get("/sse", async (req, res) => {
         onCleanup: async () => {
           await cleanupSession(webAppTransport.sessionId);
         },
+        audit: relayAudit(req),
       });
     }
   } catch (error) {
@@ -1773,7 +1827,11 @@ serverRouter.post("/message", async (req, res) => {
       res.status(404).end("Session not found");
       return;
     }
-    await transport.handlePostMessage(req, res);
+    // The POST that carries a `tools/call` runs in its own caller scope, so
+    // the row names this request (see the POST /mcp branch above).
+    await runWithCallerContext(inspectorCaller(req), () =>
+      transport.handlePostMessage(req, res),
+    );
   } catch (error) {
     logger.error("Error in /message route:", describeDbError(error));
     res.status(500).json(PROXY_ERROR_BODY);
