@@ -464,4 +464,72 @@ describeIfDb("API-key IP policy against a REAL postgres", () => {
       last_used_ip: null,
     });
   });
+  it("lockPolicyTarget reports whose reach a key has: its owner, an acts-as identity, an administrator owner", async () => {
+    const keyed = async (over: Record<string, unknown>) => {
+      const raw = `sk_mt_lock_target_${Math.random().toString(36).slice(2, 10)}`;
+      const [row] = await db
+        .insert(schema.apiKeysTable)
+        .values({
+          name: raw,
+          key_hash: hashApiKey(raw),
+          last4: raw.slice(-4),
+          endpoint_uuid: null,
+          ...over,
+        } as never)
+        .returning({ uuid: schema.apiKeysTable.uuid });
+      return row.uuid;
+    };
+    await db.insert(schema.usersTable).values({
+      id: "ipallow-member",
+      name: "IP Allow Member",
+      email: "ipallow-member@example.invalid",
+      role: "member",
+    });
+    const [endpoint] = await db
+      .execute(
+        `INSERT INTO namespaces (name) VALUES ('lock-target-ns') RETURNING uuid` as never,
+      )
+      .then(
+        (result) => (result as unknown as { rows: { uuid: string }[] }).rows,
+      );
+    const endpointRow = await db.execute(
+      `INSERT INTO endpoints (name, namespace_uuid) VALUES ('lock-target-ep', '${endpoint.uuid}') RETURNING uuid` as never,
+    );
+    const endpointUuid = (
+      endpointRow as unknown as { rows: { uuid: string }[] }
+    ).rows[0].uuid;
+
+    const adminOwned = await keyed({ user_id: USER_ID });
+    const memberOwned = await keyed({ user_id: "ipallow-member" });
+    const publicKey = await keyed({ user_id: null });
+    const actsAs = await keyed({
+      user_id: "ipallow-member",
+      acts_as_user_id: "ipallow-member",
+      endpoint_uuid: endpointUuid,
+    });
+
+    const locked = (uuid: string) =>
+      db.transaction((tx) => repo.lockPolicyTarget(tx, uuid));
+
+    expect(await locked(adminOwned)).toMatchObject({
+      user_id: USER_ID,
+      acts_as_user_id: null,
+      owner_is_admin: true,
+      admin_plane: false,
+    });
+    expect(await locked(memberOwned)).toMatchObject({
+      user_id: "ipallow-member",
+      acts_as_user_id: null,
+      owner_is_admin: false,
+    });
+    expect(await locked(publicKey)).toMatchObject({
+      user_id: null,
+      owner_is_admin: false,
+    });
+    expect(await locked(actsAs)).toMatchObject({
+      acts_as_user_id: "ipallow-member",
+      owner_is_admin: false,
+    });
+    expect(await locked("00000000-0000-4000-8000-000000000000")).toBeNull();
+  });
 });

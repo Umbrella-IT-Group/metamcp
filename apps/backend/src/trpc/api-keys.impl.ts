@@ -1277,6 +1277,21 @@ export const apiKeysImplementations = {
                 mode: input.ip_policy_mode,
                 cidrs: allowedCidrs,
               });
+              // A key whose reach is not one person's own (public, acts-as,
+              // or owned by an administrator) may only be narrowed: the
+              // new policy may admit no address the current one does not,
+              // compared as address sets under the key's lock. The shape rule
+              // above lets a key be re-pointed at a different small list, so
+              // it alone is not a narrowing rule. `policyWidened` was judged
+              // above on the same locked row and the global policy as it is
+              // read there.
+              const reachNotOwnersAlone =
+                Boolean(target.acts_as_user_id) ||
+                target.user_id === null ||
+                target.owner_is_admin === true;
+              if (reachNotOwnersAlone && policyWidened) {
+                throw new ApiKeyMintRefusal("ip_policy_change_wider");
+              }
             } catch (error) {
               if (error instanceof ApiKeyMintRefusal) {
                 // Lower case, the way the key's own row spells its uuid, so a

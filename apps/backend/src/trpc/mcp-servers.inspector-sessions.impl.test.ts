@@ -33,7 +33,7 @@ vi.mock("../db/repositories", () => ({
   mcpServersRepository: {
     findByUuid: vi.fn(),
     updateReportingChange: vi.fn(),
-    deleteByUuid: vi.fn(),
+    deleteOwnedByUuid: vi.fn(),
   },
   namespaceMappingsRepository: {
     findNamespacesByServerUuid: vi.fn(async () => []),
@@ -87,6 +87,10 @@ import {
   ServerCredentialRetentionError,
   URL_CHANGE_NEEDS_BEARER_DECISION,
 } from "../db/repositories/mcp-server-update-plan";
+import {
+  OwnershipRefusal,
+  ServerNotOwnedError,
+} from "../db/repositories/ownership-invariant";
 import {
   beginInspectorOpen,
   bindInspectorSession,
@@ -433,6 +437,35 @@ describe("a mutation that did not happen closes nothing", () => {
       () => update({ url: "http://mcp-other:3000/mcp" }),
     ],
     [
+      "an update the owner rule refuses on the locked row",
+      () =>
+        vi
+          .mocked(mcpServersRepository.updateReportingChange)
+          .mockRejectedValue(new ServerNotOwnedError("update")),
+      () => update({ url: "http://mcp-other:3000/mcp" }),
+    ],
+    [
+      "an update the ownership invariant refuses",
+      () =>
+        vi
+          .mocked(mcpServersRepository.updateReportingChange)
+          .mockRejectedValue(
+            new OwnershipRefusal(
+              "server_private_in_public_namespace",
+              "A server mounted in a public namespace cannot be made private.",
+            ),
+          ),
+      () => update({ url: "http://mcp-other:3000/mcp" }),
+    ],
+    [
+      "a delete the owner rule refuses on the locked row",
+      () =>
+        vi
+          .mocked(mcpServersRepository.deleteOwnedByUuid)
+          .mockRejectedValue(new ServerNotOwnedError("delete")),
+      remove,
+    ],
+    [
       "an update the database fails",
       () =>
         vi
@@ -478,7 +511,7 @@ describe("a mutation that did not happen closes nothing", () => {
       "a delete of a row gone by the time it is deleted",
       () =>
         vi
-          .mocked(mcpServersRepository.deleteByUuid)
+          .mocked(mcpServersRepository.deleteOwnedByUuid)
           .mockResolvedValue(undefined),
       remove,
     ],
@@ -494,7 +527,7 @@ describe("a mutation that did not happen closes nothing", () => {
       "a delete the database fails",
       () =>
         vi
-          .mocked(mcpServersRepository.deleteByUuid)
+          .mocked(mcpServersRepository.deleteOwnedByUuid)
           .mockRejectedValue(new Error("delete failed")),
       remove,
     ],
@@ -521,7 +554,7 @@ describe("mcpServers.delete closes the row's Inspector sessions", () => {
   it("closes only the deleted row's sessions", async () => {
     const mine = openSession(UUID);
     const other = openSession(OTHER_UUID);
-    vi.mocked(mcpServersRepository.deleteByUuid).mockResolvedValue(row());
+    vi.mocked(mcpServersRepository.deleteOwnedByUuid).mockResolvedValue(row());
     const opening = beginInspectorOpen();
     try {
       const result = await remove();
@@ -544,7 +577,7 @@ describe("mcpServers.delete closes the row's Inspector sessions", () => {
     const rejecting = openSession(UUID, async () => {
       throw new Error("close rejected");
     });
-    vi.mocked(mcpServersRepository.deleteByUuid).mockResolvedValue(row());
+    vi.mocked(mcpServersRepository.deleteOwnedByUuid).mockResolvedValue(row());
 
     const result = await remove();
 

@@ -13,7 +13,12 @@
  *     back with the new token still attached;
  *   - the change report the tRPC layer uses to retire pooled connections;
  *   - the owner report, compared with the row as it was immediately before
- *     the write (under the lock), not with an earlier read.
+ *     the write (under the lock), not with an earlier read;
+ *   - the stored upstream OAuth session goes in the same transaction as a URL
+ *     or type change, stays through any other save and through a refused or
+ *     rolled-back one;
+ *   - the caller's ownership and an owner the request does not carry are judged
+ *     on the locked row, for the full update and for the delete.
  *
  * GATING: opt-in via TEST_DATABASE_URL, never DATABASE_URL, because this suite
  * TRUNCATEs. Run it against a throwaway database:
@@ -395,5 +400,338 @@ describeIfDb("server update and stored credentials (Postgres)", () => {
         url: NEW_URL,
       }),
     ).toBeUndefined();
+  });
+});
+
+async function seedSession(serverUuid: string) {
+  await db.insert(schema.oauthSessionsTable).values({
+    mcp_server_uuid: serverUuid,
+    client_information: { client_id: "upstream-client" },
+    tokens: { access_token: "upstream-access", token_type: "Bearer" },
+  });
+}
+
+async function sessionRows(serverUuid: string) {
+  return await db
+    .select()
+    .from(schema.oauthSessionsTable)
+    .where(eq(schema.oauthSessionsTable.mcp_server_uuid, serverUuid));
+}
+
+describeIfDb(
+  "a destination change clears the stored OAuth session (Postgres)",
+  () => {
+    it("a URL change deletes the server's session in the same write", async () => {
+      const seeded = await seed();
+      await seedSession(seeded.uuid);
+
+      await repo.updateReportingChange({
+        uuid: seeded.uuid,
+        url: NEW_URL,
+        bearerToken: "bearer-for-the-new-address",
+        headers: {},
+      });
+
+      expect((await read(seeded.uuid)).url).toBe(NEW_URL);
+      expect(await sessionRows(seeded.uuid)).toEqual([]);
+    });
+
+    it("a type change deletes the session", async () => {
+      const seeded = await seed();
+      await seedSession(seeded.uuid);
+
+      await repo.updateReportingChange({
+        uuid: seeded.uuid,
+        type: "SSE",
+      });
+
+      expect((await read(seeded.uuid)).type).toBe("SSE");
+      expect(await sessionRows(seeded.uuid)).toEqual([]);
+    });
+
+    it("another server's session is left alone", async () => {
+      const moved = await seed();
+      const other = await repo.create({
+        name: "other",
+        type: "STREAMABLE_HTTP",
+        url: OLD_URL,
+        user_id: null,
+      });
+      await seedSession(moved.uuid);
+      await seedSession(other.uuid);
+
+      await repo.updateReportingChange({
+        uuid: moved.uuid,
+        url: NEW_URL,
+        bearerToken: "bearer-for-the-new-address",
+        headers: {},
+      });
+
+      expect(await sessionRows(moved.uuid)).toEqual([]);
+      expect(await sessionRows(other.uuid)).toHaveLength(1);
+    });
+
+    it.each([
+      [
+        "a same-URL save",
+        (uuid: string) => ({ uuid, description: "renamed", url: OLD_URL }),
+      ],
+      [
+        "a re-save of the same URL spelled the same way",
+        (uuid: string) => ({
+          uuid,
+          name: "vendor",
+          type: "STREAMABLE_HTTP" as const,
+          url: OLD_URL,
+          bearerToken: "",
+          headers: STORED_HEADERS,
+        }),
+      ],
+      ["an owner change", (uuid: string) => ({ uuid, user_id: OWNER_1 })],
+      [
+        "a bearer rotation",
+        (uuid: string) => ({ uuid, bearerToken: "rotated" }),
+      ],
+    ])("%s keeps the session", async (_label, input) => {
+      const seeded = await seed();
+      await seedSession(seeded.uuid);
+
+      await repo.updateReportingChange(input(seeded.uuid));
+
+      expect(await sessionRows(seeded.uuid)).toHaveLength(1);
+    });
+
+    it("a refused URL change keeps the session, with the whole row", async () => {
+      const seeded = await seed();
+      await seedSession(seeded.uuid);
+      const before = await read(seeded.uuid);
+
+      await refusalOf(() =>
+        repo.updateReportingChange({
+          uuid: seeded.uuid,
+          url: NEW_URL,
+          bearerToken: "",
+          headers: {},
+        }),
+      );
+
+      expect(await read(seeded.uuid)).toEqual(before);
+      expect(await sessionRows(seeded.uuid)).toHaveLength(1);
+    });
+
+    it("a write whose enclosing transaction rolls back keeps both the URL and the session", async () => {
+      const seeded = await seed();
+      await seedSession(seeded.uuid);
+
+      await expect(
+        db.transaction(async (tx) => {
+          await repo.updateReportingChange(
+            {
+              uuid: seeded.uuid,
+              url: NEW_URL,
+              bearerToken: "bearer-for-the-new-address",
+              headers: {},
+            },
+            tx,
+          );
+          throw new Error("the audit row could not be written");
+        }),
+      ).rejects.toThrow("the audit row could not be written");
+
+      expect((await read(seeded.uuid)).url).toBe(OLD_URL);
+      expect(await sessionRows(seeded.uuid)).toHaveLength(1);
+    });
+
+    it("a session saved while the move waits for the row is cleared when the move commits", async () => {
+      const seeded = await seed();
+      await seedSession(seeded.uuid);
+      // Connection 1 holds the row FOR SHARE, as a writer that has just read the
+      // server for a session upsert would.
+      const holder = await pool.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query(
+          "SELECT uuid FROM mcp_servers WHERE uuid = $1 FOR SHARE",
+          [seeded.uuid],
+        );
+        await holder.query(
+          "UPDATE oauth_sessions SET tokens = $2::jsonb WHERE mcp_server_uuid = $1",
+          [
+            seeded.uuid,
+            JSON.stringify({
+              access_token: "late-token",
+              token_type: "Bearer",
+            }),
+          ],
+        );
+
+        const move = repo.updateReportingChange({
+          uuid: seeded.uuid,
+          url: NEW_URL,
+          bearerToken: "bearer-for-the-new-address",
+          headers: {},
+        });
+        await untilSomeoneWaitsOnALock();
+        await holder.query("COMMIT");
+        await move;
+      } finally {
+        holder.release();
+      }
+
+      expect(await sessionRows(seeded.uuid)).toEqual([]);
+    });
+  },
+);
+
+describeIfDb("owner rules are judged on the locked row (Postgres)", () => {
+  it("the full update refuses a caller who is not the owner of the row as locked", async () => {
+    const seeded = await seed(OWNER_2);
+
+    await expect(
+      repo.updateReportingChange({
+        uuid: seeded.uuid,
+        description: "not yours",
+        callerUserId: OWNER_1,
+      }),
+    ).rejects.toMatchObject({
+      message: "Access denied: You can only update servers you own",
+    });
+
+    expect((await read(seeded.uuid)).description).toBe("Vendor tools");
+  });
+
+  it("an owner who is handed the row while the update waits is refused, not written over", async () => {
+    // The caller owned the row when it read it; the row is handed to OWNER_2
+    // before the queued update locks it.
+    const seeded = await seed(OWNER_1);
+    const first = await pool.connect();
+    try {
+      await first.query("BEGIN");
+      await first.query(
+        "SELECT uuid FROM mcp_servers WHERE uuid = $1 FOR UPDATE",
+        [seeded.uuid],
+      );
+      await first.query("UPDATE mcp_servers SET user_id = $2 WHERE uuid = $1", [
+        seeded.uuid,
+        OWNER_2,
+      ]);
+
+      const second = repo
+        .updateReportingChange({
+          uuid: seeded.uuid,
+          description: "queued edit",
+          callerUserId: OWNER_1,
+        })
+        .then(
+          () => "accepted",
+          (error: Error) => error.message,
+        );
+      await untilSomeoneWaitsOnALock();
+      await first.query("COMMIT");
+
+      expect(await second).toBe(
+        "Access denied: You can only update servers you own",
+      );
+    } finally {
+      first.release();
+    }
+
+    const after = await read(seeded.uuid);
+    expect(after.user_id).toBe(OWNER_2);
+    expect(after.description).toBe("Vendor tools");
+  });
+
+  it("an owner the request does not carry stays the locked row's owner", async () => {
+    // A form read the row as OWNER_1's and re-saves it without an owner while
+    // another writer hands it to OWNER_2: the SET leaves the column out.
+    const seeded = await seed(OWNER_1);
+    const first = await pool.connect();
+    try {
+      await first.query("BEGIN");
+      await first.query(
+        "SELECT uuid FROM mcp_servers WHERE uuid = $1 FOR UPDATE",
+        [seeded.uuid],
+      );
+      await first.query("UPDATE mcp_servers SET user_id = $2 WHERE uuid = $1", [
+        seeded.uuid,
+        OWNER_2,
+      ]);
+
+      const second = repo.updateReportingChange({
+        uuid: seeded.uuid,
+        description: "queued edit",
+      });
+      await untilSomeoneWaitsOnALock();
+      await first.query("COMMIT");
+
+      const result = await second;
+      expect(result?.server.user_id).toBe(OWNER_2);
+      expect(result?.ownershipChanged).toBe(false);
+    } finally {
+      first.release();
+    }
+
+    expect((await read(seeded.uuid)).user_id).toBe(OWNER_2);
+  });
+
+  it("delete refuses a caller who is not the owner of the row as locked, and removes a public row or the caller's own", async () => {
+    const theirs = await seed(OWNER_2);
+    await expect(
+      repo.deleteOwnedByUuid(theirs.uuid, OWNER_1),
+    ).rejects.toMatchObject({
+      message: "Access denied: You can only delete servers you own",
+    });
+    expect(await read(theirs.uuid)).toBeDefined();
+
+    const mine = await repo.create({
+      name: "mine",
+      type: "STREAMABLE_HTTP",
+      url: OLD_URL,
+      user_id: OWNER_1,
+    });
+    const publicRow = await repo.create({
+      name: "shared",
+      type: "STREAMABLE_HTTP",
+      url: OLD_URL,
+      user_id: null,
+    });
+    expect((await repo.deleteOwnedByUuid(mine.uuid, OWNER_1))?.uuid).toBe(
+      mine.uuid,
+    );
+    expect((await repo.deleteOwnedByUuid(publicRow.uuid, OWNER_1))?.uuid).toBe(
+      publicRow.uuid,
+    );
+    expect(await repo.deleteOwnedByUuid(mine.uuid, OWNER_1)).toBeUndefined();
+  });
+
+  it("a delete that waits for a hand-over is judged against the new owner", async () => {
+    const seeded = await seed(OWNER_1);
+    const first = await pool.connect();
+    try {
+      await first.query("BEGIN");
+      await first.query(
+        "SELECT uuid FROM mcp_servers WHERE uuid = $1 FOR UPDATE",
+        [seeded.uuid],
+      );
+      await first.query("UPDATE mcp_servers SET user_id = $2 WHERE uuid = $1", [
+        seeded.uuid,
+        OWNER_2,
+      ]);
+
+      const second = repo.deleteOwnedByUuid(seeded.uuid, OWNER_1).then(
+        () => "deleted",
+        (error: Error) => error.message,
+      );
+      await untilSomeoneWaitsOnALock();
+      await first.query("COMMIT");
+
+      expect(await second).toBe(
+        "Access denied: You can only delete servers you own",
+      );
+    } finally {
+      first.release();
+    }
+
+    expect((await read(seeded.uuid)).user_id).toBe(OWNER_2);
   });
 });

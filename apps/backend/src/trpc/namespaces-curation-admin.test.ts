@@ -58,17 +58,20 @@ const memberCtx = {
   session: { id: "s-member" },
 };
 
-const serverStatusInput = {
-  namespaceUuid: "ns-1",
-  serverUuid: "server-1",
-  status: "INACTIVE" as const,
-};
 // Must satisfy the RFC-4122-shaped UUID regex (version nibble 1-8, variant
 // nibble 8/9/a/b) — a plain repeated-digit string like "1111...1111" fails
 // validation before the RBAC middleware is ever reached.
 const NAMESPACE_UUID = "11111111-1111-4111-8111-111111111111";
 const TOOL_UUID = "22222222-2222-4222-8222-222222222222";
 const SERVER_UUID = "33333333-3333-4333-8333-333333333333";
+
+// TEST-EDIT (uuid inputs): updateServerStatus now refuses an id that is not a
+// uuid before the gate, like its siblings, so its input carries real ones.
+const serverStatusInput = {
+  namespaceUuid: NAMESPACE_UUID,
+  serverUuid: SERVER_UUID,
+  status: "INACTIVE" as const,
+};
 
 const toolStatusInput = {
   namespaceUuid: NAMESPACE_UUID,

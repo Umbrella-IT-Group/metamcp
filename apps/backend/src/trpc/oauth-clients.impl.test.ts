@@ -339,7 +339,9 @@ describe("oauthClientsImplementations.delete", () => {
     });
 
     expect(result.success).toBe(false);
-    expect(result.message).toBe("db down");
+    // The driver's text is not put in the reply; the log holds it.
+    expect(result.message).toBe("Internal server error");
+    expect(JSON.stringify(result)).not.toContain("db down");
   });
 });
 

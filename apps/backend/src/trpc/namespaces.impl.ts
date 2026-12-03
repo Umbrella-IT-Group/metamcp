@@ -23,6 +23,7 @@ import {
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
+import { clientSafeMessage } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
@@ -32,10 +33,11 @@ import {
   namespacesRepository,
   toolsRepository,
 } from "../db/repositories";
+import { OwnershipRefusal } from "../db/repositories/ownership-invariant";
 import { writeCallerOf } from "../db/repositories/write-caller";
 import { NamespacesSerializer } from "../db/serializers";
 import { emitAdminEvent } from "../lib/audit/admin-event";
-import { AdminAuditWriteError, withAdminAudit } from "../lib/audit/admin-write";
+import { withAdminAudit } from "../lib/audit/admin-write";
 import {
   describeUpdate,
   NAMESPACE_UPDATE_FIELDS,
@@ -48,6 +50,7 @@ import {
 } from "../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { metaMcpServerPool } from "../lib/metamcp/metamcp-server-pool";
 import { notifyNamespaceMountChange } from "../lib/metamcp/namespace-mount-events";
+import { logRefusal } from "./refusal-log";
 import { topologyRemovalImplementations } from "./topology-removal.impl";
 
 /**
@@ -82,7 +85,10 @@ export const namespacesImplementations = {
         input.user_id !== undefined ? input.user_id : null;
       const isPublicNamespace = effectiveUserId === null;
 
-      // Validate server accessibility and relationship rules
+      // Validate server accessibility and relationship rules. This read is
+      // the early, unlocked answer; the same rules are judged again on the
+      // locked rows inside the write (ownership-invariant), which is the
+      // judgement that holds when a server changes owner meanwhile.
       if (input.mcpServerUuids && input.mcpServerUuids.length > 0) {
         // Get detailed server information to validate access and ownership
         const serverPromises = input.mcpServerUuids.map((uuid) =>
@@ -133,6 +139,8 @@ export const namespacesImplementations = {
               description: input.description,
               mcpServerUuids: input.mcpServerUuids,
               user_id: effectiveUserId,
+              // The servers are judged again under their locks in the write.
+              callerUserId: userId,
             },
             ...tx,
           ),
@@ -174,11 +182,17 @@ export const namespacesImplementations = {
       // A coded refusal (the change budget, a rule) reaches the caller as
       // itself, never as `success: false` inside an HTTP 200.
       if (error instanceof TRPCError) throw error;
+      if (error instanceof OwnershipRefusal) {
+        logRefusal(error, "a namespace create");
+        return {
+          success: false as const,
+          message: clientSafeMessage(error),
+        };
+      }
       logger.error("Error creating namespace:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -399,8 +413,7 @@ export const namespacesImplementations = {
       logger.error("Error deleting namespace:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -488,6 +501,10 @@ export const namespacesImplementations = {
               description: input.description,
               user_id: input.user_id,
               mcpServerUuids: input.mcpServerUuids,
+              // Judged again on the locked rows inside the write: the
+              // caller's ownership, the servers' owners and the endpoints
+              // that serve the namespace (ownership-invariant).
+              callerUserId: userId,
             },
             // An admin-plane key's unmount keeps the server's tool rows.
             writeCallerOf(actor),
@@ -573,11 +590,17 @@ export const namespacesImplementations = {
       // A coded refusal (the change budget, a rule) reaches the caller as
       // itself, never as `success: false` inside an HTTP 200.
       if (error instanceof TRPCError) throw error;
+      if (error instanceof OwnershipRefusal) {
+        logRefusal(error, "a namespace update");
+        return {
+          success: false as const,
+          message: clientSafeMessage(error),
+        };
+      }
       logger.error("Error updating namespace:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -681,8 +704,7 @@ export const namespacesImplementations = {
       logger.error("Error updating server status:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -768,8 +790,7 @@ export const namespacesImplementations = {
       logger.error("Error updating tool status:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -847,8 +868,7 @@ export const namespacesImplementations = {
       logger.error("Error updating tool overrides:", describeDbError(error));
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -943,8 +963,7 @@ export const namespacesImplementations = {
       );
       return {
         success: false as const,
-        message:
-          error instanceof Error ? error.message : "Internal server error",
+        message: clientSafeMessage(error),
       };
     }
   },
@@ -1095,11 +1114,26 @@ export const namespacesImplementations = {
         }
       > = {};
 
-      for (const parsedTool of parsedTools) {
-        // Find server by name - first try exact match
-        let server = await mcpServersRepository.findByName(
-          parsedTool.serverName,
+      // A tool names its server by name, and the name is looked up among the
+      // servers THIS namespace mounts, never across every server the gateway
+      // holds: a server the namespace does not mount, whatever its owner, is
+      // not one this refresh may write tools for. A name two mounted servers
+      // share is ambiguous and resolves to none.
+      const mountedByName = new Map<string, { uuid: string } | null>();
+      for (const mounted of await namespacesRepository.findMountedServerRefs(
+        input.namespaceUuid,
+      )) {
+        mountedByName.set(
+          mounted.name,
+          mountedByName.has(mounted.name) ? null : { uuid: mounted.uuid },
         );
+      }
+      const mountedServer = (name: string): { uuid: string } | undefined =>
+        mountedByName.get(name) ?? undefined;
+
+      for (const parsedTool of parsedTools) {
+        // Find the mounted server by name - first try exact match
+        let server = mountedServer(parsedTool.serverName);
 
         // If exact match fails, try to handle nested MetaMCP scenarios
         // For nested MetaMCP, tool names may be in format "ParentServer__ChildServer__tool"
@@ -1113,7 +1147,7 @@ export const namespacesImplementations = {
             firstDoubleUnderscoreIndex,
           );
 
-          server = await mcpServersRepository.findByName(actualServerName);
+          server = mountedServer(actualServerName);
 
           if (server) {
             logger.info(
@@ -1130,7 +1164,7 @@ export const namespacesImplementations = {
 
         if (!server) {
           logger.warn(
-            `Server "${parsedTool.serverName}" not found in database, skipping tool "${parsedTool.toolName}"`,
+            `Server "${parsedTool.serverName}" is not mounted in this namespace, skipping tool "${parsedTool.toolName}"`,
           );
           continue;
         }
@@ -1311,14 +1345,12 @@ export const namespacesImplementations = {
       logger.error("Error refreshing namespace tools:", describeDbError(error));
       // A member can reach the reads and writes above. Normal response data
       // bypasses tRPC's error masking, so never echo a caught DB message.
-      // The one exception is the admin-plane audit failure: its sentence is
-      // fixed and tells the operator the refresh was rolled back.
+      // The exception is an error written for the caller (the admin-plane
+      // audit failure, whose fixed sentence tells the operator the refresh was
+      // rolled back): it keeps its own message.
       return {
         success: false as const,
-        message:
-          error instanceof AdminAuditWriteError
-            ? error.message
-            : "Failed to refresh namespace tools",
+        message: clientSafeMessage(error, "Failed to refresh namespace tools"),
       };
     }
   },

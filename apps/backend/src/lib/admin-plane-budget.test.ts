@@ -195,7 +195,14 @@ describe("the class of a change", () => {
     ["endpoint.create", { restricted: "true" }, "loosen"],
     ["endpoint.create", { restricted: 1 }, "loosen"],
     ["endpoint.create", { restricted: {} }, "loosen"],
+    // An endpoint update is an ordinary change unless its own evidence says it
+    // opened the endpoint; missing, false or any other value is not evidence.
     ["endpoint.update", undefined, "change"],
+    ["endpoint.update", {}, "change"],
+    ["endpoint.update", { access_loosened: false }, "change"],
+    ["endpoint.update", { access_loosened: true }, "loosen"],
+    ["endpoint.update", { access_loosened: "true" }, "change"],
+    ["endpoint.update", { access_loosened: 1 }, "change"],
   ] as const)("counts %s %j as %s", (action, detail, expected) => {
     expect(budgetClassOf(action, detail as never)).toBe(expected);
   });
@@ -254,6 +261,30 @@ describe("what the sync scope can do within its budget", () => {
     expect(() =>
       judgeBudgetClass(syncActor, open(config.sync.loosen), "loosen", false),
     ).toThrow(AdminPlaneBudgetExceeded);
+  });
+
+  it("never spends the loosen allowance on an endpoint update that opened nothing, however often it repeats", () => {
+    // The sync's loosen limit is 48 an hour. A re-save of an endpoint with the
+    // same values, a rename or a rate-limit edit is counted `change`, so even
+    // with the allowance fully spent it is not refused; only an update that
+    // reports it opened the endpoint is.
+    const config = adminPlaneBudgetConfig();
+    const spent = {
+      counts: { total: 0, loosen: config.sync.loosen, grant: 0, destroy: 0 },
+      config,
+    };
+    const noop = budgetClassOf("endpoint.update", { access_loosened: false });
+    expect(noop).toBe("change");
+    for (let repeat = 0; repeat < 200; repeat++) {
+      expect(() =>
+        judgeBudgetClass(syncActor, spent, noop, false),
+      ).not.toThrow();
+    }
+    const opened = budgetClassOf("endpoint.update", { access_loosened: true });
+    expect(opened).toBe("loosen");
+    expect(() => judgeBudgetClass(syncActor, spent, opened, false)).toThrow(
+      AdminPlaneBudgetExceeded,
+    );
   });
 
   it("still holds a sync that re-saves every declared server on repeated runs in one window within the total", () => {

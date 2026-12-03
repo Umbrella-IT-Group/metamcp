@@ -132,7 +132,7 @@ export const createMcpServersRouter = (
 
     // Protected: Get single MCP server by UUID — same contract as `list`.
     get: protectedProcedure
-      .input(z.object({ uuid: z.string() }))
+      .input(z.object({ uuid: z.string().uuid() }))
       .output(GetMcpServerResponseSchema)
       .query(async ({ input, ctx }) => {
         return await implementations.get(
@@ -171,7 +171,7 @@ export const createMcpServersRouter = (
 
     // Admin only: Delete MCP server
     delete: adminProcedure
-      .input(z.object({ uuid: z.string() }))
+      .input(z.object({ uuid: z.string().uuid() }))
       .output(DeleteMcpServerResponseSchema)
       .mutation(async ({ input, ctx }) => {
         return await implementations.delete(

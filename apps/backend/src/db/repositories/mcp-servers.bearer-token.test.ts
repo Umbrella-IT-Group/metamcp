@@ -32,10 +32,15 @@ const insertChain = {
   values: vi.fn().mockReturnThis(),
   returning: vi.fn().mockResolvedValue([{ uuid: "srv-1" }]),
 };
+// TEST-EDIT (OAuth session on a destination change): an update compares the
+// row as locked with the row written, to know whether the destination moved
+// (and the stored upstream OAuth session goes), so the written row carries the
+// type and URL of the locked one below: a same-destination save.
+const writtenRow = { uuid: "srv-1", type: "STREAMABLE_HTTP", url: null };
 const updateChain = {
   set: vi.fn().mockReturnThis(),
   where: vi.fn().mockReturnThis(),
-  returning: vi.fn().mockResolvedValue([{ uuid: "srv-1" }]),
+  returning: vi.fn().mockResolvedValue([writtenRow]),
 };
 // update() reads the current row under FOR UPDATE in a transaction first
 // (mcp-servers.repo.ts); same URL here, so the bearer contract below is the
@@ -97,7 +102,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   updateChain.set.mockReturnThis();
   updateChain.where.mockReturnThis();
-  updateChain.returning.mockResolvedValue([{ uuid: "srv-1" }]);
+  updateChain.returning.mockResolvedValue([writtenRow]);
   selectChain.from.mockReturnThis();
   selectChain.where.mockReturnThis();
   insertChain.values.mockReturnThis();

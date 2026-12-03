@@ -20,6 +20,7 @@ import {
 import { DatabaseError } from "pg";
 import { z } from "zod";
 
+import { ClientSafeError } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
 import {
   BEARER_ENVELOPE_PREFIX,
@@ -37,6 +38,12 @@ import {
   planServerUpdate,
   ServerCredentialRetentionError,
 } from "./mcp-server-update-plan";
+import { oauthSessionsRepository } from "./oauth-sessions.repo";
+import {
+  OwnershipRefusal,
+  refuseServerPrivateInPublicNamespace,
+  ServerNotOwnedError,
+} from "./ownership-invariant";
 
 // Encrypt a bearer token at the CREATE boundary. A
 // non-empty value is stored as an `enc:v1:` envelope; empty/undefined is left
@@ -111,14 +118,14 @@ function handleDatabaseError(
       pgError.code === "23514" &&
       pgError.constraint === "mcp_servers_name_regex_check"
     ) {
-      throw new Error(
+      throw new ClientSafeError(
         `Server name "${serverName}" is invalid. Server names must only contain letters, numbers, underscores, and hyphens.`,
       );
     }
   }
 
   // For any other database errors, throw a generic user-friendly message
-  throw new Error(
+  throw new ClientSafeError(
     `Failed to ${operation} MCP server. Please check your input and try again.`,
   );
 }
@@ -284,6 +291,39 @@ export class McpServersRepository {
   }
 
   /**
+   * Delete a server the caller owns, judged on the row this write locks.
+   *
+   * The row is locked FOR UPDATE and the owner rule is applied to it as it is
+   * now, in the same transaction as the delete: a server that another writer
+   * moved to a different owner since the caller's own read is refused
+   * (ServerNotOwnedError), not deleted on the strength of the earlier read. A
+   * public server (no owner) is the caller's to delete, as the tRPC layer has
+   * always held it (the procedure is administrator-only). Returns the deleted
+   * row, or undefined when there is none.
+   */
+  async deleteOwnedByUuid(
+    uuid: string,
+    callerUserId: string,
+  ): Promise<DatabaseMcpServer | undefined> {
+    return await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(mcpServersTable)
+        .where(eq(mcpServersTable.uuid, uuid))
+        .for("update");
+      if (!current) return undefined;
+      if (current.user_id && current.user_id !== callerUserId) {
+        throw new ServerNotOwnedError("delete");
+      }
+      const [deleted] = await tx
+        .delete(mcpServersTable)
+        .where(eq(mcpServersTable.uuid, uuid))
+        .returning();
+      return deleted;
+    });
+  }
+
+  /**
    * Update a server, judged against the row as it is when the write happens.
    *
    * The current row is read under `FOR UPDATE` in the same transaction as the
@@ -294,7 +334,7 @@ export class McpServersRepository {
    * row is unchanged; every other database error keeps its generic message.
    */
   async update(
-    input: McpServerUpdateInput,
+    input: McpServerUpdateInput & { callerUserId?: string },
     executor?: DbExecutor,
   ): Promise<DatabaseMcpServer | undefined> {
     return (await this.updateReportingChange(input, executor))?.server;
@@ -324,9 +364,20 @@ export class McpServersRepository {
    * re-save of either row. A write that names no new name but moves the row to
    * another owner is judged under the row's own name, read before the lock is
    * taken and checked again once the row is locked.
+   *
+   * THE OWNER RULES. `callerUserId`, when given, is judged against the owner
+   * of the locked row (ServerNotOwnedError), so a row another writer handed to
+   * someone else since the caller read it is refused. An owner the request
+   * does not carry is left out of the SET, so it stays what the locked row
+   * says. A write that gives the server an owner is refused (OwnershipRefusal)
+   * while a public namespace mounts it (ownership-invariant).
+   *
+   * THE OAUTH SESSION. A type or URL change deletes the server's stored
+   * upstream OAuth session in the same transaction: the tokens were granted
+   * for the old destination and are not carried to a new one.
    */
   async updateReportingChange(
-    input: McpServerUpdateInput,
+    input: McpServerUpdateInput & { callerUserId?: string },
     // The caller's transaction when it holds one; the inner transaction is then
     // a savepoint of it, and the row lock below is held until the outer
     // transaction ends.
@@ -345,7 +396,9 @@ export class McpServersRepository {
       }
     | undefined
   > {
-    const { uuid, ...updateData } = input;
+    // `callerUserId` is who the write is made for, never a column: it is
+    // taken out here so it cannot reach the SET.
+    const { uuid, callerUserId, ...updateData } = input;
 
     try {
       return await (executor ?? db).transaction(async (tx) => {
@@ -364,26 +417,44 @@ export class McpServersRepository {
           .where(eq(mcpServersTable.uuid, uuid))
           .for("update");
         if (!current) return undefined;
+        // The owner rule, on the row as locked: an owner another writer set
+        // since the caller read the row is the owner judged here.
+        if (
+          callerUserId !== undefined &&
+          current.user_id &&
+          current.user_id !== callerUserId
+        ) {
+          throw new ServerNotOwnedError("update");
+        }
         if (
           input.name === undefined &&
           lockedName !== undefined &&
           lockedName !== current.name
         ) {
-          throw new Error("The server was renamed while this write waited");
+          throw new ClientSafeError(
+            "The server was renamed while this write waited",
+          );
         }
 
         const planned = planServerUpdate(current, updateData);
         const nextName = input.name ?? current.name;
+        // An owner the request does not carry stays the locked row's own: the
+        // SET leaves the column out, so a read taken before the lock can never
+        // write a stale owner back.
         const nextOwner =
           planned.user_id !== undefined ? planned.user_id : current.user_id;
-        if (
-          nextName !== current.name ||
-          (nextOwner ?? null) !== (current.user_id ?? null)
-        ) {
+        const ownerChanges = (nextOwner ?? null) !== (current.user_id ?? null);
+        if (nextName !== current.name || ownerChanges) {
           await refuseTakenName(tx, {
             name: nextName,
             owner: nextOwner ?? null,
           });
+        }
+        // A server that a public namespace mounts stays public. The server
+        // row is locked, so no mount of it can commit between this read and
+        // the write below (see ownership-invariant).
+        if (ownerChanges && nextOwner !== null) {
+          await refuseServerPrivateInPublicNamespace(tx, uuid);
         }
 
         const [updatedServer] = await tx
@@ -392,6 +463,17 @@ export class McpServersRepository {
           .where(eq(mcpServersTable.uuid, uuid))
           .returning();
         if (!updatedServer) return undefined;
+
+        // Stored upstream OAuth tokens belong to the destination they were
+        // granted for. A new URL or type is a new destination, so the row goes
+        // in this transaction, under the server row's lock: a rollback keeps
+        // both, and no reader sees the new address with the old tokens.
+        if (
+          current.type !== updatedServer.type ||
+          (current.url ?? null) !== (updatedServer.url ?? null)
+        ) {
+          await oauthSessionsRepository.deleteByMcpServerUuid(uuid, tx);
+        }
 
         return {
           server: updatedServer,
@@ -410,7 +492,9 @@ export class McpServersRepository {
     } catch (error: unknown) {
       if (
         error instanceof ServerCredentialRetentionError ||
-        error instanceof ServerNameTakenError
+        error instanceof ServerNameTakenError ||
+        error instanceof ServerNotOwnedError ||
+        error instanceof OwnershipRefusal
       ) {
         throw error;
       }
@@ -521,7 +605,7 @@ export class McpServersRepository {
           pgError.code === "23505" &&
           pgError.constraint === "mcp_servers_name_user_unique_idx"
         ) {
-          throw new Error(
+          throw new ClientSafeError(
             "One or more server names already exist. Server names must be unique within your scope.",
           );
         }
@@ -531,14 +615,14 @@ export class McpServersRepository {
           pgError.code === "23514" &&
           pgError.constraint === "mcp_servers_name_regex_check"
         ) {
-          throw new Error(
+          throw new ClientSafeError(
             "One or more server names are invalid. Server names must only contain letters, numbers, underscores, and hyphens.",
           );
         }
       }
 
       logger.error("Database error in bulk create:", describeDbError(error));
-      throw new Error(
+      throw new ClientSafeError(
         "Failed to bulk create MCP servers. Please check your input and try again.",
       );
     }

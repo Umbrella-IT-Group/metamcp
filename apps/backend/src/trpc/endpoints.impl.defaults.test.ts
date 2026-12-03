@@ -69,6 +69,9 @@ vi.mock("../lib/audit/admin-event", () => ({
 vi.mock("../db/repositories/endpoint-gate.repo", () => ({
   endpointGateRepository: {
     lockNamespaces: vi.fn(async () => undefined),
+    // The ownership check on the namespace the endpoint serves is pinned in
+    // ownership-invariant.integration.test.ts and the impl cases below.
+    lockNamespaceForEndpoint: vi.fn(async () => undefined),
     restrictedSiblingExists: vi.fn(async () => false),
     gatedSiblingExists: vi.fn(async () => false),
     lockEndpoint: vi.fn(async (_tx: unknown, uuid: string) => {
@@ -105,6 +108,8 @@ vi.mock("../db/index", () => ({
 
 import { CreateEndpointRequestSchema } from "@repo/zod-types";
 
+import { endpointGateRepository } from "../db/repositories/endpoint-gate.repo";
+import { OwnershipRefusal } from "../db/repositories/ownership-invariant";
 import { endpointsImplementations } from "./endpoints.impl";
 
 const NAMESPACE_UUID = "11111111-1111-4111-8111-111111111111";
@@ -150,9 +155,16 @@ beforeEach(() => {
     uuid: ENDPOINT_UUID,
     name: "reporting",
   });
+  // TEST-EDIT (change budget): the update's audit row now compares the row as
+  // locked with the row written (endpointUpdateLoosensAccess), so the written
+  // row carries the columns that comparison reads.
   endpointsRepositoryMock.update.mockResolvedValue({
     uuid: ENDPOINT_UUID,
     name: "reporting",
+    namespace_uuid: NAMESPACE_UUID,
+    enable_api_key_auth: true,
+    require_scoped_api_key: false,
+    enable_oauth: false,
   });
   // Public namespace so both public and private endpoints are permitted.
   namespacesRepositoryMock.findByUuid.mockResolvedValue({
@@ -334,6 +346,125 @@ describe("endpoints.update: a restricted endpoint keeps the submitted require_sc
 
     expect(endpointsRepositoryMock.update.mock.calls[0][0]).toMatchObject({
       require_scoped_api_key: false,
+    });
+  });
+});
+
+/**
+ * The namespace an endpoint serves is judged again on its locked row inside the
+ * write (db/repositories/ownership-invariant; the locks and both orders of the
+ * race are pinned against Postgres in ownership-invariant.integration.test.ts).
+ * Here: the write is told who the endpoint will belong to and who is asking,
+ * and a refusal from it is answered with its own sentence, never a failure.
+ */
+describe("endpoints.create and endpoints.update judge the namespace in the write", () => {
+  const lock = vi.mocked(endpointGateRepository.lockNamespaceForEndpoint);
+  const refusal = new OwnershipRefusal(
+    "public_endpoint_private_namespace",
+    'Access denied: Public endpoints can only use public namespaces. Namespace "ns" is private',
+  );
+
+  it("create states whether the endpoint is public and who is asking", async () => {
+    await endpointsImplementations.create(
+      createInput({ user_id: null }),
+      ADMIN_ID,
+    );
+    await endpointsImplementations.create(
+      createInput({ name: "mine" }),
+      ADMIN_ID,
+    );
+
+    expect(lock.mock.calls[0][1]).toEqual({
+      namespaceUuid: NAMESPACE_UUID,
+      endpointIsPublic: true,
+      callerUserId: ADMIN_ID,
+    });
+    expect(lock.mock.calls[1][1]).toEqual({
+      namespaceUuid: NAMESPACE_UUID,
+      endpointIsPublic: false,
+      callerUserId: ADMIN_ID,
+    });
+  });
+
+  it("create answers a refusal with its sentence and writes nothing", async () => {
+    lock.mockRejectedValueOnce(refusal);
+
+    const result = await endpointsImplementations.create(
+      createInput({ user_id: null }),
+      ADMIN_ID,
+    );
+
+    expect(result).toEqual({ success: false, message: refusal.message });
+    expect(endpointsRepositoryMock.create).not.toHaveBeenCalled();
+  });
+
+  it("update judges the namespace only when the endpoint moves, as the locked row's owner", async () => {
+    const OTHER_NAMESPACE = "33333333-3333-4333-8333-333333333333";
+    endpointsRepositoryMock.findByUuidWithNamespace.mockResolvedValue({
+      uuid: ENDPOINT_UUID,
+      name: "reporting",
+      namespace_uuid: OTHER_NAMESPACE,
+      restricted: false,
+      user_id: null,
+      namespace: { uuid: OTHER_NAMESPACE, name: "ns", user_id: null },
+    });
+
+    await endpointsImplementations.update(updateInput(), ADMIN_ID);
+    expect(lock.mock.calls[0][1]).toEqual({
+      namespaceUuid: NAMESPACE_UUID,
+      endpointIsPublic: true,
+      callerUserId: ADMIN_ID,
+    });
+
+    lock.mockClear();
+    endpointsRepositoryMock.findByUuidWithNamespace.mockResolvedValue({
+      uuid: ENDPOINT_UUID,
+      name: "reporting",
+      namespace_uuid: NAMESPACE_UUID,
+      restricted: false,
+      user_id: null,
+      namespace: { uuid: NAMESPACE_UUID, name: "ns", user_id: null },
+    });
+    await endpointsImplementations.update(updateInput(), ADMIN_ID);
+    expect(lock).not.toHaveBeenCalled();
+  });
+
+  it("update answers a refusal on a move with its sentence and writes nothing", async () => {
+    const OTHER_NAMESPACE = "33333333-3333-4333-8333-333333333333";
+    endpointsRepositoryMock.findByUuidWithNamespace.mockResolvedValue({
+      uuid: ENDPOINT_UUID,
+      name: "reporting",
+      namespace_uuid: OTHER_NAMESPACE,
+      restricted: false,
+      user_id: null,
+      namespace: { uuid: OTHER_NAMESPACE, name: "ns", user_id: null },
+    });
+    lock.mockRejectedValueOnce(refusal);
+
+    const result = await endpointsImplementations.update(
+      updateInput(),
+      ADMIN_ID,
+    );
+
+    expect(result).toEqual({ success: false, message: refusal.message });
+    expect(endpointsRepositoryMock.update).not.toHaveBeenCalled();
+  });
+
+  it("does not put a driver error's text in the reply", async () => {
+    endpointsRepositoryMock.create.mockRejectedValueOnce(
+      new Error(
+        'Failed query: insert into "endpoints" params: zz-sentinel-value',
+      ),
+    );
+
+    const result = await endpointsImplementations.create(
+      createInput(),
+      ADMIN_ID,
+    );
+
+    expect(result).toEqual({
+      success: false,
+      message: "Internal server error",
     });
   });
 });

@@ -64,6 +64,10 @@ import {
   ServerCredentialRetentionError,
   URL_CHANGE_NEEDS_BEARER_DECISION,
 } from "../db/repositories/mcp-server-update-plan";
+import {
+  OwnershipRefusal,
+  ServerNotOwnedError,
+} from "../db/repositories/ownership-invariant";
 import { emitAdminEvent } from "../lib/audit/admin-event";
 import { mcpServerPool } from "../lib/metamcp/mcp-server-pool";
 import { mcpServersImplementations } from "./mcp-servers.impl";
@@ -195,5 +199,83 @@ describe("mcpServers.update and the stored credentials", () => {
     const result = await update({ description: "x" });
     expect(result.success).toBe(false);
     expect(mcpServerPool.invalidateServerConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("mcpServers.update and the owner rules", () => {
+  it("hands the repository the caller and no owner the request did not carry", async () => {
+    vi.mocked(mcpServersRepository.updateReportingChange).mockResolvedValue({
+      server: row({ description: "Vendor tools" }),
+      previous: row(),
+      destinationOrCredentialChanged: false,
+      ownershipChanged: false,
+    });
+
+    await update({ description: "Vendor tools" });
+
+    const [input] = vi.mocked(mcpServersRepository.updateReportingChange).mock
+      .calls[0];
+    expect(input).toMatchObject({ uuid: UUID, callerUserId: "admin-1" });
+    // The owner read before the lock is not written back: a request that
+    // carries none leaves the column out and the locked row's owner stands.
+    expect(input).not.toHaveProperty("user_id");
+  });
+
+  it("passes an owner the request carries, including null for public", async () => {
+    vi.mocked(mcpServersRepository.updateReportingChange).mockResolvedValue({
+      server: row(),
+      previous: row(),
+      destinationOrCredentialChanged: false,
+      ownershipChanged: false,
+    });
+
+    await update({ user_id: null });
+
+    expect(
+      vi.mocked(mcpServersRepository.updateReportingChange).mock.calls[0][0],
+    ).toMatchObject({ user_id: null });
+  });
+
+  it.each([
+    [
+      "a caller who does not own the row as locked",
+      new ServerNotOwnedError("update"),
+      "Access denied: You can only update servers you own",
+    ],
+    [
+      "an owner change the ownership invariant refuses",
+      new OwnershipRefusal(
+        "server_private_in_public_namespace",
+        "A server mounted in a public namespace cannot be made private.",
+      ),
+      "A server mounted in a public namespace cannot be made private.",
+    ],
+  ])(
+    "answers %s with its own sentence, and touches nothing else",
+    async (_l, refusal, message) => {
+      vi.mocked(mcpServersRepository.updateReportingChange).mockRejectedValue(
+        refusal,
+      );
+
+      const result = await update({ user_id: "member-1" });
+
+      expect(result).toEqual({ success: false, message });
+      expect(mcpServerPool.invalidateServerConnection).not.toHaveBeenCalled();
+      expect(emitAdminEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not put a driver error's text in the reply", async () => {
+    vi.mocked(mcpServersRepository.updateReportingChange).mockRejectedValue(
+      new Error('Failed query: update "mcp_servers" params: zz-sentinel-value'),
+    );
+
+    const result = await update({ description: "x" });
+
+    expect(result).toEqual({
+      success: false,
+      message: "Internal server error",
+    });
+    expect(JSON.stringify(result)).not.toContain("zz-sentinel-value");
   });
 });

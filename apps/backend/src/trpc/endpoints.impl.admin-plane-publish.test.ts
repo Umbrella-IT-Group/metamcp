@@ -85,6 +85,9 @@ const { gateMock } = vi.hoisted(() => ({
 vi.mock("../db/repositories/endpoint-gate.repo", () => ({
   endpointGateRepository: {
     lockNamespaces: vi.fn(async () => undefined),
+    // The ownership check on the namespace the endpoint serves is pinned in
+    // ownership-invariant.integration.test.ts and the impl cases below.
+    lockNamespaceForEndpoint: vi.fn(async () => undefined),
     restrictedSiblingExists: vi.fn(
       async (_tx: unknown, namespaceUuid: string) =>
         namespaceUuid === OLD_NAMESPACE
@@ -118,6 +121,8 @@ vi.mock("../db/repositories/endpoint-gate.repo", () => ({
   },
 }));
 
+import { recordAuditInTransaction } from "../db/repositories/audit-log-tx";
+import { budgetClassOf } from "../lib/admin-plane-budget";
 import { endpointsImplementations } from "./endpoints.impl";
 
 const NEW_NAMESPACE = "11111111-1111-4111-8111-111111111111";
@@ -186,9 +191,16 @@ beforeEach(() => {
     uuid: ENDPOINT_UUID,
     name: "reporting",
   });
+  // TEST-EDIT (change budget): the update's audit row now compares the row as
+  // locked with the row written (endpointUpdateLoosensAccess), so the written
+  // row carries the columns that comparison reads.
   endpointsRepositoryMock.update.mockResolvedValue({
     uuid: ENDPOINT_UUID,
     name: "reporting",
+    namespace_uuid: NEW_NAMESPACE,
+    enable_api_key_auth: true,
+    require_scoped_api_key: false,
+    enable_oauth: false,
   });
   gatedSiblingQuery.mockResolvedValue(false);
   endpointsRepositoryMock.findByUuidWithNamespace.mockResolvedValue({
@@ -601,5 +613,94 @@ describe("an admin-plane key and an endpoint with both authentication modes off"
         )
       ).success,
     ).toBe(true);
+  });
+});
+
+/**
+ * The change budget classes an endpoint update by the evidence in its own audit
+ * row: `access_loosened`, computed from the row as locked and the row written.
+ * Only an update that opened the endpoint (a move, or an auth flag moved to its
+ * more permissive value) is `loosen`; the rest, a re-save of the same values
+ * and a rename or rate-limit edit included, is an ordinary `change`, so the
+ * sync scope's small loosen allowance is not spent on them.
+ */
+describe("the audit row of an endpoint update says whether it opened the endpoint", () => {
+  const STORED = {
+    uuid: ENDPOINT_UUID,
+    name: "reporting",
+    namespace_uuid: NEW_NAMESPACE,
+    user_id: null,
+    restricted: false,
+    enable_api_key_auth: true,
+    require_scoped_api_key: false,
+    enable_oauth: false,
+    enable_max_rate: false,
+    max_rate: null,
+  };
+
+  /** Run one update from `before` to `after` and return the recorded detail. */
+  async function recordedDetail(
+    before: Record<string, unknown>,
+    after: Record<string, unknown>,
+    input: Record<string, unknown> = {},
+  ) {
+    vi.mocked(recordAuditInTransaction).mockClear();
+    endpointsRepositoryMock.findByUuidWithNamespace.mockResolvedValue({
+      ...STORED,
+      ...before,
+    });
+    endpointsRepositoryMock.update.mockResolvedValue({ ...STORED, ...after });
+    const result = await endpointsImplementations.update(
+      updateInput(input),
+      OWNER_ID,
+      adminPlaneActor("sync"),
+    );
+    expect(result.success).toBe(true);
+    const calls = vi.mocked(recordAuditInTransaction).mock.calls;
+    expect(calls).toHaveLength(1);
+    return (calls[0][1] as { detail: Record<string, unknown> }).detail;
+  }
+
+  it.each([
+    ["a re-save of the same values", {}, {}],
+    ["a rename", {}, { name: "reporting-renamed" }],
+    ["a rate-limit edit", {}, { enable_max_rate: true, max_rate: 600 }],
+    ["OAuth turned off while API keys stay on", { enable_oauth: true }, {}],
+    [
+      "the scoped-key requirement turned on",
+      {},
+      { require_scoped_api_key: true },
+    ],
+  ])("%s is an ordinary change", async (_label, before, after) => {
+    const detail = await recordedDetail(before, { ...before, ...after });
+    expect(detail.access_loosened).toBe(false);
+    expect(budgetClassOf("endpoint.update", detail)).toBe("change");
+  });
+
+  it.each([
+    [
+      "a move to another namespace",
+      { namespace_uuid: OLD_NAMESPACE },
+      { namespace_uuid: NEW_NAMESPACE },
+    ],
+    [
+      "API-key authentication turned off",
+      { enable_oauth: true },
+      { enable_api_key_auth: false, enable_oauth: true },
+    ],
+    [
+      "the scoped-key requirement dropped",
+      { require_scoped_api_key: true },
+      { require_scoped_api_key: false },
+    ],
+    [
+      "OAuth turned on for an endpoint that took API keys only",
+      {},
+      { enable_oauth: true },
+    ],
+  ])("%s is a loosening change", async (_label, before, after) => {
+    const detail = await recordedDetail(before, { ...before, ...after });
+    expect(detail.access_loosened).toBe(true);
+    expect(budgetClassOf("endpoint.update", detail)).toBe("loosen");
   });
 });

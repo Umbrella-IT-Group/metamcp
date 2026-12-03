@@ -594,6 +594,170 @@ describe("setIpPolicy by an admin-plane key on a data-plane key keeps it locked 
   });
 });
 
+describe("setIpPolicy by an admin-plane key narrows a key whose reach is not one person's own", () => {
+  // A public key, an acts-as key and a key an administrator owns reach more
+  // than an ordinary member's own key does, so a change to one of them may only
+  // narrow: the new list admits no address the current policy does not,
+  // compared as address sets under the key's lock. The shape rules above still
+  // apply first. An ordinary member-owned key keeps the shape rules alone.
+  const CURRENT = {
+    admin_plane: false,
+    allowed_cidrs: ["203.0.113.0/24"],
+    ip_policy_mode: "enforce",
+  };
+  const kinds: Array<[string, Record<string, unknown>]> = [
+    [
+      "a public key",
+      {
+        ...CURRENT,
+        user_id: null,
+        acts_as_user_id: null,
+        owner_is_admin: false,
+      },
+    ],
+    [
+      "an acts-as key",
+      {
+        ...CURRENT,
+        user_id: "member-1",
+        acts_as_user_id: "member-1",
+        owner_is_admin: false,
+      },
+    ],
+    [
+      "a key an administrator owns",
+      {
+        ...CURRENT,
+        user_id: "admin-2",
+        acts_as_user_id: null,
+        owner_is_admin: true,
+      },
+    ],
+  ];
+  const memberOwned = {
+    ...CURRENT,
+    user_id: "member-1",
+    acts_as_user_id: null,
+    owner_is_admin: false,
+  };
+
+  describe.each(kinds)("%s", (_label, target) => {
+    beforeEach(() => {
+      repoMock.lockPolicyTarget.mockResolvedValue(target);
+    });
+
+    it("refuses a list that admits an address the current policy does not, writing nothing and leaving one denial row", async () => {
+      for (const cidrs of [
+        ["198.51.100.0/24"],
+        ["203.0.113.0/24", "198.51.100.7"],
+      ]) {
+        vi.clearAllMocks();
+        const failure = await setPolicy(
+          OTHER_UUID,
+          cidrs,
+          "enforce",
+          actor(),
+        ).catch((e) => e);
+
+        expect(failure).toMatchObject({
+          code: "FORBIDDEN",
+          message: expect.stringContaining(
+            "only to a policy that admits no address",
+          ),
+        });
+        expect(repoMock.setIpPolicy).not.toHaveBeenCalled();
+        expect(txAudit.record).not.toHaveBeenCalled();
+        expect(denialMock).toHaveBeenCalledTimes(1);
+        expect(denialMock.mock.calls[0][0]).toMatchObject({
+          action: "apikey.ip_policy.set",
+          target_id: OTHER_UUID,
+          outcome: "denied",
+          detail: { rule: "ip_policy_change_wider" },
+        });
+      }
+    });
+
+    it("accepts the same list and a narrower one", async () => {
+      await setPolicy(OTHER_UUID, ["203.0.113.0/24"], "enforce", actor());
+      await setPolicy(OTHER_UUID, ["203.0.113.64/26"], "enforce", actor());
+
+      expect(repoMock.setIpPolicy).toHaveBeenCalledTimes(2);
+      expect(denialMock).not.toHaveBeenCalled();
+    });
+
+    it("accepts any list for a key that is not restricted yet, which admits every address", async () => {
+      repoMock.lockPolicyTarget.mockResolvedValue({
+        ...target,
+        allowed_cidrs: null,
+        ip_policy_mode: "off",
+      });
+
+      await setPolicy(OTHER_UUID, ["198.51.100.0/24"], "enforce", actor());
+
+      expect(repoMock.setIpPolicy).toHaveBeenCalledTimes(1);
+    });
+
+    it("still applies the shape rules first: a wide list is refused as too wide", async () => {
+      const failure = await setPolicy(
+        OTHER_UUID,
+        ["10.0.0.0/8"],
+        "enforce",
+        actor(),
+      ).catch((e) => e);
+
+      expect(failure).toMatchObject({ code: "BAD_REQUEST" });
+      expect(denialMock.mock.calls[0][0]).toMatchObject({
+        detail: { rule: "ip_policy_change_too_wide" },
+      });
+    });
+  });
+
+  it("leaves an ordinary member-owned key to the shape rules: a different small list is accepted", async () => {
+    repoMock.lockPolicyTarget.mockResolvedValue(memberOwned);
+
+    await setPolicy(OTHER_UUID, ["198.51.100.0/24"], "enforce", actor());
+
+    expect(repoMock.setIpPolicy).toHaveBeenCalledTimes(1);
+    expect(denialMock).not.toHaveBeenCalled();
+  });
+
+  it("judges against the global policy for a key that follows it", async () => {
+    configServiceMock.getApiKeyIpPolicyInTransaction.mockResolvedValue({
+      mode: "enforce",
+      cidrs: ["192.0.2.0/24"],
+      problems: [],
+    });
+    repoMock.lockPolicyTarget.mockResolvedValue({
+      admin_plane: false,
+      allowed_cidrs: null,
+      ip_policy_mode: "off",
+      user_id: null,
+      acts_as_user_id: null,
+      owner_is_admin: false,
+    });
+
+    const wider = await setPolicy(
+      OTHER_UUID,
+      ["198.51.100.0/24"],
+      "enforce",
+      actor(),
+    ).catch((e) => e);
+    expect(wider).toMatchObject({ code: "FORBIDDEN" });
+
+    await setPolicy(OTHER_UUID, ["192.0.2.0/25"], "enforce", actor());
+    expect(repoMock.setIpPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hold a human administrator's session to it", async () => {
+    repoMock.lockPolicyTarget.mockResolvedValue(kinds[0][1]);
+
+    await setPolicy(OTHER_UUID, ["198.51.100.0/24"], "enforce", humanActor);
+
+    expect(repoMock.setIpPolicy).toHaveBeenCalledTimes(1);
+    expect(repoMock.lockPolicyTarget).not.toHaveBeenCalled();
+  });
+});
+
 describe("an admin-plane key's IP-policy write fails when its audit row cannot be written", () => {
   it("rolls back and answers a fixed message", async () => {
     txAudit.record.mockRejectedValueOnce(new Error("audit_log is unavailable"));

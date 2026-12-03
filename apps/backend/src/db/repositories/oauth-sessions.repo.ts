@@ -7,6 +7,7 @@ import { eq, sql } from "drizzle-orm";
 
 import { db } from "../index";
 import { oauthSessionsTable } from "../schema";
+import type { DbExecutor } from "./db-executor";
 
 export class OAuthSessionsRepository {
   async findByMcpServerUuid(
@@ -75,10 +76,17 @@ export class OAuthSessionsRepository {
     }
   }
 
+  /**
+   * Delete a server's stored upstream OAuth session. `executor` is the
+   * caller's transaction when it holds one (a server update clears the session
+   * in the transaction that moves the server, under the server row's lock);
+   * omitted, the pool is used.
+   */
   async deleteByMcpServerUuid(
     mcpServerUuid: string,
+    executor?: DbExecutor,
   ): Promise<DatabaseOAuthSession | undefined> {
-    const [deletedSession] = await db
+    const [deletedSession] = await (executor ?? db)
       .delete(oauthSessionsTable)
       .where(eq(oauthSessionsTable.mcp_server_uuid, mcpServerUuid))
       .returning();

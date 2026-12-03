@@ -36,10 +36,13 @@ import type { DbTransaction } from "./db-executor";
  *     key re-activation). A removal can then share-lock a remaining restricted
  *     sibling (under the same namespace gate), then lock its own presentation
  *     row FOR UPDATE (db/repositories/topology-removal.repo).
- *     5a. Namespace rows (FOR UPDATE for a tool policy change or a removal),
- *     then, for a removal, the namespace's own mounts and tool rows FOR
- *     UPDATE in uuid order. An endpoint insert or move takes FOR KEY SHARE
- *     on the namespace through its foreign-key check.
+ *     5a. Namespace rows (FOR UPDATE for a tool policy change, a namespace
+ *     update or a removal), then, for a removal, the namespace's own mounts
+ *     and tool rows FOR UPDATE in uuid order. An endpoint create or move
+ *     takes the namespace row FOR SHARE, to judge its owner and to hold off
+ *     a namespace being made private meanwhile
+ *     (db/repositories/ownership-invariant); the insert or move's foreign-key
+ *     check then takes FOR KEY SHARE on it as well.
  *  6. Access group rows (FOR UPDATE for a group delete).
  *  7. API key name locks (`lockApiKeyName`, advisory, `metamcp.api_key.name`,
  *     one per owner and name): a rename takes the lock of the name it is
@@ -56,12 +59,18 @@ import type { DbTransaction } from "./db-executor";
  *        server row, so two writers of one name are judged one after the
  *        other.
  *     b. MCP server rows (FOR UPDATE, in uuid order, for an error reset; one
- *        row for an update or a rename, after its name lock; one row for a
- *        removal). No transaction that holds one takes a lock listed above it.
+ *        row for an update, a rename, a delete by its owner or a removal, after
+ *        its name lock where it takes one; FOR SHARE, in uuid order, for the
+ *        servers a namespace create or update mounts, after the namespace row,
+ *        so the mount and a server's owner change run one after the other).
+ *        No transaction that holds one takes a lock listed above it. An owner
+ *        change reads the namespaces that mount the server, and a namespace
+ *        change reads its endpoints, without locking them.
  *     c. A server's tool catalog rows (FOR UPDATE in uuid order, for a
  *        removal, after its server row).
  *     d. A server's upstream OAuth session (FOR KEY SHARE for a removal,
- *        after its catalog).
+ *        after its catalog; deleted by a full update that changes the
+ *        server's URL or type, after its row).
  * 10. The audit row insert, last, in the same transaction.
  *
  * Every lock here is transaction-scoped (released at COMMIT or ROLLBACK, never

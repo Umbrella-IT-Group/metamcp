@@ -1,5 +1,6 @@
 import type { McpServerUpdateInput } from "@repo/zod-types";
 
+import { ClientSafeError } from "@/lib/client-safe-error";
 import { encryptServerBearerToken } from "@/lib/metamcp/server-bearer-crypto";
 
 /*
@@ -37,7 +38,7 @@ function withUpdatedBearerToken<T extends { bearerToken?: string | null }>(
  * destination. Its message is meant for the administrator and names only
  * which credential needs an explicit decision, never a value.
  */
-export class ServerCredentialRetentionError extends Error {
+export class ServerCredentialRetentionError extends ClientSafeError {
   constructor(message: string) {
     super(message);
     this.name = "ServerCredentialRetentionError";
