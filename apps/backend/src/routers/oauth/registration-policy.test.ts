@@ -676,6 +676,27 @@ describe("policy approval of matching registrations (OAUTH_DCR_AUTO_APPROVE_POLI
   });
 
   it.each([
+    ["a trailing space", "Example Desktop Client "],
+    ["a zero-width space", "Example Desktop\u200b Client"],
+    ["a bidi override", "Example Desktop Client\u202e"],
+  ])(
+    "stores the cleaned-up name but does not approve a name that only matches after cleanup (%s)",
+    async (_label, sentName) => {
+      const res = await registerWith(desktopBody({ client_name: sentName }), {
+        "cf-connecting-ip": insideIp(),
+      });
+      expect(res.status).toBe(201);
+      expect(res.body.approval_status).toBe("pending");
+      // The row (and so the consent screen) shows the cleaned name; the policy
+      // still compares what was sent, exactly.
+      expect(storedClient()).toMatchObject({
+        approval_status: "pending",
+        client_name: "Example Desktop Client",
+      });
+    },
+  );
+
+  it.each([
     [
       "an unsupported grant type",
       { grant_types: ["password"] },

@@ -8,6 +8,7 @@ import {
   credentialFingerprint,
   emit,
 } from "@/lib/audit/audit-emitter";
+import { firstExpiredTokenSighting } from "@/lib/audit/expired-token-gate";
 import {
   authRateLimiter,
   getPublicOAuthRateLimitIdentifier,
@@ -1633,20 +1634,30 @@ function isoOrNull(value: Date | null | undefined): string | null {
  *    a real code presented without its verifier writes nothing. `detail`
  *    carries the mode, how many tokens of the family were live, and whether
  *    this request revoked them. Emit-first, like the others.
- *  - A REJECTION THAT DESTROYS THE ROW IT JUST READ: emitted. Three branches
- *    qualify — an EXPIRED AUTHORIZATION CODE and an EXPIRED REFRESH TOKEN on
- *    /oauth/token, and an EXPIRED ACCESS TOKEN on /oauth/introspect. Each is
- *    bounded by exactly the argument that admits revoke above: it cannot be
- *    reached without presenting a REAL, currently-stored credential, and
- *    reaching it DELETES that credential, so a replay of the same string finds
- *    nothing and writes nothing. One row per credential destroyed. These were
- *    the only deletes in this file that left no trace anywhere — not even a
- *    `logger` line — so a stale credential simply vanished, and with it the
- *    only evidence of when the chain behind it was minted. That is what the
- *    `created_at` / `expires_at` / `refresh_token_expires_at` values in
- *    `detail` are for: they date the chain that just ended, and the destroyed
- *    row's `access_token_sha256` joins this row to the `oauth.token.issue` row
- *    that minted it.
+ *  - A REJECTION THAT DESTROYS THE ROW IT JUST READ: emitted. Two branches
+ *    qualify, an EXPIRED AUTHORIZATION CODE and an EXPIRED REFRESH TOKEN on
+ *    /oauth/token. Each is bounded by exactly the argument that admits revoke
+ *    above: it cannot be reached without presenting a REAL, currently-stored
+ *    credential, and reaching it DELETES that credential, so a replay of the
+ *    same string finds nothing and writes nothing. One row per credential
+ *    destroyed. These were the only deletes in this file that left no trace
+ *    anywhere, not even a `logger` line, so a stale credential simply
+ *    vanished, and with it the only evidence of when the chain behind it was
+ *    minted. That is what the `created_at` / `expires_at` /
+ *    `refresh_token_expires_at` values in `detail` are for: they date the chain
+ *    that just ended, and the destroyed row's `access_token_sha256` joins this
+ *    row to the `oauth.token.issue` row that minted it.
+ *  - AN EXPIRED ACCESS TOKEN on /oauth/introspect (and on GET /oauth/userinfo,
+ *    from ./userinfo.ts): emitted, but it destroys nothing. The row also holds
+ *    the refresh token, which stays usable, and `cleanupExpired` reaps the row
+ *    when the whole chain has expired. With no delete there is no destroy bound,
+ *    so the emit goes through `firstExpiredTokenSighting`: one row per
+ *    credential per process, however often the same token is presented. The
+ *    in-memory gate resets on restart, so a token still being presented after a
+ *    restart writes one more row.
+ *  - AN INTROSPECTION REFUSED BECAUSE THE ACCOUNT IS DISABLED: also destroys
+ *    nothing (disable stays reversible), so it goes through the same gate under
+ *    its own key: one row per credential per process, not one per request.
  *  - Every OTHER refusal on the grant half of /oauth/token — missing or
  *    mismatched client, bad client secret (on either grant, including the
  *    refresh grant's `OAUTH_REFRESH_CLIENT_AUTH=enforce` refusal), PKCE
@@ -1657,28 +1668,22 @@ function isoOrNull(value: Date | null | undefined): string | null {
  *    leave the row deliberately intact, because disable must stay reversible,
  *    and they already carry a `logger.warn`.
  *
- * THE RESIDUAL ON THAT BOUND, STATED PLAINLY RATHER THAN IMPLIED AWAY: it is
- * one row per destroy ATTEMPT, not per credential. Read-then-delete is not
- * atomic and neither delete reports whether it removed anything —
- * `deleteAccessToken` and `deleteAuthCode` both return void — so N concurrent
- * presentations of the SAME expired credential each read the row before the
- * first delete commits, and each writes a row. /oauth/token is per-edge-IP
- * limited by `rateLimitToken`, /oauth/introspect sits behind the failure
- * limiter plus the RFC 7662 credential gate, and GET /oauth/userinfo now
- * carries the same failure-only limiter (see userinfo.ts) — but that limiter
- * counts failures rather than successes, so a burst of the SAME expired token
- * can still spend a window's worth of destroy-emits before the bucket fills.
- * Emit-first is the half of
- * that trade being kept ON PURPOSE: the record has to survive a delete that
- * throws, which is the case an operator is investigating, and buying
- * exactly-once instead would mean gating the emit on a delete that returns a
- * row count — trading the forensic guarantee for a counting one. So the bound
- * is one BURST per real credential, once, where the same burst wrote zero rows
- * before these emitters existed. Bounding it further needs the prune path on
- * `audit_log`, same as the introspect-active case above.
- *
- * GET /oauth/userinfo has the same destroy-on-expiry branch and emits the same
- * shape, but from ./userinfo.ts — this emitter is private to the token router.
+ * THE RESIDUAL ON THE DESTROY BOUND, STATED PLAINLY RATHER THAN IMPLIED AWAY:
+ * it is one row per destroy ATTEMPT, not per credential. Read-then-delete is
+ * not atomic and neither delete reports whether it removed anything,
+ * `deleteAuthCode` returns void, so N concurrent presentations of the SAME
+ * expired credential each read the row before the first delete commits, and
+ * each writes a row. /oauth/token is per-edge-IP limited by `rateLimitToken`,
+ * but that limiter counts failures rather than successes, so a burst of the
+ * SAME expired code can still spend a window's worth of destroy-emits before
+ * the bucket fills. Emit-first is the half of that trade being kept ON PURPOSE:
+ * the record has to survive a delete that throws, which is the case an operator
+ * is investigating, and buying exactly-once instead would mean gating the emit
+ * on a delete that returns a row count, trading the forensic guarantee for a
+ * counting one. So the bound is one BURST per real credential, once, where the
+ * same burst wrote zero rows before these emitters existed. Bounding it further
+ * needs the prune path on `audit_log`, same as the introspect-active case
+ * above.
  *
  * A FAILURE ROW REUSES THE VERB OF THE OPERATION IT REFUSED (`oauth.token.issue`
  * for a dead authorization code, `oauth.token.refresh` for a dead refresh
@@ -1836,7 +1841,15 @@ tokenRouter.post("/oauth/introspect", async (req, res) => {
     // generic body, and NOT recorded against the failed-lookup limiter, ahead
     // of the invalid-credential branch below, mirroring the data plane. No
     // audit row here: the policy module already wrote the throttled one.
-    if (!credential.ok && credential.reason === "ip_not_allowed") {
+    // A real key whose owner is disabled gets the same answer, for the same
+    // reason (the credential is real, the account behind it is locked out),
+    // matching the data plane's `account_disabled` refusal; the credential
+    // gate has already logged it.
+    if (
+      !credential.ok &&
+      (credential.reason === "ip_not_allowed" ||
+        credential.reason === "account_disabled")
+    ) {
       return res.status(403).json({
         error: "access_denied",
         error_description: CREDENTIAL_NOT_PERMITTED_MESSAGE,
@@ -1872,7 +1885,9 @@ tokenRouter.post("/oauth/introspect", async (req, res) => {
 
     const { token } = req.body;
 
-    if (!token) {
+    // A non-string `token` (a JSON number, object or array) would otherwise
+    // reach the repository lookup and the `startsWith` below and answer 500.
+    if (typeof token !== "string" || token === "") {
       recordPublicOAuthEndpointFailure(req, "introspect");
       return res.status(400).json({
         error: "invalid_request",
@@ -1894,34 +1909,43 @@ tokenRouter.post("/oauth/introspect", async (req, res) => {
     if (Date.now() > tokenData.expires_at.getTime()) {
       // Counted: an expired token is still a token that resolves to nothing,
       // and a caller replaying one indefinitely is the shape being bounded. A
-      // real client hits this at most once, when its own token ages out.
+      // real client stops presenting it once it refreshes.
       recordPublicOAuthEndpointFailure(req, "introspect");
-      // Emitted before the delete, same reasoning as the grant-half branches.
+      // The row is left in place: the refresh token stored with it stays
+      // usable, and `cleanupExpired` reaps the row once the whole chain has
+      // expired. Because nothing is deleted any more, a replay would write a
+      // row every time, so the emit is gated to one row per credential per
+      // process (see `firstExpiredTokenSighting`).
+      //
       // No `httpStatus`: RFC 7662 answers an inactive token with 200 and
       // `{active:false}`, which is the emitter's default.
       //
-      // `refresh_token_expires_at` is in the row deliberately. This delete
-      // takes the WHOLE row, so a refresh token that had not itself expired
-      // dies with the access token — the record has to show what was
-      // destroyed, not just what was asked about.
-      emitTokenLifecycle(req, {
-        action: "oauth.token.introspect",
-        clientId: tokenData.client_id,
-        userId: tokenData.user_id,
-        token,
-        outcome: "failure",
-        detail: {
-          active: false,
-          reason: "access_token_expired",
-          token_type: "access_token",
-          created_at: isoOrNull(tokenData.created_at),
-          expires_at: isoOrNull(tokenData.expires_at),
-          refresh_token_expires_at: isoOrNull(
-            tokenData.refresh_token_expires_at,
-          ),
-        },
-      });
-      await oauthRepository.deleteAccessToken(token);
+      // `refresh_token_expires_at` is in the row deliberately: it says how long
+      // the refresh token stored with this access token stays usable.
+      if (
+        firstExpiredTokenSighting(
+          "oauth.token.introspect",
+          credentialFingerprint(token).sha256,
+        )
+      ) {
+        emitTokenLifecycle(req, {
+          action: "oauth.token.introspect",
+          clientId: tokenData.client_id,
+          userId: tokenData.user_id,
+          token,
+          outcome: "failure",
+          detail: {
+            active: false,
+            reason: "access_token_expired",
+            token_type: "access_token",
+            created_at: isoOrNull(tokenData.created_at),
+            expires_at: isoOrNull(tokenData.expires_at),
+            refresh_token_expires_at: isoOrNull(
+              tokenData.refresh_token_expires_at,
+            ),
+          },
+        });
+      }
       return res.json({
         active: false,
       });
@@ -1961,14 +1985,28 @@ tokenRouter.post("/oauth/introspect", async (req, res) => {
       logger.warn(
         `[oauth] introspect reported inactive reason=disabled client=${tokenData.client_id} user=${tokenData.user_id}`,
       );
-      emitTokenLifecycle(req, {
-        action: "oauth.token.introspect",
-        clientId: tokenData.client_id,
-        userId: tokenData.user_id,
-        token,
-        outcome: "failure",
-        detail: { active: false, reason: "disabled" },
-      });
+      // Like the expired branch, this refusal destroys nothing, so a relying
+      // party that keeps asking about one locked-out account's token would
+      // write a permanent row per request. Same once-per-credential gate, under
+      // its own key so an expired sighting and a disabled sighting of one
+      // credential each get their row. The `logger.warn` above stays per
+      // request. A token whose account is disabled, re-enabled and disabled
+      // again inside one process writes its row once; a restart resets it.
+      if (
+        firstExpiredTokenSighting(
+          "oauth.token.introspect.disabled",
+          credentialFingerprint(token).sha256,
+        )
+      ) {
+        emitTokenLifecycle(req, {
+          action: "oauth.token.introspect",
+          clientId: tokenData.client_id,
+          userId: tokenData.user_id,
+          token,
+          outcome: "failure",
+          detail: { active: false, reason: "disabled" },
+        });
+      }
       return res.json({
         active: false,
       });

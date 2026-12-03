@@ -47,6 +47,8 @@ vi.mock("@/utils/logger", () => ({ default: loggerMock }));
 const oauthRepositoryMock = {
   getClient: vi.fn(),
   setAuthCode: vi.fn(),
+  // One signed request mints one code: true means this call took the marker.
+  consumeConsentRequest: vi.fn(),
   getAuthCode: vi.fn(),
   deleteAuthCode: vi.fn(),
   // The per-user credential lock the decision inserts its code under; armed
@@ -93,6 +95,7 @@ const { armUserLockFakes, FAKE_OAUTH_TX } = await import(
 );
 const {
   CONSENT_CSRF_COOKIE_HOST_PREFIXED,
+  CONSENT_MARKER_MARGIN_MS,
   signConsentRequest,
   verifyConsentRequest,
 } = await import("./consent-token");
@@ -472,6 +475,7 @@ beforeEach(() => {
   resetConsentDecisionRateLimitForTests();
   oauthRepositoryMock.getClient.mockResolvedValue(registeredClient());
   oauthRepositoryMock.setAuthCode.mockResolvedValue(undefined);
+  oauthRepositoryMock.consumeConsentRequest.mockResolvedValue(true);
   oauthRepositoryMock.deleteAuthCode.mockResolvedValue(undefined);
   usersRepositoryMock.isDisabled.mockResolvedValue(false);
   usersRepositoryMock.hasLiveSession.mockResolvedValue(true);
@@ -494,6 +498,30 @@ describe("GET /oauth/authorize — being signed in is not consent", () => {
     expect(res.redirectedTo).toBeDefined();
     expect(res.redirectedTo).not.toContain(REDIRECT_URI);
     expect(res.redirectedTo).not.toContain("code=");
+  });
+
+  it("quotes the caller-chosen client_id in the client log line", async () => {
+    // client_id is caller text. A newline or a quote in it must not be able to
+    // start a second, forged log line.
+    const hostileId = `${CLIENT_ID}\n[oauth] consent granted client=forged "x"`;
+    oauthRepositoryMock.getClient.mockResolvedValue({
+      ...registeredClient(),
+      client_id: hostileId,
+    });
+
+    await dispatch({
+      method: "GET",
+      path: "/oauth/authorize",
+      query: { ...AUTHORIZE_QUERY, client_id: hostileId },
+      cookie: SESSION_COOKIE,
+    });
+
+    const lines = loggerMock.info.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith("Using client_id:"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain("\n");
+    expect(lines[0]).toContain(JSON.stringify(hostileId));
   });
 
   it("redirects to the consent page with a signed request bound to the session user", async () => {
@@ -982,6 +1010,31 @@ describe("POST /oauth/authorize/decision — token integrity", () => {
     expect(oauthRepositoryMock.setAuthCode).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(400);
   });
+
+  it.each([
+    ["non-ASCII characters of the right length", "é".repeat(64)],
+    ["a 64-character non-hex string", "z".repeat(64)],
+    ["an upper-case copy of the real MAC", null],
+    ["a 63-character prefix", "a".repeat(63)],
+    ["an empty signature", ""],
+  ])(
+    "answers 400, not 500, for a signature made of %s",
+    async (_label, mac) => {
+      const { areq, csrf } = makeAreq();
+      const { payload, mac: real } = splitAreq(areq);
+      const signature = mac === null ? real.toUpperCase() : mac;
+
+      const res = await decide({
+        areq: `${payload}.${signature}`,
+        decision: "approve",
+        csrfCookie: csrf,
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body?.error).toBe("invalid_request");
+      expect(oauthRepositoryMock.setAuthCode).not.toHaveBeenCalled();
+    },
+  );
 
   it("refuses to mint when the redirect_uri was edited and re-encoded in flight", async () => {
     // Keep the victim's user_id and csrf, swap the destination the code is
@@ -1567,6 +1620,57 @@ describe("POST /oauth/authorize/decision — re-checked under the credential loc
     expect(oauthRepositoryMock.setAuthCode.mock.calls[0]?.[2]).toBe(
       FAKE_OAUTH_TX,
     );
+  });
+
+  it("consumes the signed request id in the same transaction, before the code insert", async () => {
+    const { areq, csrf } = makeAreq();
+    const payload = verifyConsentRequest(areq);
+    if (!payload) throw new Error("makeAreq produced an unverifiable token");
+
+    await decide({ areq, decision: "approve", csrfCookie: csrf });
+
+    expect(oauthRepositoryMock.consumeConsentRequest).toHaveBeenCalledTimes(1);
+    expect(oauthRepositoryMock.consumeConsentRequest).toHaveBeenCalledWith(
+      payload.cid,
+      USER_ID,
+      // Kept past the request's own expiry, so the marker outlives the request.
+      payload.exp + CONSENT_MARKER_MARGIN_MS,
+      FAKE_OAUTH_TX,
+    );
+    const consumeOrder =
+      oauthRepositoryMock.consumeConsentRequest.mock.invocationCallOrder[0];
+    const insertOrder =
+      oauthRepositoryMock.setAuthCode.mock.invocationCallOrder[0];
+    expect(consumeOrder).toBeLessThan(insertOrder);
+  });
+
+  it("mints nothing when the signed request was already used", async () => {
+    oauthRepositoryMock.consumeConsentRequest.mockResolvedValue(false);
+    const { areq, csrf } = makeAreq();
+
+    const res = await decide({ areq, decision: "approve", csrfCookie: csrf });
+
+    expect(res.statusCode).toBe(403);
+    expect(jsonBody(res)).toMatchObject({ error: "access_denied" });
+    expect(res.redirectedTo).toBeUndefined();
+    expect(oauthRepositoryMock.setAuthCode).not.toHaveBeenCalled();
+  });
+
+  it("does not consume the request when the decision is a denial", async () => {
+    const { areq, csrf } = makeAreq();
+
+    await decide({ areq, decision: "deny", csrfCookie: csrf });
+
+    expect(oauthRepositoryMock.consumeConsentRequest).not.toHaveBeenCalled();
+  });
+
+  it("does not consume the request when the session was revoked", async () => {
+    usersRepositoryMock.hasLiveSession.mockResolvedValue(false);
+    const { areq, csrf } = makeAreq();
+
+    await decide({ areq, decision: "approve", csrfCookie: csrf });
+
+    expect(oauthRepositoryMock.consumeConsentRequest).not.toHaveBeenCalled();
   });
 
   it("mints nothing when the approving session was revoked before the lock was granted", async () => {

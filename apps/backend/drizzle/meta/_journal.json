@@ -330,6 +330,13 @@
       "when": 1788480000000,
       "tag": "0047_endpoint_restriction_provenance",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1788566400000,
+      "tag": "0048_oauth_consumed_consent_requests",
+      "breakpoints": true
     }
   ]
 }

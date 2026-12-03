@@ -28,6 +28,7 @@ import {
 } from "./client-not-approved-page";
 import { sendLoopbackConsentSuccess } from "./consent-success-page";
 import {
+  CONSENT_MARKER_MARGIN_MS,
   CONSENT_REQUEST_TTL_MS,
   consentCsrfCookieName,
   readCookieValues,
@@ -518,8 +519,11 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
         : undefined,
     };
 
+    // The three values are caller text (registration stores a redirect_uri
+    // verbatim), so each is JSON-quoted and bounded: a control character or a
+    // newline in one cannot start a second log line.
     logger.info(
-      `Using client_id: ${finalClientId} (original: ${client_id}) for redirect_uri: ${redirect_uri}`,
+      `Using client_id: ${JSON.stringify(String(finalClientId).slice(0, 200))} (original: ${JSON.stringify(String(client_id).slice(0, 200))}) for redirect_uri: ${JSON.stringify(String(redirect_uri).slice(0, 500))}`,
     );
 
     const baseUrl = getBaseUrl(req);
@@ -932,8 +936,6 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
       });
     }
 
-    clearConsentCookie(req, res, consentRequest.cid);
-
     const redirectUrl = new URL(consentRequest.redirect_uri);
     // RFC 9207: every authorization response (the code below and the
     // access_denied redirect) carries `iss`, the issuer identifier, so a client
@@ -953,6 +955,7 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
     // a missing field, a truncated body, a decision this server does not
     // recognise — is refused.
     if (body.decision !== "approve") {
+      clearConsentCookie(req, res, consentRequest.cid);
       redirectUrl.searchParams.set("error", "access_denied");
       logger.info(
         `[oauth] consent denied client=${consentRequest.client_id} user=${userId}`,
@@ -992,6 +995,20 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
       ) {
         return "session_revoked";
       }
+      // One signed request, one code. Consumed under the same lock and in the
+      // same transaction as the code insert below, so a failed insert rolls the
+      // marker back and a concurrent or later submission of this request finds
+      // it taken, even after the first code has been redeemed.
+      if (
+        !(await oauthRepository.consumeConsentRequest(
+          consentRequest.cid,
+          userId,
+          consentRequest.exp + CONSENT_MARKER_MARGIN_MS,
+          tx,
+        ))
+      ) {
+        return "request_already_used";
+      }
       await oauthRepository.setAuthCode(
         code,
         {
@@ -1008,6 +1025,10 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
       );
       return null;
     });
+
+    // If an approval rolls back, the browser needs this cookie to retry the
+    // same signed request. Clear it only after the transaction returns.
+    clearConsentCookie(req, res, consentRequest.cid);
 
     if (refusal) {
       logger.warn(

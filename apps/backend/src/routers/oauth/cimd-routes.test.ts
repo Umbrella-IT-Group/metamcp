@@ -37,6 +37,8 @@ vi.mock("@/utils/logger", () => ({ default: h.logger }));
 const oauthRepositoryMock = {
   getClient: vi.fn(),
   setAuthCode: vi.fn(),
+  // One signed request mints one code: true means this call took the marker.
+  consumeConsentRequest: vi.fn(),
   getAuthCode: vi.fn(),
   deleteAuthCode: vi.fn(),
   withUserLock: vi.fn(),
@@ -320,6 +322,7 @@ beforeEach(() => {
     },
   );
   oauthRepositoryMock.setAuthCode.mockResolvedValue(undefined);
+  oauthRepositoryMock.consumeConsentRequest.mockResolvedValue(true);
   usersRepositoryMock.isDisabled.mockResolvedValue(false);
   usersRepositoryMock.hasLiveSession.mockResolvedValue(true);
   armUserLockFakes(oauthRepositoryMock);

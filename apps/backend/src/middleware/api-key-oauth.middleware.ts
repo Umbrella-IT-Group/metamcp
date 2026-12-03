@@ -30,6 +30,7 @@ import {
   getAuthRateLimitIdentifier,
 } from "../lib/auth-rate-limiter";
 import { resolveClientIp } from "../lib/client-ip";
+import { findDisabledIdentity } from "../lib/disabled-identity";
 import {
   ENDPOINT_ACCESS_DENIED_MESSAGE,
   isUserAllowedOnEndpoint,
@@ -90,7 +91,8 @@ const apiKeysRepository = new ApiKeysRepository();
  * calls.
  *
  * The expiry check is replicated from that handler. The expired row is
- * deliberately NOT deleted here, unlike there, and the reason is NOT that
+ * deliberately NOT deleted here (the introspect and userinfo handlers stopped
+ * deleting it too), and the reason is NOT that
  * something else sweeps it — `oauthRepository.cleanupExpired()` deletes a
  * token row only when the refresh token is ALSO expired or null, so a row with
  * a dead 24h access token and a live 365d refresh token is never swept and
@@ -177,43 +179,13 @@ async function validateOAuthToken(token: string): Promise<{
   }
 }
 
-/**
- * `users.disabled` enforcement for the DATA plane (migration 0027).
- *
- * The login hook, the tRPC context and the OAuth authorize handler all refuse
- * a disabled account, but every one of them sits on the HUMAN plane. This
- * middleware is the machine plane — bearer tokens and API keys — and it is the
- * plane the 2026-08-13 attacker actually used. Without this gate "disabled"
- * meant "cannot obtain NEW credentials", which is worth very little against
- * someone already holding one: OAuth access tokens live 24h, refresh tokens
- * 365d, and API keys never expire.
- *
- * Checked against the EFFECTIVE identity, which for an API key can be two
- * accounts: the key's owner and — for an admin key carrying an acts-as
- * binding — the user it impersonates. Either being disabled refuses the
- * request. A disabled owner must not keep acting through anyone, and an
- * enabled admin must not keep acting AS someone who was just locked out.
- *
- * Returns the first disabled account id so the caller can name it in the log.
- */
-async function findDisabledIdentity(
+/** The shared identity check bound to this plane's users repository. */
+function findDisabledIdentityOf(
   candidateUserIds: Array<string | null | undefined>,
 ): Promise<string | undefined> {
-  for (const userId of candidateUserIds) {
-    // Public API keys carry no owner (`user_id` is NULL by design — see
-    // checkApiKeyAccess) and unscoped keys carry no acts-as target. There is
-    // no account behind those, so there is nothing to lock out and skipping is
-    // not a fail-open hole. Calling isDisabled(undefined) instead would match
-    // no row, fail CLOSED to `true`, and take every public API key on the
-    // gateway offline the moment this shipped.
-    if (!userId) continue;
-    // Sequential on purpose: at most two ids, and the common answer is "not
-    // disabled" for the first one, so this is one indexed primary-key select
-    // on a path that has already spent a DB round-trip validating the
-    // credential itself.
-    if (await usersRepository.isDisabled(userId)) return userId;
-  }
-  return undefined;
+  return findDisabledIdentity(candidateUserIds, (userId) =>
+    usersRepository.isDisabled(userId),
+  );
 }
 
 /**
@@ -739,7 +711,7 @@ export const authenticateApiKey = async (
         // that map out which endpoints its key could otherwise reach. Nothing
         // is stamped on the request and next() is never reached, so the
         // downstream m365 identity injection never sees this caller.
-        const disabledUserId = await findDisabledIdentity([
+        const disabledUserId = await findDisabledIdentityOf([
           apiKeyResult.user_id,
           actsAsUserId,
         ]);
@@ -895,7 +867,7 @@ export const authenticateApiKey = async (
           // Introspection deliberately stays a pure token-row lookup, so the
           // account check has to happen here, at the call site that turns a
           // token into a caller.
-          const disabledUserId = await findDisabledIdentity([
+          const disabledUserId = await findDisabledIdentityOf([
             oauthResult.user_id,
           ]);
           if (disabledUserId) {
@@ -982,7 +954,7 @@ export const authenticateApiKey = async (
         // that map out which endpoints its key could otherwise reach. Nothing
         // is stamped on the request and next() is never reached, so the
         // downstream m365 identity injection never sees this caller.
-        const disabledUserId = await findDisabledIdentity([
+        const disabledUserId = await findDisabledIdentityOf([
           apiKeyResult.user_id,
           actsAsUserId,
         ]);
@@ -1130,7 +1102,7 @@ export const authenticateApiKey = async (
         // `users.disabled` gate (migration 0027) — see findDisabledIdentity.
         // Same check as the OAuth branch of CONDITION 3; both call sites carry
         // it because either one alone leaves the other endpoint shape open.
-        const disabledUserId = await findDisabledIdentity([
+        const disabledUserId = await findDisabledIdentityOf([
           oauthResult.user_id,
         ]);
         if (disabledUserId) {

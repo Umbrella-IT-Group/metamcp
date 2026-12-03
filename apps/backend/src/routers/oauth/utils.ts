@@ -282,6 +282,7 @@ export function isDcrLoopbackRedirectUri(uri: unknown): boolean {
 export type RedirectUriRejectionReason =
   | "not_a_string"
   | "unparseable"
+  | "control_or_whitespace"
   | "unsupported_scheme"
   | "insecure_scheme_non_loopback"
   | "userinfo_present"
@@ -332,6 +333,7 @@ export function resolveDcrAllowedHosts(): string[] {
  * resolved it.
  *
  * Rules, all of which must pass:
+ *  0. No control or whitespace character anywhere in the string.
  *  1. Parses under the WHATWG URL parser.
  *  2. `https` for non-loopback; `http` only for loopback. Every other scheme
  *     is refused, which generalises the old `javascript:`/`data:` special case.
@@ -350,6 +352,17 @@ export function isAllowedRedirectUri(
 ): RedirectUriCheck {
   if (typeof uri !== "string") {
     return { ok: false, reason: "not_a_string" };
+  }
+
+  // Control and whitespace characters anywhere in the string are refused before
+  // the parse. The WHATWG parser silently strips leading and trailing ones and
+  // tabs and newlines inside, so a value carrying them parses as a different URL
+  // from the string that would be stored, compared and logged. Only these
+  // characters are refused: legitimate URIs normalize under the parser (default
+  // ports, host case, percent-encoding), so the parsed form is deliberately NOT
+  // required to equal the input.
+  if (/[\p{Cc}\s]/u.test(uri)) {
+    return { ok: false, reason: "control_or_whitespace" };
   }
 
   let parsed: URL;
@@ -919,4 +932,16 @@ export function securityHeaders(
   }
 
   next();
+}
+
+/**
+ * Control characters, format characters (bidi overrides, zero-width marks) and
+ * line separators. Removed from display text that a caller chooses, so it cannot
+ * reorder or hide what an approver reads.
+ */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** Strip unprintable characters and trim. Shared by DCR and CIMD client names. */
+export function stripUnprintableText(value: string): string {
+  return value.replace(UNPRINTABLE, "").trim();
 }

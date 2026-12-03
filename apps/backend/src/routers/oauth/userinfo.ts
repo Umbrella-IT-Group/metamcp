@@ -5,6 +5,7 @@ import {
   credentialFingerprint,
   emit,
 } from "@/lib/audit/audit-emitter";
+import { firstExpiredTokenSighting } from "@/lib/audit/expired-token-gate";
 import { authRateLimiter } from "@/lib/auth-rate-limiter";
 import { resolveClientIp } from "@/lib/client-ip";
 import { describeDbError } from "@/lib/db-error-summary";
@@ -81,35 +82,21 @@ function isoOrNull(value: Date | null | undefined): string | null {
 }
 
 /**
- * Record the destruction of an expired access token, before it is destroyed.
+ * Record that an EXPIRED access token was presented, once per credential.
  *
- * The branch below DELETES a real, currently-stored token row and answers 401.
- * Until this emitter existed it wrote nothing anywhere — no audit row, no log
- * line — so the credential and every trace of when it had been minted vanished
- * in the same request. This is the same defect, and the same fix, as the
- * expired-code / expired-refresh / expired-introspect branches in ./token.ts,
- * whose `emitTokenLifecycle` header carries the full emit/no-emit doctrine.
+ * The expired branch answers 401 and leaves the row alone: the refresh token in
+ * the same row stays usable, and `cleanupExpired` reaps the row when the whole
+ * chain is dead. Until this emitter existed the branch wrote nothing anywhere,
+ * so a stale credential left no trace of when its chain had been minted. This
+ * is the same record, and the same reasoning, as the expired-introspect branch
+ * in ./token.ts, whose `emitTokenLifecycle` header carries the full
+ * emit/no-emit doctrine.
  *
- * IT IS EMITTED FOR THE SAME REASON THEY ARE, which is not severity but replay
- * amplification: `audit_log` has no prune path, so a branch an anonymous caller
- * can reach with an invented string must never write to it. This branch cannot
- * be reached with an invented string — it requires a token this server issued
- * and still holds — and reaching it deletes that token, so a replay finds
- * nothing and writes nothing. One row per credential destroyed.
- *
- * THE RESIDUAL, STATED HERE BECAUSE THIS ENDPOINT CARRIES THE MOST OF IT: that
- * is one row per destroy ATTEMPT. Read-then-delete is not atomic and
- * `deleteAccessToken` returns void rather than a row count, so N concurrent
- * presentations of the SAME expired token each read the row before the first
- * delete commits and each write a row. /oauth/userinfo now carries the same
- * failure-only limiter as /oauth/introspect and /oauth/revoke (the expired
- * branch below records a failure), so a burst of the same expired token is
- * bounded at roughly one window's budget per edge IP rather than unbounded —
- * where before it had no limiter at all. Emit-first is kept anyway, because the
- * alternative is to emit AFTER a delete that reports what it removed, which
- * loses the record in precisely the failed-delete case this ordering exists
- * for. ./token.ts's `emitTokenLifecycle` header states the same trade for the
- * other three branches.
+ * It requires a token this server issued and still holds, so an invented
+ * string never reaches it. What bounds it is `firstExpiredTokenSighting`: the
+ * delete that used to make a replay write nothing is gone, so the gate gives
+ * one row per credential per process instead. The failure limiter on
+ * this route bounds the request rate on top of that.
  *
  * `oauth.token.userinfo` rather than `oauth.userinfo`: the subject of the event
  * is the token, and this endpoint is the second half of the same token-metadata
@@ -120,7 +107,7 @@ function isoOrNull(value: Date | null | undefined): string | null {
  * other emitter on this plane, so it stays joinable to the `oauth.token.issue`
  * row that minted it without the append-only table ever holding the credential.
  */
-function emitExpiredTokenDestroyed(
+function emitExpiredAccessToken(
   req: express.Request,
   tokenData: {
     client_id: string;
@@ -131,8 +118,11 @@ function emitExpiredTokenDestroyed(
   },
   token: string,
 ): void {
-  const audit = auditRequestContext(req);
   const fingerprint = credentialFingerprint(token);
+  if (!firstExpiredTokenSighting("oauth.token.userinfo", fingerprint.sha256)) {
+    return;
+  }
+  const audit = auditRequestContext(req);
   emit({
     actor_type: "user",
     actor_id: tokenData.user_id,
@@ -150,12 +140,10 @@ function emitExpiredTokenDestroyed(
       token_last4: fingerprint.last4,
       reason: "access_token_expired",
       token_type: "access_token",
-      // The chain's age is the forensic content — it is what the deleted row
-      // was carrying and what nothing else records once the row is gone.
       created_at: isoOrNull(tokenData.created_at),
       expires_at: isoOrNull(tokenData.expires_at),
-      // In the row because this delete takes the WHOLE row: a refresh token
-      // that had not itself expired dies with the access token.
+      // The refresh token lives in the same row and is NOT touched here; the
+      // value says how long it stays usable after this access token aged out.
       refresh_token_expires_at: isoOrNull(tokenData.refresh_token_expires_at),
     },
   });
@@ -215,16 +203,13 @@ userinfoRouter.get("/oauth/userinfo", async (req, res) => {
     // Check if token has expired
     if (Date.now() > tokenData.expires_at.getTime()) {
       // Counted: an expired token resolves to nothing, and a caller replaying
-      // one indefinitely is the shape being bounded. A real client hits this at
-      // most once, when its own token ages out.
+      // one indefinitely is the shape being bounded. A real client stops
+      // presenting it once it refreshes.
       recordUserinfoFailure(req);
-      // Before the delete, and never awaited: `emit` is fire-and-forget by
-      // contract, and ordering it first is what makes the record survive a
-      // delete that throws. The row describes a credential that will not
-      // exist to be looked up afterwards, so writing it second would lose it
-      // in exactly the case an operator is investigating.
-      emitExpiredTokenDestroyed(req, tokenData, token);
-      await oauthRepository.deleteAccessToken(token);
+      // Never awaited: `emit` is fire-and-forget by contract. The row is left
+      // in place, so the refresh token stored with it keeps working and
+      // `cleanupExpired` reaps the row when the whole chain has expired.
+      emitExpiredAccessToken(req, tokenData, token);
       return res.status(401).json({
         error: "invalid_token",
         error_description: "Access token has expired",
