@@ -244,3 +244,73 @@ describe("auth relay audit — the path the emitter is given", () => {
     expect(rows).toHaveLength(0);
   });
 });
+
+/**
+ * The relay copies EVERY `Set-Cookie` better-auth emits, not only the last.
+ *
+ * A `Headers` object folds repeated headers into one comma-joined value when it
+ * is iterated, and `res.setHeader` replaces rather than appends, so copying
+ * with `forEach` + `setHeader` kept only the final cookie: sign-in with
+ * "remember me" off lost the session cookie to the marker cookie that follows
+ * it, and a sign-out left the cookies it expires unexpired. The assertions read
+ * the response as a client does, as separate header lines.
+ */
+describe("auth relay — Set-Cookie", () => {
+  function getHeaders(path: string): Promise<http.IncomingHttpHeaders> {
+    return new Promise((resolve, reject) => {
+      http
+        .get({ host: "127.0.0.1", port, path }, (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.headers));
+        })
+        .on("error", reject);
+    });
+  }
+
+  it("delivers every cookie as its own header line, values intact", async () => {
+    authHandler.mockImplementation(async () => {
+      const headers = new Headers({ "content-type": "application/json" });
+      headers.append(
+        "set-cookie",
+        "better-auth.session_token=tok.sig; Path=/; HttpOnly; SameSite=Lax",
+      );
+      // A cookie value that holds a comma, as an Expires attribute does, must
+      // not be split or merged with its neighbour.
+      headers.append(
+        "set-cookie",
+        "better-auth.dont_remember=1.sig; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/",
+      );
+      headers.append(
+        "set-cookie",
+        "better-auth.session_data=; Max-Age=0; Path=/",
+      );
+      return new Response("{}", { status: 200, headers });
+    });
+
+    const headers = await getHeaders("/api/auth/get-session");
+
+    expect(headers["set-cookie"]).toEqual([
+      "better-auth.session_token=tok.sig; Path=/; HttpOnly; SameSite=Lax",
+      "better-auth.dont_remember=1.sig; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/",
+      "better-auth.session_data=; Max-Age=0; Path=/",
+    ]);
+    expect(headers["content-type"]).toContain("application/json");
+  });
+
+  it("sets no cookie header when better-auth sent none", async () => {
+    authHandler.mockImplementation(async () => new Response("null"));
+    const headers = await getHeaders("/api/auth/get-session");
+    expect(headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("still drops a CORS grant better-auth might emit", async () => {
+    authHandler.mockImplementation(
+      async () =>
+        new Response("null", {
+          headers: { "access-control-allow-origin": "*" },
+        }),
+    );
+    const headers = await getHeaders("/api/auth/get-session");
+    expect(headers["access-control-allow-origin"]).toBeUndefined();
+  });
+});

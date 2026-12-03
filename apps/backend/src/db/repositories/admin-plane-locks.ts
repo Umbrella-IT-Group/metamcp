@@ -29,7 +29,9 @@ import type { DbTransaction } from "./db-executor";
  *        the user row.
  *     b. User rows: the enabled administrators FOR UPDATE ordered by id, then
  *        the target account FOR UPDATE (`lockAccountTarget`); a key mint and
- *        a key re-activation take the key owner's row FOR SHARE.
+ *        a key re-activation take the key owner's row FOR SHARE, and so does
+ *        an M365 enrollment, which takes 4a first and then writes the user's
+ *        `m365_user_tokens` row (`M365TokensRepository.enrollUnderLocks`).
  *  5. Endpoint rows (FOR UPDATE for a write, FOR SHARE for a key mint or a
  *     key re-activation). A removal can then share-lock a remaining restricted
  *     sibling (under the same namespace gate), then lock its own presentation

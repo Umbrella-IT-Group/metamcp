@@ -16,10 +16,16 @@
  * lands right back here via `callbackUrl`.
  *
  * The PKCE verifier + state are held in an in-process map (10-minute
- * TTL, single-use). state ⇄ user binding: the callback re-validates the
- * live session AND requires it to be the same user that started the
- * flow, so a leaked/forged state can't graft one user's Microsoft
- * account onto another's gateway identity.
+ * TTL, single-use, one pending entry per user, capped in total). state ⇄
+ * session binding: the entry records the user AND the exact gateway session
+ * that began the flow, and the callback requires that same session, so a
+ * leaked/forged state can't graft one user's Microsoft account onto another's
+ * gateway identity, and a state begun before an administrator's revoke is
+ * dead even if the user signs in again afterwards (a new sign-in is a new
+ * session). The callback checks the session before the code exchange and again
+ * after it, under the locks a revoke, a disable and a delete take
+ * (`M365TokensRepository.enrollUnderLocks`), because the exchange is a network
+ * round trip during which any of those can land.
  *
  * The refresh token from the code exchange is AES-256-GCM enveloped
  * (`lib/m365/crypto.ts`) before touching Postgres. The id_token is
@@ -34,7 +40,10 @@ import { createHash, randomBytes } from "node:crypto";
 import express from "express";
 
 import { auth } from "@/auth";
-import { m365TokensRepository } from "@/db/repositories/m365-tokens.repo";
+import {
+  m365TokensRepository,
+  type M365UserTokenRow,
+} from "@/db/repositories/m365-tokens.repo";
 import { usersRepository } from "@/db/repositories/users.repo";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
@@ -45,7 +54,6 @@ import {
   getM365BrokerConfig,
   isM365BrokerConfigured,
 } from "../lib/m365/config";
-import { constantTimeEquals } from "../lib/m365/crypto";
 import {
   peekEnvelopeVersion,
   resolveEnvelopePolicy,
@@ -67,19 +75,124 @@ m365Router.use(securityHeaders);
 
 interface PendingEnrollment {
   userId: string;
+  /** The gateway session (better-auth session row id) that began the flow. */
+  sessionId: string;
   verifier: string;
   createdAt: number;
 }
 
 const STATE_TTL_MS = 10 * 60 * 1000;
-const pendingEnrollments = new Map<string, PendingEnrollment>();
 
-function sweepExpiredStates(): void {
-  const cutoff = Date.now() - STATE_TTL_MS;
-  for (const [state, pending] of pendingEnrollments) {
-    if (pending.createdAt < cutoff) pendingEnrollments.delete(state);
+/**
+ * Total pending enrollments the process will hold. One entry per user, so the
+ * cap is only reached by that many DISTINCT signed-in users starting a flow
+ * inside one TTL; the gateway has a handful of accounts. A new start past the
+ * cap is refused rather than evicting an older entry, so a burst cannot push
+ * another user's in-progress enrollment out.
+ */
+export const MAX_PENDING_ENROLLMENTS = 500;
+
+/**
+ * Keyed by the state value, so the callback is one Map lookup. The state is 256
+ * random bits that this process generated and handed out, so a hash lookup of
+ * what the caller sent leaks nothing a timing probe could use; the old scan
+ * over every entry with a constant-time compare was O(pending) per request for
+ * no gain.
+ */
+const pendingByState = new Map<string, PendingEnrollment>();
+/** user id to that user's one pending state, so a restart replaces the entry. */
+const stateByUser = new Map<string, string>();
+
+function dropPending(state: string, pending: PendingEnrollment): void {
+  pendingByState.delete(state);
+  if (stateByUser.get(pending.userId) === state) {
+    stateByUser.delete(pending.userId);
   }
 }
+
+/**
+ * Entries are only ever appended and `createdAt` never goes backwards, so the
+ * Map's insertion order is age order: stop at the first live entry.
+ */
+function sweepExpiredStates(): void {
+  const cutoff = Date.now() - STATE_TTL_MS;
+  for (const [state, pending] of pendingByState) {
+    if (pending.createdAt >= cutoff) break;
+    dropPending(state, pending);
+  }
+}
+
+/**
+ * Register a new flow for `userId` and return its state and verifier, or
+ * `undefined` when the store is full. The user's previous pending flow, if any,
+ * is replaced: only the newest link a user opened can complete.
+ */
+function beginPendingEnrollment(
+  userId: string,
+  sessionId: string,
+): { state: string; verifier: string } | undefined {
+  sweepExpiredStates();
+  const previous = stateByUser.get(userId);
+  if (previous !== undefined) {
+    const old = pendingByState.get(previous);
+    if (old) dropPending(previous, old);
+    else stateByUser.delete(userId);
+  }
+  if (pendingByState.size >= MAX_PENDING_ENROLLMENTS) return undefined;
+
+  const state = b64u(randomBytes(32));
+  const verifier = b64u(randomBytes(48));
+  pendingByState.set(state, {
+    userId,
+    sessionId,
+    verifier,
+    createdAt: Date.now(),
+  });
+  stateByUser.set(userId, state);
+  return { state, verifier };
+}
+
+/** Single-use: the entry is removed whether or not the caller goes on. */
+function takePendingEnrollment(state: string): PendingEnrollment | undefined {
+  sweepExpiredStates();
+  const pending = pendingByState.get(state);
+  if (!pending) return undefined;
+  dropPending(state, pending);
+  return pending;
+}
+
+/** Test seam: forget every pending flow. */
+export function __resetPendingEnrollmentsForTesting(): void {
+  pendingByState.clear();
+  stateByUser.clear();
+}
+
+/**
+ * The provider error codes the callback will name in its log line: RFC 6749
+ * 4.1.2.1, OpenID Connect Core 3.1.2.6 and the Entra codes that surface on an
+ * authorize redirect. Anything else is logged as `other`. The query string is
+ * reachable before sign-in, so neither the code nor the free-form description
+ * is written to the log as received.
+ */
+const PROVIDER_ERROR_CODES = new Set([
+  "invalid_request",
+  "unauthorized_client",
+  "access_denied",
+  "unsupported_response_type",
+  "invalid_scope",
+  "server_error",
+  "temporarily_unavailable",
+  "interaction_required",
+  "login_required",
+  "account_selection_required",
+  "consent_required",
+  "invalid_request_uri",
+  "invalid_request_object",
+  "request_not_supported",
+  "request_uri_not_supported",
+  "registration_not_supported",
+  "invalid_resource",
+]);
 
 const b64u = (buf: Buffer) => buf.toString("base64url");
 
@@ -97,12 +210,15 @@ function webHeadersFromExpress(req: express.Request): Headers {
 
 async function getSessionUser(
   req: express.Request,
-): Promise<{ id: string; email: string } | undefined> {
+): Promise<{ id: string; email: string; sessionId: string } | undefined> {
   try {
     const session = await auth.api.getSession({
       headers: webHeadersFromExpress(req),
     });
-    if (session?.user?.id) {
+    // The session row's id is part of the answer: enrollment binds to the
+    // exact session, not only to the user. A session without one cannot be
+    // bound, so it is treated as no session.
+    if (session?.user?.id && session.session?.id) {
       // `users.disabled` enforcement (migration 0027). Sessions in this fork
       // live 30 days and this router resolves them directly through
       // better-auth, so neither the sign-in hook nor the tRPC context guard is
@@ -126,7 +242,11 @@ async function getSessionUser(
         );
         return undefined;
       }
-      return { id: session.user.id, email: session.user.email };
+      return {
+        id: session.user.id,
+        email: session.user.email,
+        sessionId: session.session.id,
+      };
     }
   } catch (error) {
     logger.warn(
@@ -135,6 +255,22 @@ async function getSessionUser(
     );
   }
   return undefined;
+}
+
+/**
+ * Is `origin` the gateway's own origin (the one `APP_URL` names)? Compared as
+ * parsed origins, so a trailing slash or path on `APP_URL` does not matter and
+ * a lookalike host or another port does not match. Absent, `null` and
+ * unparseable values are all "no".
+ */
+function isGatewayOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  try {
+    const expected = new URL(process.env.APP_URL ?? "").origin;
+    return expected !== "null" && new URL(origin).origin === expected;
+  } catch {
+    return false;
+  }
 }
 
 /** Login redirect preserving the requested return path. */
@@ -196,15 +332,20 @@ m365Router.get("/m365/enroll", async (req, res) => {
   if (!user) return redirectToLogin(res, "/m365/enroll");
 
   const config = getM365BrokerConfig();
-  sweepExpiredStates();
 
-  const state = b64u(randomBytes(32));
-  const verifier = b64u(randomBytes(48));
-  pendingEnrollments.set(state, {
-    userId: user.id,
-    verifier,
-    createdAt: Date.now(),
-  });
+  const begun = beginPendingEnrollment(user.id, user.sessionId);
+  if (!begun) {
+    logger.warn("M365 broker: enrollment refused, pending store is full");
+    res.setHeader("Retry-After", String(Math.ceil(STATE_TTL_MS / 1000)));
+    sendHtml(
+      res,
+      503,
+      "Microsoft 365 connection unavailable",
+      "<p>Too many connections are in progress. Try again in a few minutes from <code>/m365/enroll</code>.</p>",
+    );
+    return;
+  }
+  const { state, verifier } = begun;
 
   const challenge = b64u(createHash("sha256").update(verifier).digest());
   const authorizeParams = new URLSearchParams({
@@ -231,14 +372,21 @@ m365Router.get("/m365/enroll", async (req, res) => {
 m365Router.get("/m365/callback", async (req, res) => {
   if (!isM365BrokerConfigured()) return notConfiguredResponse(res);
 
-  const { code, state, error, error_description } = req.query as Record<
-    string,
-    string | undefined
-  >;
+  const { code, state, error } = req.query as Record<string, unknown>;
 
   if (error) {
+    // A fixed event and an allowlisted provider code, nothing else. This branch
+    // is reachable with no session at all, so `error` and `error_description`
+    // are whatever the requester wrote; logging them would let anyone put text
+    // of their choosing into the log stream.
     logger.warn(
-      `M365 broker: Entra returned error on callback: ${error} — ${error_description}`,
+      JSON.stringify({
+        event: "m365_callback_provider_error",
+        error:
+          typeof error === "string" && PROVIDER_ERROR_CODES.has(error)
+            ? error
+            : "other",
+      }),
     );
     sendHtml(
       res,
@@ -249,7 +397,12 @@ m365Router.get("/m365/callback", async (req, res) => {
     return;
   }
 
-  if (!code || !state) {
+  if (
+    typeof code !== "string" ||
+    typeof state !== "string" ||
+    !code ||
+    !state
+  ) {
     sendHtml(
       res,
       400,
@@ -259,16 +412,9 @@ m365Router.get("/m365/callback", async (req, res) => {
     return;
   }
 
-  // Single-use state lookup (constant-time key comparison).
-  sweepExpiredStates();
-  let pending: PendingEnrollment | undefined;
-  for (const [storedState, candidate] of pendingEnrollments) {
-    if (constantTimeEquals(storedState, state)) {
-      pending = candidate;
-      pendingEnrollments.delete(storedState);
-      break;
-    }
-  }
+  // Single-use state lookup: removed here whatever happens next, so a state
+  // cannot be tried twice.
+  const pending = takePendingEnrollment(state);
   if (!pending) {
     sendHtml(
       res,
@@ -279,13 +425,20 @@ m365Router.get("/m365/callback", async (req, res) => {
     return;
   }
 
-  // The callback must arrive on the SAME signed-in gateway user that
-  // started the flow — defends against grafting a Microsoft account
-  // onto someone else's gateway identity.
+  // The callback must arrive on the SAME gateway SESSION that started the flow,
+  // not merely the same user. This defends against grafting a Microsoft account
+  // onto someone else's gateway identity, and it makes a flow begun before an
+  // administrator's revoke unusable after the user signs back in: the fresh
+  // sign-in is a different session. Checked again, under locks, after the
+  // exchange (`enrollUnderLocks` below).
   const user = await getSessionUser(req);
-  if (!user || user.id !== pending.userId) {
+  if (
+    !user ||
+    user.id !== pending.userId ||
+    user.sessionId !== pending.sessionId
+  ) {
     logger.warn(
-      `M365 broker: callback session mismatch (flow user ${pending.userId}, session user ${user?.id ?? "none"})`,
+      `M365 broker: callback session mismatch (flow user ${pending.userId}, session user ${user?.id ?? "none"}, same session ${user?.sessionId === pending.sessionId})`,
     );
     sendHtml(
       res,
@@ -372,70 +525,57 @@ m365Router.get("/m365/callback", async (req, res) => {
     );
   }
 
-  // Audit-visibility: a re-enrollment that lands on a DIFFERENT
-  // Microsoft account than the one previously stored is legal (the
-  // user may genuinely switch accounts) but worth a loud trace — it is
-  // the account-grafting shape the session⇄state binding defends
-  // against, so log when it happens through the legitimate path too.
-  // The envelope version of the row being replaced, so a re-enrollment never
-  // lowers a bound (v2) row when the write version is unset. A missing row is
-  // different from a failed read: in keep mode a failed read cannot safely
-  // choose v1, because there may already be a bound row.
-  let previousVersion: ReturnType<typeof peekEnvelopeVersion> = null;
+  // The write, under the locks and with the session re-checked there: the code
+  // exchange above took as long as Microsoft took, and a revoke, a disable or a
+  // delete may have landed during it. The exchange itself stays outside this
+  // transaction, so no lock is held across the network.
+  //
+  // `build` runs inside the transaction with the stored row as read there. The
+  // envelope version of the row being replaced is taken from it, so a
+  // re-enrollment never lowers a bound (v2) row when the write version is unset.
+  // A missing row is different from a failed read: in keep mode a failed read
+  // cannot safely choose v1, because there may already be a bound row.
+  // Set from inside the transaction callback; a holder object because a plain
+  // `let` assigned in a closure is narrowed to `undefined` after the call.
+  const replaced: { row?: M365UserTokenRow } = {};
+  const refreshToken = tokenBody.refresh_token;
+  let outcome: Awaited<
+    ReturnType<typeof m365TokensRepository.enrollUnderLocks>
+  >;
   try {
-    const existing = await m365TokensRepository.findByUserId(user.id);
-    previousVersion = peekEnvelopeVersion(existing?.rt_ciphertext);
-    if (
-      existing &&
-      existing.entra_oid &&
-      entraOid &&
-      existing.entra_oid !== entraOid
-    ) {
-      logger.warn(
-        `M365 broker: re-enrollment for user ${user.id} switched Microsoft accounts (oid ${existing.entra_oid} → ${entraOid}, upn ${existing.entra_upn ?? "?"} → ${entraUpn ?? "?"})`,
-      );
-      logger.info(
-        JSON.stringify({
-          event: "m365_enroll_account_switch",
+    outcome = await m365TokensRepository.enrollUnderLocks(
+      user.id,
+      pending.sessionId,
+      (stored) => {
+        let previousVersion: ReturnType<typeof peekEnvelopeVersion> = null;
+        if (stored.failed) {
+          const mustKeepVersion = resolveEnvelopePolicy().mode === "keep";
+          logger.warn(
+            `M365 broker: pre-enrollment row lookup failed for user ${user.id} (${mustKeepVersion ? "enrollment stopped to preserve the stored envelope version" : "continuing under an explicit envelope policy"}):`,
+            describeDbError(stored.error),
+          );
+          if (mustKeepVersion) return null;
+        } else {
+          replaced.row = stored.row;
+          previousVersion = peekEnvelopeVersion(stored.row?.rt_ciphertext);
+        }
+        return {
           user_id: user.id,
-          previous_oid: existing.entra_oid,
-          new_oid: entraOid,
-        }),
-      );
-    }
-  } catch (lookupError) {
-    const mustKeepVersion = resolveEnvelopePolicy().mode === "keep";
-    logger.warn(
-      `M365 broker: pre-enrollment row lookup failed for user ${user.id} (${mustKeepVersion ? "enrollment stopped to preserve the stored envelope version" : "continuing under an explicit envelope policy"}):`,
-      describeDbError(lookupError),
+          entra_oid: entraOid,
+          tenant_id: entraTid,
+          entra_upn: entraUpn,
+          rt_ciphertext: sealUserRefreshToken(
+            refreshToken,
+            config.kek,
+            config.kekId,
+            user.id,
+            previousVersion,
+          ),
+          kek_id: config.kekId,
+          scopes_granted: tokenBody.scope ?? config.scopes,
+        };
+      },
     );
-    if (mustKeepVersion) {
-      sendHtml(
-        res,
-        500,
-        "Microsoft 365 connection failed",
-        "<p>The gateway could not read your existing credential. Please try connecting again.</p>",
-      );
-      return;
-    }
-  }
-
-  try {
-    await m365TokensRepository.upsertEnrollment({
-      user_id: user.id,
-      entra_oid: entraOid,
-      tenant_id: entraTid,
-      entra_upn: entraUpn,
-      rt_ciphertext: sealUserRefreshToken(
-        tokenBody.refresh_token,
-        config.kek,
-        config.kekId,
-        user.id,
-        previousVersion,
-      ),
-      kek_id: config.kekId,
-      scopes_granted: tokenBody.scope ?? config.scopes,
-    });
   } catch (dbError) {
     logger.error(
       `M365 broker: failed to persist enrollment for user ${user.id}:`,
@@ -448,6 +588,54 @@ m365Router.get("/m365/callback", async (req, res) => {
       "<p>The gateway could not store your credential. The operator has been signaled in logs.</p>",
     );
     return;
+  }
+
+  if (outcome.status === "refused") {
+    // Nothing was written. The grant Microsoft just issued is simply not kept.
+    logger.warn(
+      JSON.stringify({
+        event: "m365_enroll_refused",
+        user_id: user.id,
+        reason: "session_ended_or_account_disabled",
+      }),
+    );
+    sendHtml(
+      res,
+      403,
+      "Microsoft 365 connection failed",
+      "<p>Your gateway session ended during enrollment. Sign in and start again from <code>/m365/enroll</code>.</p>",
+    );
+    return;
+  }
+  if (outcome.status === "stopped") {
+    sendHtml(
+      res,
+      500,
+      "Microsoft 365 connection failed",
+      "<p>The gateway could not read your existing credential. Please try connecting again.</p>",
+    );
+    return;
+  }
+
+  // Audit-visibility: a re-enrollment that lands on a DIFFERENT Microsoft
+  // account than the one previously stored is legal (the user may genuinely
+  // switch accounts) but worth a loud trace. It is the account-grafting shape
+  // the session ⇄ state binding defends against, so log when it happens through
+  // the legitimate path too. Logged after the commit so it describes a write
+  // that happened.
+  const before = replaced.row;
+  if (before && before.entra_oid && entraOid && before.entra_oid !== entraOid) {
+    logger.warn(
+      `M365 broker: re-enrollment for user ${user.id} switched Microsoft accounts (oid ${before.entra_oid} → ${entraOid}, upn ${before.entra_upn ?? "?"} → ${entraUpn ?? "?"})`,
+    );
+    logger.info(
+      JSON.stringify({
+        event: "m365_enroll_account_switch",
+        user_id: user.id,
+        previous_oid: before.entra_oid,
+        new_oid: entraOid,
+      }),
+    );
   }
 
   // Fresh grant supersedes any cached/held token state.
@@ -493,6 +681,19 @@ m365Router.post("/m365/disconnect", async (req, res) => {
   const user = await getSessionUser(req);
   if (!user) {
     res.status(401).json({ error: "authentication_required" });
+    return;
+  }
+  // The gateway's own origin only. This route changes state on the strength of
+  // the session cookie alone (no body, no token), so a page on another origin
+  // could otherwise have a signed-in user's browser post to it. Browsers send
+  // `Origin` on every POST, so a request without one, or with `null`, is not
+  // the gateway's own page and is refused. Checked after the session so a
+  // signed-out caller still sees the 401 every route answers.
+  if (!isGatewayOrigin(req.get("origin"))) {
+    logger.warn(
+      `M365 broker: disconnect refused reason=origin user=${user.id}`,
+    );
+    res.status(403).json({ error: "origin_not_allowed" });
     return;
   }
   const deleted = await m365TokensRepository.deleteByUserId(user.id);

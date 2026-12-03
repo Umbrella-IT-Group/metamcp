@@ -26,6 +26,7 @@ import { assertAccountChangeAllowed } from "../lib/account-rails";
 import { emitAdminEvent } from "../lib/audit/admin-event";
 import { withAdminAuditTx } from "../lib/audit/admin-write";
 import { clampAuditText } from "../lib/audit/audit-emitter";
+import { m365MintService } from "../lib/m365/mint-service";
 
 /**
  * RFC 5321 §4.5.3.1.3: the longest legal email address.
@@ -214,6 +215,13 @@ export const usersImplementations = {
       }
       const updated = outcome.updated;
 
+      // After the commit, so the flush follows the state it is flushing for. A
+      // cached Graph access token (up to about an hour) and a held rotation
+      // would otherwise keep serving M365 calls for an account whose access was
+      // just cut, as soon as it could reach the mint path again. Enabling an
+      // account flushes too: nothing is lost by a cold cache.
+      m365MintService.invalidateUser(input.user_id);
+
       logger.info(
         `${input.disabled ? "Disabled" : "Enabled"} user ${input.user_id} ` +
           `via admin UI (actor ${actorUserId})`,
@@ -313,6 +321,9 @@ export const usersImplementations = {
       }
       const revoked = revokedOrNull;
 
+      // After the commit, for the reason given in `setDisabled`.
+      m365MintService.invalidateUser(input.user_id);
+
       logger.info(
         `Revoked access for user ${target.email} (${input.user_id}) via admin UI: ` +
           `${revoked.sessions_deleted} sessions, ${revoked.oauth_tokens_deleted} OAuth tokens, ` +
@@ -399,6 +410,9 @@ export const usersImplementations = {
       if (!deleted) {
         return { success: false, message: "User not found" };
       }
+
+      // After the commit, for the reason given in `setDisabled`.
+      m365MintService.invalidateUser(input.user_id);
 
       logger.info(
         `Deleted user ${target.email} (${input.user_id}) via admin UI; cascade removed ` +

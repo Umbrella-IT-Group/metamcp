@@ -20,7 +20,10 @@
 import { and, eq } from "drizzle-orm";
 
 import { db } from "../index";
-import { m365UserTokensTable } from "../schema";
+import { m365UserTokensTable, usersTable } from "../schema";
+import type { DbExecutor } from "./db-executor";
+import { lockOAuthUser } from "./oauth-user-lock";
+import { usersRepository } from "./users.repo";
 
 export interface M365UserTokenRow {
   uuid: string;
@@ -47,9 +50,32 @@ export interface UpsertM365EnrollmentInput {
   scopes_granted: string;
 }
 
+/**
+ * What `enrollUnderLocks` found when it read the stored grant: the row (or
+ * `undefined` for a user who never enrolled), or the failure of the read. A
+ * failed read is not an absent row, and the caller decides what a failure
+ * means for it.
+ */
+export type StoredGrantRead =
+  | { failed: false; row: M365UserTokenRow | undefined }
+  | { failed: true; error: unknown };
+
+/**
+ * The outcome of an enrollment write. `refused`: the session that began the
+ * enrollment no longer exists, or the account is disabled or deleted, as
+ * judged under the locks. `stopped`: the caller's `build` declined to write.
+ */
+export type EnrollmentOutcome =
+  | { status: "enrolled"; row: M365UserTokenRow }
+  | { status: "refused" }
+  | { status: "stopped" };
+
 export class M365TokensRepository {
-  async findByUserId(userId: string): Promise<M365UserTokenRow | undefined> {
-    const [row] = await db
+  async findByUserId(
+    userId: string,
+    executor: DbExecutor = db,
+  ): Promise<M365UserTokenRow | undefined> {
+    const [row] = await executor
       .select()
       .from(m365UserTokensTable)
       .where(eq(m365UserTokensTable.user_id, userId))
@@ -64,8 +90,9 @@ export class M365TokensRepository {
    */
   async upsertEnrollment(
     input: UpsertM365EnrollmentInput,
+    executor: DbExecutor = db,
   ): Promise<M365UserTokenRow> {
-    const [row] = await db
+    const [row] = await executor
       .insert(m365UserTokensTable)
       .values({
         user_id: input.user_id,
@@ -93,6 +120,75 @@ export class M365TokensRepository {
       })
       .returning();
     return row as M365UserTokenRow;
+  }
+
+  /**
+   * Write an enrollment only while the enrolling session is still live and the
+   * account is still enabled, judged under the locks a revoke, a disable and a
+   * delete take, in the order those take them.
+   *
+   * One transaction, in the established lock order
+   * (db/repositories/admin-plane-locks): the user's OAuth credential lock
+   * (position 4a, the one `users.revokeAccess` takes before it touches any
+   * row), then the account row FOR SHARE (4b), then this table's row through
+   * the read and the write. FOR SHARE is enough: the enrollment only needs the
+   * row not to change or vanish under it, and a disable or delete (which lock
+   * the row FOR UPDATE) waits for this transaction, or has already committed
+   * and is seen here. A revoke waits on the credential lock instead, so it
+   * lands before this transaction (and the session check below finds no
+   * session) or after it (and resets the grant this wrote).
+   *
+   * WHY THE SESSION IS CHECKED HERE. The callback resolves the session before
+   * the code exchange, which is a network round trip of unbounded length. A
+   * revoke that commits during it deletes the session rows, and a fresh sign-in
+   * afterwards makes a NEW session, so the check is of the exact session id the
+   * enrollment began under, not of "some live session for the user".
+   *
+   * The remote exchange is NOT inside this transaction: the caller finishes it
+   * first and only then calls this, so no lock is held across the network.
+   *
+   * `build` receives the stored grant as read inside the transaction, through a
+   * savepoint (a failed read must not abort the transaction the write needs),
+   * and returns what to write, or `null` to write nothing.
+   */
+  async enrollUnderLocks(
+    userId: string,
+    sessionId: string,
+    build: (stored: StoredGrantRead) => UpsertM365EnrollmentInput | null,
+  ): Promise<EnrollmentOutcome> {
+    return await db.transaction(async (tx) => {
+      await lockOAuthUser(tx, userId);
+
+      const [account] = await tx
+        .select({ disabled: usersTable.disabled })
+        .from(usersTable)
+        .where(eq(usersTable.id, userId))
+        .for("share");
+      // A missing row is refused too (a deleted account), as `isDisabled` does.
+      if (!account || account.disabled) return { status: "refused" };
+      if (!(await usersRepository.hasLiveSession(sessionId, userId, tx))) {
+        return { status: "refused" };
+      }
+
+      let stored: StoredGrantRead;
+      try {
+        stored = {
+          failed: false,
+          row: await tx.transaction((savepoint) =>
+            this.findByUserId(userId, savepoint),
+          ),
+        };
+      } catch (error) {
+        stored = { failed: true, error };
+      }
+
+      const input = build(stored);
+      if (!input) return { status: "stopped" };
+      return {
+        status: "enrolled",
+        row: await this.upsertEnrollment(input, tx),
+      };
+    });
   }
 
   /**
