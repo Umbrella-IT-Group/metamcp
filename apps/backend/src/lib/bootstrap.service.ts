@@ -688,14 +688,23 @@ async function ensureUser(
   email: string;
 }> {
   const email = userConfig.email;
+  const normalizedEmail = email.toLowerCase();
   const password = userConfig.password;
   const name = userConfig.name ?? "User";
 
   console.log(`🔧 Initializing user: ${email}`);
 
-  const existing = await db.query.usersTable.findFirst({
+  // Preserve an exact match for legacy rows. Better Auth stores new
+  // accounts in lower case, so a mixed-case configuration must find that
+  // row on subsequent boots too.
+  let existing = await db.query.usersTable.findFirst({
     where: eq(usersTable.email, email),
   });
+  if (!existing && normalizedEmail !== email) {
+    existing = await db.query.usersTable.findFirst({
+      where: eq(usersTable.email, normalizedEmail),
+    });
+  }
 
   await warnIfPasswordChanged(
     email,
@@ -746,7 +755,7 @@ async function ensureUser(
   const user =
     existing ??
     (await db.query.usersTable.findFirst({
-      where: eq(usersTable.email, email),
+      where: eq(usersTable.email, normalizedEmail),
     }));
 
   if (!user) {
@@ -826,10 +835,10 @@ async function bootstrapUsers(config: EnvConfig): Promise<Map<string, string>> {
 
 async function maybeDeleteOtherUsers(
   config: EnvConfig,
-  bootstrappedEmails: string[],
+  bootstrappedUserIds: string[],
 ): Promise<void> {
   if (!config.deleteOtherUsers) return;
-  if (bootstrappedEmails.length === 0) {
+  if (bootstrappedUserIds.length === 0) {
     console.warn(
       "⚠️ BOOTSTRAP_DELETE_OTHER_USERS=true but no bootstrapped users found; skipping to avoid lockout.",
     );
@@ -843,7 +852,7 @@ async function maybeDeleteOtherUsers(
   try {
     await db
       .delete(usersTable)
-      .where(notInArray(usersTable.email, bootstrappedEmails));
+      .where(notInArray(usersTable.id, bootstrappedUserIds));
     console.log("✓ Deleted other users");
   } catch (err) {
     console.warn("⚠️ Failed to delete other users:", describeDbError(err));
@@ -1527,8 +1536,9 @@ export async function initializeEnvironmentConfiguration(): Promise<void> {
 
   // Delete other users after bootstrapping configured users
   try {
-    const bootstrappedEmails = Array.from(userMap.keys());
-    await maybeDeleteOtherUsers(config, bootstrappedEmails);
+    // The map is keyed by configured owner email, which can differ in
+    // case from the address Better Auth stored.
+    await maybeDeleteOtherUsers(config, Array.from(userMap.values()));
   } catch (err) {
     console.warn("⚠️ User cleanup step failed:", describeDbError(err));
   }

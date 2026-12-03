@@ -341,12 +341,13 @@ describeIfDb("startup account handling (real Postgres)", () => {
     expect((await userByEmail(email)).role).toBe("admin");
   });
 
-  it("creates a missing account verified through a closed gate, and the promotion accepts it", async () => {
+  it("verifies and promotes a new account with a mixed-case configured email", async () => {
     const email = emailFor("created");
+    const configuredEmail = email.replace("created", "Created");
     await setConfig("DISABLE_SIGNUP", "true");
     await setConfig("DISABLE_BASIC_AUTH", "false");
 
-    bootstrapEnv(email, NEW_PASSWORD, false);
+    bootstrapEnv(configuredEmail, NEW_PASSWORD, false);
     await initializeEnvironmentConfiguration();
 
     const created = await userByEmail(email);
@@ -355,9 +356,14 @@ describeIfDb("startup account handling (real Postgres)", () => {
     expect(await passwordVerifies(created.id, NEW_PASSWORD)).toBe(true);
 
     const promoted = await convergeConfiguredAdmins({
-      METAMCP_ADMIN_EMAIL: email,
+      METAMCP_ADMIN_EMAIL: configuredEmail,
     });
     expect(promoted.promoted).toEqual([created.id]);
+
+    bootstrapEnv(configuredEmail, OLD_PASSWORD, true);
+    await initializeEnvironmentConfiguration();
+    expect((await userByEmail(email)).id).toBe(created.id);
+    expect(await passwordVerifies(created.id, OLD_PASSWORD)).toBe(true);
   });
 
   it("keeps a closed gate closed for a visitor after the boot", async () => {
