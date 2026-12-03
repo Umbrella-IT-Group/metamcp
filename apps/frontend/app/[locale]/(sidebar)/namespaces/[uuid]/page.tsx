@@ -99,12 +99,7 @@ export default function NamespaceDetailPage({
     bearerToken: undefined,
     isMetaMCP: true, // Indicate this is a MetaMCP connection
     includeInactiveServers: true, // Include all servers regardless of status in namespace management
-    onNotification: (notification) => {
-      console.log("MetaMCP Notification:", notification);
-    },
-    onStdErrNotification: (notification) => {
-      console.error("MetaMCP StdErr:", notification);
-    },
+    // No onNotification / onStdErrNotification: see mcp-servers/[uuid]/page.
     enabled: Boolean(namespace && !isLoading),
   });
 

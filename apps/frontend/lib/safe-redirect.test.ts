@@ -52,10 +52,23 @@ describe("toSafeInternalPath", () => {
     [".evil.com", "bare host, no leading slash"],
     ["https://evil", "absolute URL to another origin"],
     ["javascript:", "non-navigational scheme"],
+    ["/.//x", "dot segment resolves to a protocol-relative path"],
+    ["/..//x", "parent segment resolves to a protocol-relative path"],
+    ["/%2e//x", "encoded dot segment resolves to a protocol-relative path"],
+    ["/%2E%2E//x", "encoded parent segment resolves to //x"],
+    ["/x/..//x/p?q=1", "nested parent segment resolves to //x/p?q=1"],
+    ["/x/./..//evil.example/p", "mixed dot segments resolve to //evil.example"],
+    ["/x?next=\\evil", "backslash in the query string"],
   ];
 
   it.each(REJECTED)("rejects %s (%s) and falls back to /", (input) => {
     expect(toSafeInternalPath(input)).toBe("/");
+  });
+
+  it("keeps a path with dot segments that stays a single-slash path", () => {
+    expect(toSafeInternalPath("/a/./b")).toBe("/a/b");
+    expect(toSafeInternalPath("/a/../b?q=1#h")).toBe("/b?q=1#h");
+    expect(toSafeInternalPath("/a//b")).toBe("/a//b");
   });
 
   it("falls back to / for empty, null and undefined", () => {

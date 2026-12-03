@@ -1073,6 +1073,88 @@ describe("which server the hook asks the proxy to open", () => {
     },
   );
 
+  describe("a STDIO server", () => {
+    const COMMAND = "npx";
+    const ARGS = "-y some-server --token ARG-SECRET";
+
+    it("is opened by uuid alone: no command or arguments in the URL", async () => {
+      const requested = refusingProxy();
+      const hook = await mounted({
+        mcpServerUuid: REGISTERED,
+        transportType: "STDIO",
+        command: COMMAND,
+        args: ARGS,
+        url: "",
+      });
+
+      await hook.run(() => hook.current.connect());
+
+      const proxy = requested.find(
+        (url) => url.pathname === "/mcp-proxy/server/stdio",
+      );
+      expect(proxy?.searchParams.get("mcpServerUuid")).toBe(REGISTERED);
+      expect(proxy?.searchParams.has("command")).toBe(false);
+      expect(proxy?.searchParams.has("args")).toBe(false);
+      expect(proxy?.href).not.toContain("ARG-SECRET");
+      await hook.unmount();
+    });
+
+    it("still sends the command line when there is no uuid to send", async () => {
+      const requested = refusingProxy();
+      const hook = await mounted({
+        mcpServerUuid: "",
+        transportType: "STDIO",
+        command: COMMAND,
+        args: ARGS,
+        url: "",
+      });
+
+      await hook.run(() => hook.current.connect());
+
+      const proxy = requested.find(
+        (url) => url.pathname === "/mcp-proxy/server/stdio",
+      );
+      expect(proxy?.searchParams.has("mcpServerUuid")).toBe(false);
+      expect(proxy?.searchParams.get("command")).toBe(COMMAND);
+      expect(proxy?.searchParams.get("args")).toBe(ARGS);
+      await hook.unmount();
+    });
+
+    it.each([
+      ["STDIO", ARGS, ""],
+      ["SSE", "", "http://mcp-backend.example.com:3000/sse?api_key=ROW-SECRET"],
+    ] as const)(
+      "logs a failed %s connect by route and server, never by the full URL",
+      async (transportType, args, url) => {
+        refusingProxy();
+        const hook = await mounted({
+          mcpServerUuid: REGISTERED,
+          transportType,
+          command: COMMAND,
+          args,
+          url,
+        });
+
+        await hook.run(() => hook.current.connect());
+
+        const logged = vi
+          .mocked(console.error)
+          .mock.calls.map((call) => String(call[0]))
+          .find((line) => line.startsWith("Failed to connect to MCP Server"));
+        expect(logged).toBeDefined();
+        expect(logged).toContain(
+          `/mcp-proxy/server/${transportType.toLowerCase()}`,
+        );
+        expect(logged).toContain(REGISTERED);
+        expect(logged).not.toContain("?");
+        expect(logged).not.toContain("ARG-SECRET");
+        expect(logged).not.toContain("ROW-SECRET");
+        expect(logged).not.toContain("gateway.example.test");
+        await hook.unmount();
+      },
+    );
+  });
+
   // The compatibility path: a target with no uuid (no current page has one)
   // is still named by its url, and the proxy holds that to public addresses.
   it.each(TRANSPORTS)(

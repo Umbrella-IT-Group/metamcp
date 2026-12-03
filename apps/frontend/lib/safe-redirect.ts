@@ -21,7 +21,10 @@ import { getAppUrl } from "./env";
  *     would resolve to another host;
  *   - parsed against the app origin it resolves back to that SAME origin, so
  *     any authority a path still manages to smuggle is caught by the URL
- *     parser rather than by trying to pattern-match every trick.
+ *     parser rather than by trying to pattern-match every trick;
+ *   - the RESOLVED path (dot segments collapsed) again does not begin with
+ *     "//" or contain a backslash, because the earlier two checks only see the
+ *     raw text and "/.//x" resolves to "//x".
  *
  * The returned value is the resolved path plus any query and hash the caller
  * supplied, all guaranteed same-origin by the check above.
@@ -47,7 +50,14 @@ export function toSafeInternalPath(
     const appOrigin = new URL(appUrl).origin;
     const target = new URL(value, appUrl);
     if (target.origin !== appOrigin) return fallback;
-    return target.pathname + target.search + target.hash;
+    const resolved = target.pathname + target.search + target.hash;
+    // The checks above ran on the RAW value, but what the caller navigates to
+    // is the RESOLVED one. The URL parser collapses dot segments, so a raw
+    // "/.//x", "/..//x", "/%2e//x" or "/x/..//x" (each begins with a single "/")
+    // resolves to a pathname beginning "//", and a browser reads a navigation
+    // to "//x" as a protocol-relative URL, another host. Re-check the result.
+    if (resolved.startsWith("//") || resolved.includes("\\")) return fallback;
+    return resolved;
   } catch {
     return fallback;
   }

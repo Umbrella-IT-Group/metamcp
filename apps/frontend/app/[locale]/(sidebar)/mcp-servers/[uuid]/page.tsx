@@ -148,12 +148,9 @@ export default function McpServerDetailPage({
     args: server?.args?.join(" ") || "",
     url: server?.url || "",
     bearerToken: server?.bearerToken || undefined,
-    onNotification: (notification) => {
-      console.log("MCP Notification:", notification);
-    },
-    onStdErrNotification: (notification) => {
-      console.error("MCP StdErr:", notification);
-    },
+    // No onNotification / onStdErrNotification: this page shows no
+    // notifications, and what an upstream server sends (tool output, stderr)
+    // does not belong in the browser console. The Inspector page has the panel.
     enabled: Boolean(
       server &&
         !isLoading &&
