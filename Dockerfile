@@ -101,15 +101,6 @@ RUN set -e; \
 FROM base AS runner
 WORKDIR /app
 
-# Production by default. Several code paths choose their stricter behavior on
-# NODE_ENV (error detail in responses, cookie flags, the shipped-placeholder
-# checks), so an operator who runs the image without setting it, or with a
-# compose file that drops it, would otherwise get development behavior on a
-# production image. The deploy compose already sets this, so it changes nothing
-# there; a variable set at run time still overrides it. Only the runner stage:
-# the builder needs the development dependency set.
-ENV NODE_ENV=production
-
 # OCI image labels
 LABEL org.opencontainers.image.source="https://github.com/metatool-ai/metamcp"
 LABEL org.opencontainers.image.description="MetaMCP - aggregates MCP servers into a unified MetaMCP"
@@ -163,6 +154,18 @@ COPY --from=builder --chown=nextjs:nodejs /app/pnpm-lock.yaml ./
 # unlinked. The old ad-hoc `pnpm add` masked this by triggering its own full
 # reconcile; with that gone, the prod install has to complete on its own.
 RUN CI=1 pnpm install --prod --frozen-lockfile
+
+# Production by default. Several code paths choose their stricter behavior on
+# NODE_ENV (error detail in responses, cookie flags, the shipped-placeholder
+# checks), so an operator who runs the image without setting it, or with a
+# compose file that drops it, would otherwise get development behavior on a
+# production image. The deploy compose already sets this, so it changes nothing
+# there; a variable set at run time still overrides it. Only the runner stage:
+# the builder needs the development dependency set. It sits after the production
+# install on purpose: the install above is explicit about --prod, and setting
+# the variable first would make pnpm's behavior depend on it, so the set of
+# installed packages is decided by the command line alone.
+ENV NODE_ENV=production
 
 # Copy startup script
 COPY --chown=nextjs:nodejs docker-entrypoint.sh ./

@@ -276,6 +276,16 @@ describe("supply-chain pinning", () => {
     // The builder needs the development dependency set.
     const beforeRunner = dockerfile.slice(0, dockerfile.indexOf(runner));
     expect(beforeRunner).not.toMatch(/^ENV NODE_ENV[= ]production/m);
+    // The default is set after the production dependency install, so the
+    // variable cannot change which packages the install picks.
+    const install = runner.search(/^RUN .*pnpm install --prod\b/m);
+    expect(install, "runner stage has no production install").toBeGreaterThan(
+      -1,
+    );
+    expect(
+      runner.search(/^ENV NODE_ENV=production\s*$/m),
+      "ENV NODE_ENV=production comes before the production install",
+    ).toBeGreaterThan(install);
   });
 
   it("keeps env files out of the build context at any depth", () => {
