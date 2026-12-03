@@ -621,8 +621,8 @@ describe("an admin-plane key and an endpoint with both authentication modes off"
  * row: `access_loosened`, computed from the row as locked and the row written.
  * Only an update that opened the endpoint (a move, or an auth flag moved to its
  * more permissive value) is `loosen`; the rest, a re-save of the same values
- * and a rename or rate-limit edit included, is an ordinary `change`, so the
- * sync scope's small loosen allowance is not spent on them.
+ * and a rename or rate-limit edit included, is an ordinary `change` within
+ * the operator scope's budget.
  */
 describe("the audit row of an endpoint update says whether it opened the endpoint", () => {
   const STORED = {
@@ -653,7 +653,7 @@ describe("the audit row of an endpoint update says whether it opened the endpoin
     const result = await endpointsImplementations.update(
       updateInput(input),
       OWNER_ID,
-      adminPlaneActor("sync"),
+      adminPlaneActor("operator"),
     );
     expect(result.success).toBe(true);
     const calls = vi.mocked(recordAuditInTransaction).mock.calls;
@@ -666,6 +666,11 @@ describe("the audit row of an endpoint update says whether it opened the endpoin
     ["a rename", {}, { name: "reporting-renamed" }],
     ["a rate-limit edit", {}, { enable_max_rate: true, max_rate: 600 }],
     ["OAuth turned off while API keys stay on", { enable_oauth: true }, {}],
+    [
+      "API-key authentication turned off while OAuth stays on",
+      { enable_oauth: true },
+      { enable_api_key_auth: false, enable_oauth: true },
+    ],
     [
       "the scoped-key requirement turned on",
       {},
@@ -684,11 +689,6 @@ describe("the audit row of an endpoint update says whether it opened the endpoin
       { namespace_uuid: NEW_NAMESPACE },
     ],
     [
-      "API-key authentication turned off",
-      { enable_oauth: true },
-      { enable_api_key_auth: false, enable_oauth: true },
-    ],
-    [
       "the scoped-key requirement dropped",
       { require_scoped_api_key: true },
       { require_scoped_api_key: false },
@@ -700,6 +700,17 @@ describe("the audit row of an endpoint update says whether it opened the endpoin
     ],
   ])("%s is a loosening change", async (_label, before, after) => {
     const detail = await recordedDetail(before, { ...before, ...after });
+    expect(detail.access_loosened).toBe(true);
+    expect(budgetClassOf("endpoint.update", detail)).toBe("loosen");
+  });
+
+  it("charges loosen when an operator enables API keys on an OAuth-only endpoint", async () => {
+    const detail = await recordedDetail(
+      { enable_api_key_auth: false, enable_oauth: true },
+      { enable_api_key_auth: true, enable_oauth: true },
+      { enableApiKeyAuth: true, enableOauth: true },
+    );
+
     expect(detail.access_loosened).toBe(true);
     expect(budgetClassOf("endpoint.update", detail)).toBe("loosen");
   });

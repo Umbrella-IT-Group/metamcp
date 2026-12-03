@@ -264,12 +264,14 @@ export interface EndpointAccessFacts {
  *
  * Loosening is:
  *  - a move to another namespace: the endpoint now serves other tools;
- *  - API-key authentication turned off;
  *  - the scoped-key requirement dropped while API-key authentication is on, so
  *    a gateway-wide key is accepted where only an endpoint's own was;
- *  - OAuth turned on for an endpoint that accepted API keys only, which admits
- *    a population of callers it did not;
+ *  - enabling a second credential type on a gated endpoint, or switching to
+ *    the other type, which admits credentials the previous mode refused;
  *  - both modes off after at least one was on: no credential is asked for.
+ * Turning API-key authentication off while OAuth stays on removes a credential
+ * type, so it is not loosening; turning it off with OAuth also off is the
+ * both-modes-off case above.
  * Anything else, including a stricter auth posture and every field that is not
  * about who is admitted (name, description, rate limits, the query-parameter
  * transport of a key), is not.
@@ -283,7 +285,6 @@ export function endpointUpdateLoosensAccess(
   ) {
     return true;
   }
-  if (before.enable_api_key_auth && !after.enable_api_key_auth) return true;
   if (
     before.require_scoped_api_key &&
     !after.require_scoped_api_key &&
@@ -295,6 +296,14 @@ export function endpointUpdateLoosensAccess(
     before.enable_api_key_auth &&
     !before.enable_oauth &&
     after.enable_oauth
+  ) {
+    return true;
+  }
+  // With both modes on, the middleware accepts either credential type.
+  if (
+    before.enable_oauth &&
+    !before.enable_api_key_auth &&
+    after.enable_api_key_auth
   ) {
     return true;
   }

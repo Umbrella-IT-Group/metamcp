@@ -329,11 +329,6 @@ describe("endpointUpdateLoosensAccess", () => {
       { namespace_uuid: NS_A.toUpperCase() },
     ],
     [
-      "API-key authentication turned on",
-      { enable_api_key_auth: false, enable_oauth: true },
-      { enable_oauth: true },
-    ],
-    [
       "the scoped-key requirement turned on",
       {},
       { require_scoped_api_key: true },
@@ -366,17 +361,17 @@ describe("endpointUpdateLoosensAccess", () => {
       { enable_api_key_auth: false },
       { enable_api_key_auth: false },
     ],
+    [
+      "API-key authentication turned off while OAuth stays on",
+      { enable_oauth: true },
+      { enable_api_key_auth: false, enable_oauth: true },
+    ],
   ])("is false for %s", (_label, before, after) => {
     expect(loosens(before, after)).toBe(false);
   });
 
   it.each([
     ["a move to another namespace", {}, { namespace_uuid: NS_B }],
-    [
-      "API-key authentication turned off",
-      { enable_oauth: true },
-      { enable_api_key_auth: false, enable_oauth: true },
-    ],
     [
       "the scoped-key requirement dropped",
       { require_scoped_api_key: true },
@@ -385,6 +380,11 @@ describe("endpointUpdateLoosensAccess", () => {
     [
       "OAuth turned on for an endpoint that took API keys only",
       {},
+      { enable_oauth: true },
+    ],
+    [
+      "API-key authentication turned on",
+      { enable_api_key_auth: false, enable_oauth: true },
       { enable_oauth: true },
     ],
     [

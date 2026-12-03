@@ -263,36 +263,38 @@ describe("what the sync scope can do within its budget", () => {
     ).toThrow(AdminPlaneBudgetExceeded);
   });
 
-  it("never spends the loosen allowance on an endpoint update that opened nothing, however often it repeats", () => {
-    // The sync's loosen limit is 48 an hour. A re-save of an endpoint with the
-    // same values, a rename or a rate-limit edit is counted `change`, so even
-    // with the allowance fully spent it is not refused; only an update that
-    // reports it opened the endpoint is.
-    const config = adminPlaneBudgetConfig();
-    const spent = {
-      counts: { total: 0, loosen: config.sync.loosen, grant: 0, destroy: 0 },
-      config,
-    };
-    const noop = budgetClassOf("endpoint.update", { access_loosened: false });
-    expect(noop).toBe("change");
-    for (let repeat = 0; repeat < 200; repeat++) {
-      expect(() =>
-        judgeBudgetClass(syncActor, spent, noop, false),
-      ).not.toThrow();
-    }
-    const opened = budgetClassOf("endpoint.update", { access_loosened: true });
-    expect(opened).toBe("loosen");
-    expect(() => judgeBudgetClass(syncActor, spent, opened, false)).toThrow(
-      AdminPlaneBudgetExceeded,
-    );
-  });
-
   it("still holds a sync that re-saves every declared server on repeated runs in one window within the total", () => {
     expect(adminPlaneBudgetConfig().sync.total).toBeGreaterThanOrEqual(1000);
   });
 });
 
 describe("openBudget and judgeBudgetClass", () => {
+  it("never spends the loosen allowance on an endpoint update that opened nothing, however often it repeats", () => {
+    // The operator spends a loosen slot only when the update opens access.
+    const config = adminPlaneBudgetConfig();
+    const spent = {
+      counts: {
+        total: 0,
+        loosen: config.operator.loosen,
+        grant: 0,
+        destroy: 0,
+      },
+      config,
+    };
+    const noop = budgetClassOf("endpoint.update", { access_loosened: false });
+    expect(noop).toBe("change");
+    for (let repeat = 0; repeat < 200; repeat++) {
+      expect(() =>
+        judgeBudgetClass(operatorActor, spent, noop, false),
+      ).not.toThrow();
+    }
+    const opened = budgetClassOf("endpoint.update", { access_loosened: true });
+    expect(opened).toBe("loosen");
+    expect(() => judgeBudgetClass(operatorActor, spent, opened, false)).toThrow(
+      AdminPlaneBudgetExceeded,
+    );
+  });
+
   it("does nothing for an actor without admin-plane provenance", async () => {
     const { tx } = fakeTx({ total: 0, loosen: 0, destroy: 0 });
     expect(
