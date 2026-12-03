@@ -12,8 +12,8 @@
  * x-powered-by.test.ts). The second half runs the entrypoint's own supervision
  * text, extracted from the real file rather than restated here, against real
  * child processes: the whole entrypoint cannot run outside the image (it
- * waits for Postgres and `cd`s into /app), but its tail depends on nothing
- * else.
+ * waits for Postgres and `cd`s into /app), but its trap and supervision loop
+ * depend only on the child PIDs.
  */
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -45,8 +45,9 @@ describe("docker-entrypoint.sh supervision", () => {
     path.join(REPO_ROOT, "docker-entrypoint.sh"),
     "utf8",
   );
-  const marker = "# Function to cleanup on exit";
-  const tailAt = entrypoint.indexOf(marker);
+  const cleanupAt = entrypoint.indexOf("# Install the trap");
+  const postgresAt = entrypoint.indexOf("# Function to wait for postgres");
+  const tailAt = entrypoint.indexOf("# Supervise both processes");
 
   /**
    * Run the entrypoint's cleanup + supervision text with two real children
@@ -61,6 +62,7 @@ describe("docker-entrypoint.sh supervision", () => {
   }> {
     const script = [
       "set -e",
+      entrypoint.slice(cleanupAt, postgresAt),
       "sleep 60 &",
       "BACKEND_PID=$!",
       "sleep 60 &",
@@ -88,8 +90,8 @@ describe("docker-entrypoint.sh supervision", () => {
   }
 
   it("finds the supervision text it is meant to be running", () => {
-    // A marker that stopped matching would hand `sh` an empty tail, which
-    // exits 0 and would let every assertion below fail for the wrong reason.
+    expect(cleanupAt).toBeGreaterThan(-1);
+    expect(postgresAt).toBeGreaterThan(cleanupAt);
     expect(tailAt).toBeGreaterThan(-1);
     expect(entrypoint.slice(tailAt)).toContain("kill -0");
   });
