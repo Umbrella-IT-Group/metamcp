@@ -76,8 +76,9 @@ export const auditPool = new Pool({
   // the 1s checkout timeout never fires. A server-side statement timeout
   // bounds it. Five seconds is far past a single-row INSERT, so it only fires
   // on a stall; the fire-and-forget emitter already treats an error as a
-  // dropped row. Same value and mechanism as `./gateway-events-db`.
-  options: "-c statement_timeout=5000",
+  // dropped row. Keep the timeout separate from startup options, which pg
+  // takes from the connection URL when it contains an `options` parameter.
+  statement_timeout: 5000,
   ...(POSTGRES_CA_CERT && {
     ssl: {
       ca: POSTGRES_CA_CERT,

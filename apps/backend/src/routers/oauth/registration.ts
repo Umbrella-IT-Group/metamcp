@@ -18,15 +18,15 @@ import {
   decideDcrAutoApproval,
 } from "./dcr-auto-approval";
 import {
-  REGISTRATION_PENDING_LIMIT_BODY,
-  resolveDcrMaxPendingClients,
-  withPendingCapLock,
-} from "./dcr-pending-cap";
-import {
   getOAuthDcrMode,
   type OAuthDcrMode,
   REGISTRATION_DISABLED_BODY,
 } from "./dcr-mode";
+import {
+  REGISTRATION_PENDING_LIMIT_BODY,
+  resolveDcrMaxPendingClients,
+  withPendingCapLock,
+} from "./dcr-pending-cap";
 import {
   getBaseUrl,
   GRANTED_OAUTH_SCOPE,
