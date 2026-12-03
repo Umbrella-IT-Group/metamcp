@@ -936,8 +936,6 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
       });
     }
 
-    clearConsentCookie(req, res, consentRequest.cid);
-
     const redirectUrl = new URL(consentRequest.redirect_uri);
     // RFC 9207: every authorization response (the code below and the
     // access_denied redirect) carries `iss`, the issuer identifier, so a client
@@ -957,6 +955,7 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
     // a missing field, a truncated body, a decision this server does not
     // recognise — is refused.
     if (body.decision !== "approve") {
+      clearConsentCookie(req, res, consentRequest.cid);
       redirectUrl.searchParams.set("error", "access_denied");
       logger.info(
         `[oauth] consent denied client=${consentRequest.client_id} user=${userId}`,
@@ -1026,6 +1025,10 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
       );
       return null;
     });
+
+    // If an approval rolls back, the browser needs this cookie to retry the
+    // same signed request. Clear it only after the transaction returns.
+    clearConsentCookie(req, res, consentRequest.cid);
 
     if (refusal) {
       logger.warn(

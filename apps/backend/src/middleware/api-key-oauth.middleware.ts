@@ -91,7 +91,8 @@ const apiKeysRepository = new ApiKeysRepository();
  * calls.
  *
  * The expiry check is replicated from that handler. The expired row is
- * deliberately NOT deleted here, unlike there, and the reason is NOT that
+ * deliberately NOT deleted here (the introspect and userinfo handlers stopped
+ * deleting it too), and the reason is NOT that
  * something else sweeps it — `oauthRepository.cleanupExpired()` deletes a
  * token row only when the refresh token is ALSO expired or null, so a row with
  * a dead 24h access token and a live 365d refresh token is never swept and
