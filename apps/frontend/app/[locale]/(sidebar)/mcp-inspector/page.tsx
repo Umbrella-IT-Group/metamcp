@@ -27,6 +27,12 @@ import {
   inspectorConnectionOptions,
   resolveInspectorTarget,
 } from "@/lib/inspector/inspector-target";
+import {
+  appendNotification,
+  EMPTY_NOTIFICATION_HISTORY,
+  type NotificationHistory,
+  removeNotification as removeNotificationFromHistory,
+} from "@/lib/inspector/notification-history";
 import { inspectorConnectAction } from "@/lib/inspector-connection-key";
 import { Notification } from "@/lib/notificationTypes";
 import { trpc } from "@/lib/trpc";
@@ -36,19 +42,13 @@ import { InspectorTargetNotice } from "./components/inspector-target-notice";
 import { NotificationsPanel } from "./components/notifications-panel";
 import { RpcTrafficPanel } from "./components/rpc-traffic-panel";
 
-interface NotificationEntry {
-  id: string;
-  notification: Notification;
-  timestamp: Date;
-  type: "notification" | "stderr";
-}
-
 type TargetParam = "server" | "namespace" | "endpoint";
 
 function McpInspectorContent() {
   const { t } = useTranslations();
   const [editDialogOpen, setEditDialogOpen] = useState<boolean>(false);
-  const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
+  const [notificationHistory, setNotificationHistory] =
+    useState<NotificationHistory>(EMPTY_NOTIFICATION_HISTORY);
   const [includeInactive, setIncludeInactive] = useState(false);
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -152,27 +152,27 @@ function McpInspectorContent() {
   const settledIncludeInactive = useDebounce(includeInactive, { wait: 400 });
   const connectionIncludeInactive = isGatewayTarget && settledIncludeInactive;
 
-  // Notification management functions using useMemoizedFn
+  // Notification management functions using useMemoizedFn. The history is
+  // capped by count and bytes (lib/inspector/notification-history), so a server
+  // that notifies without pause cannot grow the tab without limit.
   const addNotification = useMemoizedFn(
     (notification: Notification, type: "notification" | "stderr") => {
-      const entry: NotificationEntry = {
+      const entry = {
         id: `${Date.now()}-${Math.random()}`,
         notification,
         timestamp: new Date(),
         type,
       };
-      setNotifications((prev) => [entry, ...prev]);
+      setNotificationHistory((prev) => appendNotification(prev, entry));
     },
   );
 
   const clearNotifications = useMemoizedFn(() => {
-    setNotifications([]);
+    setNotificationHistory(EMPTY_NOTIFICATION_HISTORY);
   });
 
   const removeNotification = useMemoizedFn((id: string) => {
-    setNotifications((prev) =>
-      prev.filter((notification) => notification.id !== id),
-    );
+    setNotificationHistory((prev) => removeNotificationFromHistory(prev, id));
   });
 
   // Memoized notification callbacks for useConnection
@@ -545,7 +545,8 @@ function McpInspectorContent() {
 
       {/* Notifications Panel */}
       <NotificationsPanel
-        notifications={notifications}
+        notifications={notificationHistory.entries}
+        droppedCount={notificationHistory.dropped}
         onClearNotifications={clearNotifications}
         onRemoveNotification={removeNotification}
       />

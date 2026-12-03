@@ -41,6 +41,11 @@ const h = vi.hoisted(() => {
     updated_at: Date;
   };
   const rows = new Map<string, Row>();
+  // How the backend's `oauth.upsert` fails, when a test wants it to. The real
+  // procedure answers a failed write with a RESOLVED `{ success: false }`
+  // (oauth.impl.ts catches the error), so "reply" is the realistic fault and
+  // "throw" is a transport failure.
+  const faults = { upsert: "none" as "none" | "reply" | "throw" };
   const serialize = (row: Row) => ({
     ...row,
     created_at: row.created_at.toISOString(),
@@ -67,6 +72,13 @@ const h = vi.hoisted(() => {
       tokens?: unknown;
       code_verifier?: string | null;
     }) => {
+      if (faults.upsert === "reply") {
+        return {
+          success: false as const,
+          error: "Failed to upsert OAuth session",
+        };
+      }
+      if (faults.upsert === "throw") throw new Error("network down");
       const existing = rows.get(input.mcp_server_uuid);
       const row: Row = existing ?? {
         uuid: "00000000-0000-4000-8000-000000000001",
@@ -94,7 +106,7 @@ const h = vi.hoisted(() => {
   // Whether `mcpServers.get` finds the server row. While it does not, the
   // provider keeps everything in browser storage instead of the database.
   const server = { exists: true };
-  return { rows, impl, server };
+  return { rows, impl, server, faults };
 });
 
 vi.mock("./trpc", async () => {
@@ -292,6 +304,7 @@ async function seedSessionBoundToA() {
 beforeEach(() => {
   h.rows.clear();
   h.server.exists = true;
+  h.faults.upsert = "none";
   requests = [];
   advertisedAs = AS_A;
   store = new Map<string, string>();
@@ -482,6 +495,65 @@ describe("/fe-oauth/callback", () => {
     // The callback's own write-back from session storage kept the stamps too,
     // and then cleared the flow's keys.
     expect(store.has(SESSION_KEYS.SERVER_URL)).toBe(false);
+    expect([...store.keys()]).toEqual([]);
+  });
+
+  it("does not declare success when the session cannot be saved, and clears the tab's attempt data", async () => {
+    await startFlow();
+    expect(store.size).toBeGreaterThan(0);
+    h.faults.upsert = "reply";
+    // The provider logs its own failed token write while the SDK exchanges.
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(completeOAuthCallback("?code=CODE-1")).rejects.toThrow(
+      "The OAuth session could not be saved.",
+    );
+
+    // Nothing of this attempt stays in the tab: not the registration, the
+    // tokens, the verifier, nor the pointers to the server.
+    expect([...store.keys()]).toEqual([]);
+    error.mockRestore();
+  });
+
+  it("clears the tab's attempt data when the save request itself fails", async () => {
+    await startFlow();
+    h.faults.upsert = "throw";
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(completeOAuthCallback("?code=CODE-1")).rejects.toThrow(
+      "network down",
+    );
+
+    expect([...store.keys()]).toEqual([]);
+    error.mockRestore();
+  });
+
+  it("clears the tab's attempt data when the authorization code is not accepted", async () => {
+    await startFlow();
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === "/token") {
+        return json({ error: "invalid_grant" }, 400);
+      }
+      return fakeFetch(input);
+    });
+
+    await expect(completeOAuthCallback("?code=CODE-BAD")).rejects.toThrow();
+
+    expect([...store.keys()]).toEqual([]);
+  });
+
+  it("clears whatever the tab holds when the return carries no code", async () => {
+    await startFlow();
+    expect(store.size).toBeGreaterThan(0);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await completeOAuthCallback("?error=access_denied")).toBe(
+      "/mcp-servers",
+    );
+
+    expect([...store.keys()]).toEqual([]);
+    error.mockRestore();
   });
 
   it("refuses to exchange the code when the authorization server changed mid-flow", async () => {
@@ -497,6 +569,7 @@ describe("/fe-oauth/callback", () => {
       expect(sentTo(AS_B, needle)).toEqual([]);
     }
     expect(tokenRequests()).toEqual([]);
+    expect([...store.keys()]).toEqual([]);
   });
 
   it("refuses a legacy registration rather than sending its secret with the code", async () => {

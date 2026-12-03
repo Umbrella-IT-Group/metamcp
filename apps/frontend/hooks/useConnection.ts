@@ -576,17 +576,23 @@ export function useConnection({
               );
               // The proxy spawns what the `mcp_servers` row says and nothing
               // else, so the uuid is the only parameter it needs. `command`
-              // and `args` are still sent because the backend falls back to
-              // matching them against a registered row when no uuid arrives
-              // (an older bundle in a still-open tab). `env` is deliberately
-              // NOT sent: it is ignored on arrival and it carries this
-              // server's secrets through a query string.
-              mcpProxyServerUrl.searchParams.append(
-                "mcpServerUuid",
-                mcpServerUuid,
-              );
-              mcpProxyServerUrl.searchParams.append("command", command);
-              mcpProxyServerUrl.searchParams.append("args", args);
+              // and `args` are sent ONLY when there is no uuid to send (the
+              // backend then falls back to matching the full command line
+              // against a registered row, for a tab still holding an older
+              // bundle). With a uuid they are redundant, and they put the
+              // command line, including any argument that carries a token or a
+              // path, into a URL that lands in access logs, browser history
+              // and error messages. `env` is deliberately NOT sent either: it
+              // is ignored on arrival and it carries this server's secrets.
+              if (mcpServerUuid) {
+                mcpProxyServerUrl.searchParams.append(
+                  "mcpServerUuid",
+                  mcpServerUuid,
+                );
+              } else {
+                mcpProxyServerUrl.searchParams.append("command", command);
+                mcpProxyServerUrl.searchParams.append("args", args);
+              }
               transportOptions = {
                 authProvider: attemptAuthProvider,
                 eventSourceInit: {
@@ -769,8 +775,11 @@ export function useConnection({
           // it); the store records one object once.
           store?.publishTransportError(error);
 
+          // Name the proxy route and the server by uuid. The full URL is not
+          // logged: its query string holds the destination (an address that
+          // can carry credentials) and, for a STDIO server, its arguments.
           console.error(
-            `Failed to connect to MCP Server via the MCP Inspector Proxy: ${mcpProxyServerUrl}:`,
+            `Failed to connect to MCP Server via the MCP Inspector Proxy: ${mcpProxyServerUrl.pathname} (server ${mcpServerUuid || "unregistered"}, ${transportType}):`,
             error,
           );
 

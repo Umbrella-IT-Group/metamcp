@@ -85,8 +85,11 @@ export function resolveBrandText(
  * 400/404 rather than reaching anything.
  *
  * Serving a custom image: mount it into the container under
- * `apps/frontend/public/` (a subdirectory such as `/branding` keeps the
- * bundled assets intact) and point this var at the resulting path. Next
+ * `apps/frontend/public/branding/` and point this var at the resulting path
+ * (`/branding/<file>`). It has to be under `/branding`: that prefix is on the
+ * middleware's static-asset allowlist (./middleware-bypass), and a logo served
+ * from anywhere else would be redirected to a locale page and fail to load.
+ * Next
  * enumerates `public/` once at server start, so the file must be present
  * before the container starts — a restart, never a rebuild.
  */

@@ -184,8 +184,6 @@ export function ExportImportButtons() {
       return;
     }
 
-    console.log("Importing servers:", parsedJson);
-
     // Call the tRPC mutation
     const apiPayload: BulkImportMcpServersRequest = {
       mcpServers: parsedJson.mcpServers,

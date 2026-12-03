@@ -72,6 +72,14 @@ export interface ContentSecurityPolicyOptions {
    * other document keeps `form-action 'self'`.
    */
   formActionSources?: readonly string[];
+  /**
+   * Extra `connect-src` sources beyond `'self'`. Only the Inspector's OAuth
+   * callback document passes any (`https:`): its token exchange is a browser
+   * fetch to the upstream server's own authorization server, which is on
+   * another origin by definition. Script, frame, base and form directives stay
+   * exactly as strict there; every other document keeps `connect-src 'self'`.
+   */
+  connectSources?: readonly string[];
 }
 
 export function buildContentSecurityPolicy(
@@ -80,6 +88,7 @@ export function buildContentSecurityPolicy(
 ): string {
   const devEval = process.env.NODE_ENV === "production" ? "" : " 'unsafe-eval'";
   const formAction = ["'self'", ...(options.formActionSources ?? [])].join(" ");
+  const connect = ["'self'", ...(options.connectSources ?? [])].join(" ");
   return [
     "default-src 'self'",
     "base-uri 'self'",
@@ -91,6 +100,6 @@ export function buildContentSecurityPolicy(
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "font-src 'self' data:",
-    "connect-src 'self'",
+    `connect-src ${connect}`,
   ].join("; ");
 }

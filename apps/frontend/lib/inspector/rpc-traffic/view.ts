@@ -19,10 +19,6 @@ export const DEFAULT_OMIT_BODIES = true;
 // make every keystroke scan megabytes.
 const SEARCH_BODY_LIMIT = 65_536;
 
-// A transport error's text is kept in an export that leaves bodies out (it is
-// the diagnosis of a failed connect) but bounded.
-const OMITTED_TRANSPORT_TEXT_LIMIT = 500;
-
 const searchTextCache = new WeakMap<RpcTrafficEntry, string>();
 
 export function entrySearchText(entry: RpcTrafficEntry): string {
@@ -70,9 +66,24 @@ export interface TrafficExport {
 }
 
 /**
+ * The HTTP status a transport error names, or undefined. The SDK transports
+ * word it as "Non-200 status code (403)", "(HTTP 401)" or "HTTP 502". Only the
+ * number is read, so the rest of the text (which can carry an upstream
+ * response body or an address) never reaches a default export.
+ */
+function transportStatus(text: string): number | undefined {
+  const match =
+    /status code \((\d{3})\)/i.exec(text) ?? /\bHTTP (\d{3})\b/.exec(text);
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
  * The message with its bodies removed: `jsonrpc`, `id`, `method` and an error
  * code stay; `params`, `result` and `error.data` (and an error's free text)
- * go. A transport event keeps its kind and a bounded error text.
+ * go. A transport event keeps its kind and, for an error, the HTTP status when
+ * its text names one. The text itself is free text from the upstream server or
+ * the network and is left out, as the option's own description says ("methods,
+ * ids, timing and error codes only"); picking full messages is how it is kept.
  */
 function omitBodies(message: unknown): unknown {
   const record = asRecord(message);
@@ -83,10 +94,8 @@ function omitBodies(message: unknown): unknown {
       transportEvent: record.transportEvent,
     };
     if (typeof record.error === "string") {
-      kept.error =
-        record.error.length > OMITTED_TRANSPORT_TEXT_LIMIT
-          ? `${record.error.slice(0, OMITTED_TRANSPORT_TEXT_LIMIT)}...`
-          : record.error;
+      const status = transportStatus(record.error);
+      if (status !== undefined) kept.status = status;
     }
     return kept;
   }
@@ -96,7 +105,11 @@ function omitBodies(message: unknown): unknown {
   if (isRpcId(record.id) || record.id === null) kept.id = record.id;
   if (typeof record.method === "string") kept.method = record.method;
   const error = asRecord(record.error);
-  if (error) kept.error = { code: error.code };
+  // Only a number is a code. The field comes off the wire, so a server that
+  // puts text or an object there would otherwise carry it into the file.
+  if (error) {
+    kept.error = typeof error.code === "number" ? { code: error.code } : {};
+  }
   return kept;
 }
 

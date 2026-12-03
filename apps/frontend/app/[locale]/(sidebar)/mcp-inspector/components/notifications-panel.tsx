@@ -16,17 +16,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Notification } from "@/lib/notificationTypes";
-
-interface NotificationEntry {
-  id: string;
-  notification: Notification;
-  timestamp: Date;
-  type: "notification" | "stderr";
-}
+import {
+  MAX_NOTIFICATION_ENTRIES,
+  type NotificationEntry,
+} from "@/lib/inspector/notification-history";
 
 interface NotificationsPanelProps {
   notifications: NotificationEntry[];
+  /** Older entries the history evicted to stay within its caps. */
+  droppedCount?: number;
   onClearNotifications: () => void;
   onRemoveNotification: (id: string) => void;
 }
@@ -42,6 +40,7 @@ interface NotificationCounts {
 
 export function NotificationsPanel({
   notifications,
+  droppedCount = 0,
   onClearNotifications,
   onRemoveNotification,
 }: NotificationsPanelProps) {
@@ -266,6 +265,15 @@ export function NotificationsPanel({
               </TabsList>
             </div>
 
+            {droppedCount > 0 && (
+              <div className="mt-2 text-xs text-muted-foreground">
+                {droppedCount} older{" "}
+                {droppedCount === 1 ? "notification was" : "notifications were"}{" "}
+                dropped. The panel keeps the newest {MAX_NOTIFICATION_ENTRIES},
+                within a size limit.
+              </div>
+            )}
+
             <TabsContent value={activeFilter} className="mt-2">
               <div className="space-y-0.5 max-h-64 overflow-y-auto">
                 {filteredNotifications.length === 0 ? (
@@ -312,6 +320,11 @@ export function NotificationsPanel({
                           </div>
 
                           <div>{renderNotificationContent(notification)}</div>
+                          {notification.truncated && (
+                            <div className="mt-1 text-xs text-muted-foreground">
+                              Too large to keep in full: showing a preview.
+                            </div>
+                          )}
                         </div>
                       </div>
                     );

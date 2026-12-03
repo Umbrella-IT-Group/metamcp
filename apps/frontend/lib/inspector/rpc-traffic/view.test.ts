@@ -191,22 +191,91 @@ describe("buildTrafficExport", () => {
     });
   });
 
-  it("keeps the diagnosis of a failed connection when bodies are left out, bounded", () => {
+  it("keeps the kind and HTTP status of a failed connection when bodies are left out, and no text", () => {
     const out = buildTrafficExport(rows, labels, META, { omitBodies: true });
     expect(out.entries[4]?.message).toEqual({
       transportEvent: "error",
-      error: "SSE error: Non-200 status code (403)",
+      status: 403,
     });
 
+    const words = [
+      ["SSE error: Non-200 status code (502)", 502],
+      [
+        "Streamable HTTP error: Error POSTing to endpoint (HTTP 401): nope",
+        401,
+      ],
+      ["Error POSTing to endpoint: HTTP 404 not found", 404],
+    ] as const;
+    for (const [text, status] of words) {
+      const kept = buildTrafficExport(
+        [entry("receive", { transportEvent: "error", error: text })],
+        new Map(),
+        META,
+        { omitBodies: true },
+      );
+      expect(kept.entries[0]?.message, text).toEqual({
+        transportEvent: "error",
+        status,
+      });
+    }
+  });
+
+  it("leaves out the text of a transport error that names no status", () => {
     const long = entry("receive", {
       transportEvent: "error",
-      error: `Error POSTing: ${"s".repeat(5000)}`,
+      error: `fetch failed: connect ECONNREFUSED 10.0.0.7:8443 ${"s".repeat(5000)} body={"token":"UPSTREAM-SECRET"}`,
     });
-    const trimmed = buildTrafficExport([long], new Map(), META, {
+    const out = buildTrafficExport([long], new Map(), META, {
       omitBodies: true,
     });
-    const kept = (trimmed.entries[0]?.message as { error: string }).error;
-    expect(kept.length).toBeLessThan(520);
+    expect(out.entries[0]?.message).toEqual({ transportEvent: "error" });
+    expect(JSON.stringify(out)).not.toContain("UPSTREAM-SECRET");
+    expect(JSON.stringify(out)).not.toContain("10.0.0.7");
+  });
+
+  it("does not read a number out of the text of an error unless it is worded as a status", () => {
+    const out = buildTrafficExport(
+      [
+        entry("receive", {
+          transportEvent: "error",
+          error: "upstream said 4291 items at 10.0.0.200",
+        }),
+      ],
+      new Map(),
+      META,
+      { omitBodies: true },
+    );
+    expect(out.entries[0]?.message).toEqual({ transportEvent: "error" });
+  });
+
+  it("keeps the full error text when the user picks full messages", () => {
+    const out = buildTrafficExport(rows, labels, META, { omitBodies: false });
+    expect(out.entries[4]?.message).toMatchObject({
+      transportEvent: "error",
+      error: "SSE error: Non-200 status code (403)",
+    });
+  });
+
+  it("keeps an error code only when it is a number", () => {
+    const odd = entry("receive", {
+      jsonrpc: "2.0",
+      id: 9,
+      error: { code: "TEXT-IN-CODE", message: "m" },
+    });
+    const hostile = entry("receive", {
+      jsonrpc: "2.0",
+      id: 10,
+      error: { code: { nested: "OBJECT-IN-CODE" } },
+    });
+    const out = buildTrafficExport([odd, hostile], new Map(), META, {
+      omitBodies: true,
+    });
+    expect(out.entries[0]?.message).toEqual({
+      jsonrpc: "2.0",
+      id: 9,
+      error: {},
+    });
+    expect(JSON.stringify(out)).not.toContain("IN-CODE");
   });
 
   it("does not put an id that is not a string, a number or null in the structure", () => {

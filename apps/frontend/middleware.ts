@@ -2,7 +2,10 @@ import { betterFetch } from "@better-fetch/fetch";
 import { NextRequest, NextResponse } from "next/server";
 
 import { consentFormActionSources } from "./lib/consent-form-action";
-import { shouldBypassMiddleware } from "./lib/middleware-bypass";
+import {
+  isCspOnlyRoute,
+  shouldBypassMiddleware,
+} from "./lib/middleware-bypass";
 import {
   buildContentSecurityPolicy,
   NONCE_HEADER,
@@ -71,7 +74,7 @@ function loginRedirect(
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
-  // Skip middleware for static files and the backend/framework routes. The
+  // Skip middleware for static assets and the backend/framework routes. The
   // bypass set and its segment-boundary matching live in ./lib/middleware-bypass
   // so the config.matcher below stays in lockstep with it (see that module for
   // why bare-prefix matching swallowed the same-prefix /oauth-clients page).
@@ -97,6 +100,11 @@ export async function middleware(request: NextRequest) {
       pathname,
       request.nextUrl.searchParams.get("areq"),
     ),
+    // The Inspector's OAuth callback exchanges the code with the upstream
+    // server's authorization server from the browser, a cross-origin fetch.
+    // That one document may connect to any https origin; everything else
+    // about its policy is the same as every other page.
+    connectSources: isCspOnlyRoute(pathname) ? ["https:"] : undefined,
   });
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(NONCE_HEADER, nonce);
@@ -113,6 +121,14 @@ export async function middleware(request: NextRequest) {
     response.headers.set("Content-Security-Policy", csp);
     return response;
   };
+
+  // Pages with no locale and no sign-in gate (the Inspector's OAuth callback):
+  // the document gets the nonce and the policy and nothing else. They must not
+  // be locale-redirected (the authorization server holds this exact URL) or
+  // sent to login (the page reads its state from this tab's sessionStorage).
+  if (isCspOnlyRoute(pathname)) {
+    return renderDocument();
+  }
 
   // Handle i18n routing first
   const pathnameHasLocale = locales.some(
@@ -186,12 +202,16 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Skip all internal paths (_next, etc.). Each prefix is matched on a segment
-    // boundary ((?:/|$)) so a page whose route merely shares a prefix (e.g.
-    // /oauth-clients vs the bypassed /oauth) is NOT skipped. Keep this in
-    // lockstep with shouldBypassMiddleware in ./lib/middleware-bypass. Next
-    // requires config.matcher to be a statically-analyzable literal, so it
-    // cannot import that list; middleware-bypass.test.ts cross-checks the two.
-    "/((?!_next(?:/|$)|api/|trpc(?:/|$)|mcp-proxy(?:/|$)|metamcp(?:/|$)|oauth(?:/|$)|fe-oauth(?:/|$)|\\.well-known(?:/|$)|health(?:/|$)|m365(?:/|$)|.*\\..*).*)",
+    // Skip the framework and backend paths and the static assets. Each prefix
+    // is matched on a segment boundary ((?:/|$)) so a page whose route merely
+    // shares a prefix (e.g. /oauth-clients vs the bypassed /oauth) is NOT
+    // skipped. The static assets are an allowlist of names and directories, NOT
+    // "any path with a dot": a page whose last segment contains a dot must
+    // still run the middleware, or it renders with no Content-Security-Policy.
+    // Keep this in lockstep with shouldBypassMiddleware and its lists in
+    // ./lib/middleware-bypass. Next requires config.matcher to be a
+    // statically-analyzable literal, so it cannot import those lists;
+    // middleware-bypass.test.ts cross-checks the two.
+    "/((?!_next(?:/|$)|api/|trpc(?:/|$)|mcp-proxy(?:/|$)|metamcp(?:/|$)|oauth(?:/|$)|\\.well-known(?:/|$)|health(?:/|$)|m365(?:/|$)|(?:locales|branding)(?:/|$)|(?:favicon\\.ico|icon\\.png|file-text\\.svg|globe\\.svg|next\\.svg|turborepo-dark\\.svg|turborepo-light\\.svg|umbrella-bug\\.png|umbrella-logo-full\\.png|umbrella-wordmark\\.png|vercel\\.svg|window\\.svg)$).*)",
   ],
 };
