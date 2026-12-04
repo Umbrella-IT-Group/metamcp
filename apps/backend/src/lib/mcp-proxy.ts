@@ -1,3 +1,5 @@
+import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   isJSONRPCErrorResponse,
@@ -5,6 +7,7 @@ import {
   isJSONRPCRequest,
   isJSONRPCResultResponse,
 } from "@modelcontextprotocol/sdk/types.js";
+import type { RelayedUpstreamHttpErrorData } from "@repo/zod-types";
 
 import logger from "@/utils/logger";
 
@@ -71,6 +74,44 @@ function onServerError(error: Error) {
   } else {
     logger.error("Error from MCP server:", error);
   }
+}
+
+/**
+ * The HTTP status a backend answered a relayed request with, read only from
+ * the SDK transport errors that carry one. `StreamableHTTPError` and
+ * `SseError` keep it in `.code` alone: the message of an empty 401 body is
+ * just "Error POSTing to endpoint: ", so the Inspector could not tell it had
+ * to start the OAuth flow.
+ */
+export function upstreamHttpStatus(error: unknown): number | undefined {
+  if (error instanceof StreamableHTTPError || error instanceof SseError) {
+    return typeof error.code === "number" ? error.code : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The JSON-RPC error a failed send is answered with. A backend HTTP failure
+ * carries its status in `data` (`RelayedUpstreamHttpErrorData`, read by the
+ * Inspector's `isRelayedUpstream401`), and a 401 says so in the message too.
+ */
+function toJsonRpcError(error: Error) {
+  const httpStatus = upstreamHttpStatus(error);
+  if (httpStatus === undefined) {
+    return { code: -32001, message: error.message, data: error };
+  }
+  return {
+    code: -32001,
+    message:
+      httpStatus === 401
+        ? `Upstream returned HTTP 401 Unauthorized: ${error.message}`
+        : error.message,
+    data: {
+      code: httpStatus,
+      httpStatus,
+      message: error.message,
+    } satisfies RelayedUpstreamHttpErrorData,
+  };
 }
 
 export default function mcpProxy({
@@ -243,11 +284,7 @@ export default function mcpProxy({
         const errorResponse = {
           jsonrpc: "2.0" as const,
           id: message.id,
-          error: {
-            code: -32001,
-            message: error.message,
-            data: error,
-          },
+          error: toJsonRpcError(error),
         };
 
         // Safely send error response
