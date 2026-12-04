@@ -20,7 +20,10 @@ import {
 } from "../m365/errors";
 import { getInjectedFetchForServer } from "../m365/injected-fetch";
 import { recordConnectBrokerFailure } from "../m365/request-context";
-import { createLiveTokenFetch } from "../oauth-upstream/live-token-fetch";
+import {
+  createLiveTokenFetch,
+  type LiveTokenFetch,
+} from "../oauth-upstream/live-token-fetch";
 import { ProcessManagedStdioTransport } from "../stdio-transport/process-managed-transport";
 import { ASSERTED_ACTOR_HEADER, withAssertedActor } from "./asserted-actor";
 import {
@@ -444,8 +447,18 @@ const storedHeadersForPool = (
 
 export const createMetaMcpClient = (
   serverParams: ServerParameters,
-): { client: Client | undefined; transport: Transport | undefined } => {
+): {
+  client: Client | undefined;
+  transport: Transport | undefined;
+  /**
+   * Present for a Streamable HTTP row with an upstream OAuth token: whether a
+   * 401 on this transport was followed by a renewed token (see
+   * `LiveTokenFetch`). Read by the connect loop after a rejected handshake.
+   */
+  upstreamTokenRenewedAfter401?: () => boolean;
+} => {
   let transport: Transport | undefined;
+  let liveTokenFetch: LiveTokenFetch | undefined;
 
   // Create the appropriate transport based on server type
   // Default to "STDIO" if type is undefined
@@ -600,15 +613,15 @@ export const createMetaMcpClient = (
     // Not for an injected server: its guard strips every connection-level
     // credential and mints its own.
     const oauthAccessToken = serverParams.oauth_tokens?.access_token;
+    if (!injectedFetch && oauthAccessToken) {
+      liveTokenFetch = createLiveTokenFetch(
+        serverParams,
+        oauthAccessToken,
+        createPoolGuardedFetch(),
+      );
+    }
     const guardedFetch =
-      injectedFetch ??
-      (oauthAccessToken
-        ? createLiveTokenFetch(
-            serverParams,
-            oauthAccessToken,
-            createPoolGuardedFetch(),
-          )
-        : createPoolGuardedFetch());
+      injectedFetch ?? liveTokenFetch ?? createPoolGuardedFetch();
 
     // Verified caller: for a server named in VERIFIED_CALLER_SERVER_NAMES,
     // strip any X-Umbrella-User-Id and X-Umbrella-Caller (a stored row header
@@ -655,7 +668,14 @@ export const createMetaMcpClient = (
       capabilities: {},
     },
   );
-  return { client, transport };
+  const renewedFetch = liveTokenFetch;
+  return renewedFetch
+    ? {
+        client,
+        transport,
+        upstreamTokenRenewedAfter401: () => renewedFetch.renewedAfter401,
+      }
+    : { client, transport };
 };
 
 /**
@@ -736,6 +756,9 @@ export const connectMetaMcpClient = async (
   );
   let count = 0;
   let retry = true;
+  // One extra, immediate connect is allowed for a handshake rejected with
+  // 401 whose upstream OAuth token was then renewed (below).
+  let renewedHandshakeRetryUsed = false;
 
   logger.info(
     `Connecting to server ${serverParams.name} (${serverParams.uuid}) with max attempts: ${maxAttempts}`,
@@ -758,6 +781,7 @@ export const connectMetaMcpClient = async (
     // Whether this connection already announced an HTTP 401/403 answer to a
     // POST (see transport.onerror): the first is one event, later ones debug.
     let announcedPostRefusal = false;
+    let upstreamTokenRenewedAfter401: (() => boolean) | undefined;
 
     try {
       // Check if server is already in error state before attempting connection
@@ -775,6 +799,7 @@ export const connectMetaMcpClient = async (
       const result = createClient(serverParams);
       client = result.client;
       transport = result.transport;
+      upstreamTokenRenewedAfter401 = result.upstreamTokenRenewedAfter401;
 
       if (!client || !transport) {
         return undefined;
@@ -1077,6 +1102,18 @@ export const connectMetaMcpClient = async (
       const authRejection = brokerError
         ? undefined
         : classifyBackendAuthRejection(error);
+      // The handshake was refused with 401 and the upstream OAuth token was
+      // renewed by that very refusal. `initialize` is never replayed on the
+      // refused transport (a 401 answer may still carry a session id the SDK
+      // adopts), so this connect tries once more, immediately, on a fresh
+      // transport, which reads the stored new token on its first request.
+      // Once only: a second refusal takes the credentials-rejection path
+      // below unchanged (#262), so a backend that refuses every token cannot
+      // turn this into a loop.
+      const retryWithRenewedToken =
+        authRejection?.status === 401 &&
+        !renewedHandshakeRetryUsed &&
+        upstreamTokenRenewedAfter401?.() === true;
 
       if (nonRetryableBroker) {
         // brokerError is narrowed non-undefined by nonRetryableBroker.
@@ -1121,6 +1158,14 @@ export const connectMetaMcpClient = async (
           level: "error",
           message: `Connect attempt ${count + 1}/${maxAttempts} failed — M365 token mint failed (mint_failed): ${brokerError.message}`,
           error: brokerError,
+        });
+      } else if (retryWithRenewedToken) {
+        metamcpLogStore.record({
+          category: "connection",
+          serverName: serverParams.name,
+          serverUuid: serverParams.uuid,
+          level: "info",
+          message: `Connect attempt ${count + 1}/${maxAttempts} was answered with HTTP 401; the upstream OAuth token was renewed, so the connect is retried once on a new transport`,
         });
       } else if (authRejection) {
         // The backend answered the handshake with HTTP 401 or 403. The
@@ -1200,6 +1245,12 @@ export const connectMetaMcpClient = async (
       // the backoff sleep. It never touches the error tracker: no ERROR
       // status, no crash count, so the sticky breaker and its half-open probe
       // cannot start flapping on a backend that simply refuses our key.
+      if (retryWithRenewedToken) {
+        // Not counted against maxAttempts and no backoff: it is the same
+        // attempt with the credential it should have carried.
+        renewedHandshakeRetryUsed = true;
+        continue;
+      }
       if (nonRetryableBroker || authRejection) {
         return undefined;
       }

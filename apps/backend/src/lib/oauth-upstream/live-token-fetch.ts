@@ -160,13 +160,22 @@ export const tokenExpiresAt = (
 const errorName = (error: unknown) =>
   error instanceof Error ? error.name : typeof error;
 
+/**
+ * The fetch, plus whether a 401 on it was followed by a different usable
+ * token (renewed, or stored by another connection). The connect loop reads it
+ * when the handshake was rejected: `initialize` is never replayed on the same
+ * transport, so a rejected handshake whose token was renewed is worth one
+ * immediate connect on a fresh transport (see `connectMetaMcpClient`).
+ */
+export type LiveTokenFetch = FetchLike & { readonly renewedAfter401: boolean };
+
 export function createLiveTokenFetch(
   serverParams: ServerRef,
   initialAccessToken: string,
   baseFetch: FetchLike,
   now: () => number = Date.now,
   refreshTokens: typeof tryRefreshUpstreamTokens = tryRefreshUpstreamTokens,
-): FetchLike {
+): LiveTokenFetch {
   const label = `${serverParams.name} (${serverParams.uuid})`;
   let cached: CachedToken = { accessToken: initialAccessToken };
   // The initial token has no timestamp; its expiry is read from the stored
@@ -179,6 +188,7 @@ export function createLiveTokenFetch(
   let lastReactiveAt: number | undefined;
   let checking: Promise<void> | undefined;
   let reacting: Promise<void> | undefined;
+  let renewedAfter401 = false;
 
   const isExpiring = () =>
     cached.expiresAt !== undefined &&
@@ -335,7 +345,7 @@ export function createLiveTokenFetch(
     return baseFetch(url, { ...init, headers });
   };
 
-  return async (url, init) => {
+  const liveFetch: FetchLike = async (url, init) => {
     await ensureFresh();
     const tokenUsed = cached.accessToken;
     const response = await send(url, init);
@@ -343,14 +353,17 @@ export function createLiveTokenFetch(
       return response;
     }
     await recoverFrom401(tokenUsed);
-    if (
-      cached.accessToken === undefined ||
-      cached.accessToken === tokenUsed ||
-      !isReplaySafeRequest(init)
-    ) {
+    if (cached.accessToken === undefined || cached.accessToken === tokenUsed) {
+      return response;
+    }
+    renewedAfter401 = true;
+    if (!isReplaySafeRequest(init)) {
       return response;
     }
     await response.body?.cancel();
     return send(url, init);
   };
+  return Object.defineProperty(liveFetch, "renewedAfter401", {
+    get: () => renewedAfter401,
+  }) as LiveTokenFetch;
 }
