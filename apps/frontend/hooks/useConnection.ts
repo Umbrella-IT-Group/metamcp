@@ -35,7 +35,11 @@ import {
   ServerCapabilities,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { McpServerType, McpServerTypeEnum } from "@repo/zod-types";
+import {
+  isRelayedUpstream401,
+  McpServerType,
+  McpServerTypeEnum,
+} from "@repo/zod-types";
 import { useMemoizedFn } from "ahooks";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -345,6 +349,9 @@ export function useConnection({
   const is401Error = useMemoizedFn((error: unknown): boolean => {
     return Boolean(
       (error instanceof SseError && error.code === 401) ||
+        // A Streamable HTTP backend's 401, relayed by the proxy with its
+        // status in `data` (an empty 401 body leaves no "401" in the text).
+        isRelayedUpstream401(error) ||
         (error instanceof Error && error.message.includes("401")) ||
         (error instanceof Error && error.message.includes("Unauthorized")) ||
         // Handle fetch errors that might come from streamable HTTP
