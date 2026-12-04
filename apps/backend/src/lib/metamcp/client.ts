@@ -20,6 +20,7 @@ import {
 } from "../m365/errors";
 import { getInjectedFetchForServer } from "../m365/injected-fetch";
 import { recordConnectBrokerFailure } from "../m365/request-context";
+import { createLiveTokenFetch } from "../oauth-upstream/live-token-fetch";
 import { ProcessManagedStdioTransport } from "../stdio-transport/process-managed-transport";
 import { ASSERTED_ACTOR_HEADER, withAssertedActor } from "./asserted-actor";
 import {
@@ -591,7 +592,23 @@ export const createMetaMcpClient = (
     // every redirect hop the one-shot connect check cannot reach. Its
     // stored bearer (above) is the operator's configured credential for
     // that server and is sent wherever the row points, as before.
-    const guardedFetch = injectedFetch ?? createPoolGuardedFetch();
+    //
+    // A row with an upstream OAuth token gets the live-token fetch over the
+    // guarded one: the pooled connection outlives the access token, so the
+    // bearer is set per request and renewed with the stored refresh token
+    // before it expires or after a 401 (see `oauth-upstream/live-token-fetch`).
+    // Not for an injected server: its guard strips every connection-level
+    // credential and mints its own.
+    const oauthAccessToken = serverParams.oauth_tokens?.access_token;
+    const guardedFetch =
+      injectedFetch ??
+      (oauthAccessToken
+        ? createLiveTokenFetch(
+            serverParams,
+            oauthAccessToken,
+            createPoolGuardedFetch(),
+          )
+        : createPoolGuardedFetch());
 
     // Verified caller: for a server named in VERIFIED_CALLER_SERVER_NAMES,
     // strip any X-Umbrella-User-Id and X-Umbrella-Caller (a stored row header
