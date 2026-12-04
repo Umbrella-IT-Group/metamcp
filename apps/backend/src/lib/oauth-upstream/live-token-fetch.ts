@@ -6,16 +6,20 @@
 // an expired token with 401: they accept `initialize` and `tools/list` and
 // report the expiry inside a 200 tool result. So this wrapper sets the bearer
 // on every request from a cached copy and:
+//   - re-reads the stored session at least every `SESSION_RECHECK_MS`, so a
+//     re-authorization, a deletion or another connection's renewal reaches
+//     this connection even while the backend keeps answering 200;
 //   - renews it shortly before it expires (proactive): `refreshSkewMs` before
 //     `obtained_at + expires_in`, and no sooner than `minRefreshIntervalMs`
-//     after the last renewal, so a short-lived token is not renewed on every
-//     request;
+//     after the token was obtained, so a short-lived token is not renewed on
+//     every request but is always renewed before it expires;
 //   - on a 401, picks up a token another connection already stored, or
 //     renews once (reactive). The request is sent again only when it is safe
-//     to repeat (`isReplaySafeRequest`: listings, reads, the handshake, the
-//     SSE stream GET). A `tools/call`, a DELETE or anything else gets the 401
-//     back, so a call the backend may have acted on never runs twice; the
-//     next request already carries the new token.
+//     to repeat (`isReplaySafeRequest`: an exact list of MCP listings, `ping`,
+//     `notifications/initialized`, and the SSE stream GET). A `tools/call`,
+//     `resources/read`, `initialize`, a DELETE or anything else gets the 401
+//     back, so nothing the backend may have acted on runs twice; the next
+//     request already carries the new token.
 //
 // Fail-closed: when the stored session is gone (the server was
 // re-authorized away, deleted or moved), no bearer is sent at all, and the
@@ -43,8 +47,13 @@ import {
 export const MAX_REFRESH_SKEW_MS = 5 * 60 * 1000;
 export const REFRESH_SKEW_FRACTION = 0.1;
 // A token is not renewed proactively again until half its lifetime has
-// passed since the last renewal, and never sooner than 30 s.
+// passed since it was obtained, and not sooner than 30 s, unless that would
+// let it expire first (see `minRefreshIntervalMs`).
 export const MIN_REFRESH_INTERVAL_MS = 30 * 1000;
+// The stored session is read again at least this often, whatever the token's
+// expiry, so a change made elsewhere (re-authorization, deletion) is picked
+// up within this window.
+export const SESSION_RECHECK_MS = 60 * 1000;
 // After a failed renewal, a session read, or a renewal triggered by a 401,
 // wait this long before the next attempt, so a dead refresh token, a revoked
 // grant or a database outage does not cost a lookup and a token request on
@@ -65,21 +74,40 @@ export const refreshSkewMs = (lifetimeMs: number | undefined): number =>
     ? MAX_REFRESH_SKEW_MS
     : Math.min(MAX_REFRESH_SKEW_MS, lifetimeMs * REFRESH_SKEW_FRACTION);
 
-export const minRefreshIntervalMs = (lifetimeMs: number | undefined): number =>
-  Math.max(MIN_REFRESH_INTERVAL_MS, (lifetimeMs ?? 0) / 2);
+// The floor never reaches past the renewal point (lifetime − skew), so a
+// token shorter than the floor is still renewed before it expires.
+export const minRefreshIntervalMs = (
+  lifetimeMs: number | undefined,
+): number => {
+  const floor = Math.max(MIN_REFRESH_INTERVAL_MS, (lifetimeMs ?? 0) / 2);
+  return lifetimeMs === undefined
+    ? floor
+    : Math.min(floor, lifetimeMs - refreshSkewMs(lifetimeMs));
+};
 
-// JSON-RPC methods a backend answers without acting on anything: sending one
-// again after a 401 cannot repeat an effect.
-const REPLAY_SAFE_METHODS = new Set([
-  "initialize",
-  "notifications/initialized",
+// The MCP methods sent again after a 401, matched exactly: listings, `ping`
+// and the `initialized` notification, which the specification defines as
+// having no effect. A custom method is never assumed safe, whatever its name,
+// and neither is `resources/read` (a resource may be computed on read).
+//
+// `initialize` is not on the list. The authorization specification requires
+// a 401 for an invalid or expired token, but says nothing about whether the
+// server has already allocated a session when it answers, and a 401 response
+// can still carry an `Mcp-Session-Id` that the SDK transport would adopt. So
+// a handshake rejected with 401 is handed back: the connect fails, the
+// renewal it triggered is already stored, and the pool's next connect reads
+// the stored session on its first request and goes out with the new token.
+export const REPLAY_SAFE_METHODS: ReadonlySet<string> = new Set([
+  "tools/list",
+  "prompts/list",
+  "resources/list",
+  "resources/templates/list",
   "ping",
-  "resources/read",
+  "notifications/initialized",
 ]);
 
 const isReplaySafeMethod = (method: unknown): boolean =>
-  typeof method === "string" &&
-  (REPLAY_SAFE_METHODS.has(method) || method.endsWith("/list"));
+  typeof method === "string" && REPLAY_SAFE_METHODS.has(method);
 
 /**
  * Whether a request rejected with 401 may be sent again with a new token: the
@@ -146,6 +174,8 @@ export function createLiveTokenFetch(
   let expiryKnown = false;
   let hasRefreshToken = false;
   let lastAttemptAt: number | undefined;
+  // When the stored session was last read successfully.
+  let lastReadAt: number | undefined;
   let lastReactiveAt: number | undefined;
   let checking: Promise<void> | undefined;
   let reacting: Promise<void> | undefined;
@@ -183,6 +213,7 @@ export function createLiveTokenFetch(
       serverParams.uuid,
     );
     const tokens = session?.tokens as StoredUpstreamTokens | null | undefined;
+    lastReadAt = now();
     if (!session || typeof tokens?.access_token !== "string") {
       // Gone: stop sending the old bearer.
       cached = {};
@@ -208,6 +239,8 @@ export function createLiveTokenFetch(
         await loadStored();
       } else {
         cached = describe(result.tokens, now());
+        // The refresh read the row (and wrote it): as fresh as a read.
+        lastReadAt = now();
       }
       lastAttemptAt = undefined;
       return;
@@ -220,7 +253,8 @@ export function createLiveTokenFetch(
 
   const needsCheck = () =>
     !expiryKnown ||
-    cached.accessToken === undefined ||
+    lastReadAt === undefined ||
+    now() - lastReadAt >= SESSION_RECHECK_MS ||
     (isExpiring() && !refreshedRecently());
 
   const ensureFresh = async (): Promise<void> => {

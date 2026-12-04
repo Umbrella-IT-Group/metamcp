@@ -190,6 +190,64 @@ describe("pooled Streamable HTTP transport with an upstream OAuth token", () => 
     expect(mocks.seen).toEqual(["Bearer EXPIRED", "Bearer FRESH"]);
   });
 
+  it("hands a handshake rejected with 401 back, and the next connect goes out with the renewed token", async () => {
+    // The refresh stores the new token, as the real one does.
+    let storedToken = "EXPIRED";
+    mocks.findByMcpServerUuid.mockImplementation(async () => ({
+      tokens: {
+        access_token: storedToken,
+        token_type: "Bearer",
+        refresh_token: "RT",
+      },
+      updated_at: new Date(),
+    }));
+    mocks.tryRefreshUpstreamTokens.mockImplementation(async () => {
+      storedToken = "FRESH";
+      return {
+        status: "refreshed",
+        tokens: {
+          access_token: "FRESH",
+          token_type: "Bearer",
+          obtained_at: Math.floor(Date.now() / 1000),
+        },
+      };
+    });
+    const staleParams = params({
+      oauth_tokens: { access_token: "EXPIRED", token_type: "Bearer" },
+    });
+    const initialize = {
+      method: "POST",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {},
+      }),
+    };
+
+    const first = createMetaMcpClient(staleParams);
+    const rejected = await installedFetch(first.transport)(
+      new URL(URL_),
+      initialize,
+    );
+
+    // Not replayed: the backend saw the handshake once.
+    expect(rejected.status).toBe(401);
+    expect(mocks.seen).toEqual(["Bearer EXPIRED"]);
+    expect(mocks.tryRefreshUpstreamTokens).toHaveBeenCalledTimes(1);
+
+    // The pool's next connect builds a new transport from the same (stale)
+    // row parameters; its first request reads the stored session.
+    const second = createMetaMcpClient(staleParams);
+    const accepted = await installedFetch(second.transport)(
+      new URL(URL_),
+      initialize,
+    );
+
+    expect(accepted.status).toBe(200);
+    expect(mocks.seen).toEqual(["Bearer EXPIRED", "Bearer FRESH"]);
+  });
+
   it("leaves a row with a static bearer token alone", async () => {
     const { transport } = createMetaMcpClient(params({}));
 

@@ -174,13 +174,16 @@ beforeEach(() => {
       sessionUuid: string;
       expectedAccessToken: string;
       expectedRefreshToken: string;
+      expectedClientInformation: unknown;
       tokens: Record<string, unknown>;
     }) => {
       if (
         !stored ||
         stored.uuid !== input.sessionUuid ||
         stored.tokens?.access_token !== input.expectedAccessToken ||
-        stored.tokens?.refresh_token !== input.expectedRefreshToken
+        stored.tokens?.refresh_token !== input.expectedRefreshToken ||
+        JSON.stringify(stored.client_information) !==
+          JSON.stringify(input.expectedClientInformation)
       ) {
         return false;
       }
@@ -211,6 +214,7 @@ describe("tryRefreshUpstreamTokens", () => {
       mcpServerUuid: SERVER.uuid,
       expectedAccessToken: "OLD",
       expectedRefreshToken: "RT-OLD",
+      expectedClientInformation: { client_id: "client-1", issuer: ISSUER },
       tokens: expect.objectContaining({
         access_token: "NEW",
         refresh_token: "RT-NEW",
@@ -403,6 +407,24 @@ describe("tryRefreshUpstreamTokens", () => {
         status: "refreshed",
         tokens: expect.objectContaining({ access_token: "REAUTH" }),
       });
+    });
+
+    it("does not write when only the client registration changed meanwhile", async () => {
+      // The Inspector registers a new client and saves it before it has
+      // tokens for it.
+      const net = network({
+        duringTokenRequest: () => {
+          stored = {
+            ...(stored as Row),
+            client_information: { client_id: "client-2", issuer: ISSUER },
+          };
+        },
+      });
+
+      await run(net.fetches);
+
+      expect(stored?.tokens?.access_token).toBe("OLD");
+      expect(stored?.client_information.client_id).toBe("client-2");
     });
 
     it("does not write into a session deleted and recreated meanwhile", async () => {

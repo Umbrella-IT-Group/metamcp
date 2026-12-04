@@ -78,19 +78,32 @@ export class OAuthSessionsRepository {
 
   /**
    * Replace a session's tokens only if the row is still the one a server-side
-   * refresh read: same row id (a session deleted and recreated has a new one)
-   * and the same access and refresh tokens (a re-authorization from the
-   * Inspector, or another refresh, replaced them). Compare-and-swap, so a
-   * refresh that finishes late never overwrites newer credentials. Returns
-   * whether the row was written.
+   * refresh read: same row id (a session deleted and recreated has a new one),
+   * the same access and refresh tokens (a re-authorization from the Inspector,
+   * or another refresh, replaced them) and the same `client_information` (the
+   * Inspector registers a client, and writes it, before it has tokens for it;
+   * a new registration means the tokens about to land belong to another
+   * client). Compare-and-swap, so a refresh that finishes late never
+   * overwrites newer credentials. Returns whether the row was written.
+   *
+   * `client_information` is compared as jsonb (`IS NOT DISTINCT FROM`, so a
+   * NULL read matches NULL): jsonb equality ignores key order and whitespace,
+   * so the value read and serialised back compares equal. `updated_at` is not
+   * used: the column keeps microseconds and a JavaScript Date only
+   * milliseconds, so the value read could never match.
    */
   async replaceTokensIfUnchanged(input: {
     sessionUuid: string;
     mcpServerUuid: string;
     expectedAccessToken: string;
     expectedRefreshToken: string;
+    expectedClientInformation: unknown;
     tokens: NonNullable<OAuthSessionUpdateInput["tokens"]>;
   }): Promise<boolean> {
+    const expectedClient =
+      input.expectedClientInformation == null
+        ? null
+        : JSON.stringify(input.expectedClientInformation);
     const updated = await db
       .update(oauthSessionsTable)
       .set({ tokens: input.tokens, updated_at: sql`NOW()` })
@@ -100,6 +113,7 @@ export class OAuthSessionsRepository {
           eq(oauthSessionsTable.mcp_server_uuid, input.mcpServerUuid),
           sql`${oauthSessionsTable.tokens}->>'access_token' = ${input.expectedAccessToken}`,
           sql`${oauthSessionsTable.tokens}->>'refresh_token' = ${input.expectedRefreshToken}`,
+          sql`${oauthSessionsTable.client_information} IS NOT DISTINCT FROM ${expectedClient}::jsonb`,
         ),
       )
       .returning({ uuid: oauthSessionsTable.uuid });

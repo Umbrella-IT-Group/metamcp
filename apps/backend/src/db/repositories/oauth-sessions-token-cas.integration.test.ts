@@ -36,6 +36,13 @@ vi.mock("@/utils/logger", () => ({
 const RUN = Date.now().toString(36);
 const SERVER_NAME = `itest-oauth-cas-${RUN}`;
 
+// Key order differs from what jsonb stores: equality must not depend on it.
+const CLIENT = {
+  issuer: "https://auth.example.com/",
+  client_id: "client-1",
+  client_id_issued_at: 1764800000,
+};
+
 const tokens = (access: string, refresh: string) => ({
   access_token: access,
   token_type: "Bearer",
@@ -79,6 +86,7 @@ describeIfDb("oauth_sessions token compare-and-swap (real Postgres)", () => {
     await repo.deleteByMcpServerUuid(serverUuid);
     await repo.create({
       mcp_server_uuid: serverUuid,
+      client_information: CLIENT,
       tokens: tokens("OLD", "RT-OLD"),
     });
   });
@@ -107,6 +115,7 @@ describeIfDb("oauth_sessions token compare-and-swap (real Postgres)", () => {
       mcpServerUuid: serverUuid,
       expectedAccessToken: "OLD",
       expectedRefreshToken: "RT-OLD",
+      expectedClientInformation: CLIENT,
       tokens: tokens("NEW", "RT-NEW"),
     });
 
@@ -128,11 +137,50 @@ describeIfDb("oauth_sessions token compare-and-swap (real Postgres)", () => {
     expect((await current())?.tokens?.access_token).toBe("REAUTH");
   });
 
+  it("does not write when only the client registration changed", async () => {
+    const read = await readUuid();
+    await repo.update({
+      mcp_server_uuid: serverUuid,
+      client_information: { ...CLIENT, client_id: "client-2" },
+    });
+
+    expect(await swap(read)).toBe(false);
+    const after = await current();
+    expect(after?.tokens?.access_token).toBe("OLD");
+    expect(after?.client_information?.client_id).toBe("client-2");
+  });
+
+  it("matches a session that has no client registration", async () => {
+    // The column is NOT NULL with default '{}': the refresh compares with
+    // whatever it read, here the empty object.
+    await repo.deleteByMcpServerUuid(serverUuid);
+    await repo.create({
+      mcp_server_uuid: serverUuid,
+      tokens: tokens("OLD", "RT-OLD"),
+    });
+    const before = await current();
+    if (!before) throw new Error("fixture session missing");
+    expect(before.client_information).toEqual({});
+    const read = before.uuid;
+
+    expect(
+      await repo.replaceTokensIfUnchanged({
+        sessionUuid: read,
+        mcpServerUuid: serverUuid,
+        expectedAccessToken: "OLD",
+        expectedRefreshToken: "RT-OLD",
+        expectedClientInformation: before.client_information,
+        tokens: tokens("NEW", "RT-NEW"),
+      }),
+    ).toBe(true);
+  });
+
   it("does not write into a session deleted and recreated with the same tokens", async () => {
     const read = await readUuid();
     await repo.deleteByMcpServerUuid(serverUuid);
     await repo.create({
       mcp_server_uuid: serverUuid,
+      client_information: CLIENT,
       tokens: tokens("OLD", "RT-OLD"),
     });
 

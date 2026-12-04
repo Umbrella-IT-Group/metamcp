@@ -26,10 +26,11 @@
 // Anything else is not refreshed.
 //
 // Writes are compare-and-swap (`replaceTokensIfUnchanged`): the new token is
-// stored only if the row still holds the session id, access token and refresh
-// token this refresh read. A re-authorization from the Inspector, a session
-// deleted and recreated, or another refresh that landed first wins, and this
-// result is discarded in favour of what the row holds now.
+// stored only if the row still holds the session id, access token, refresh
+// token and client registration this refresh read. A re-authorization from
+// the Inspector (which writes a new client registration before its tokens), a
+// session deleted and recreated, or another refresh that landed first wins,
+// and this result is discarded in favour of what the row holds now.
 //
 // Concurrency: an in-process per-server mutex (`inFlightRefreshes`)
 // collapses simultaneous refreshes for one server into one token request, so
@@ -360,6 +361,7 @@ async function doRefresh(
       mcpServerUuid: serverParams.uuid,
       expectedAccessToken: current.access_token,
       expectedRefreshToken: refreshToken,
+      expectedClientInformation: session.client_information,
       tokens,
     });
     if (!written) {
