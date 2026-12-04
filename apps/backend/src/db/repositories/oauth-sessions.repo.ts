@@ -3,7 +3,7 @@ import {
   OAuthSessionCreateInput,
   OAuthSessionUpdateInput,
 } from "@repo/zod-types";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "../index";
 import { oauthSessionsTable } from "../schema";
@@ -74,6 +74,36 @@ export class OAuthSessionsRepository {
       // Create new session
       return await this.create(input);
     }
+  }
+
+  /**
+   * Replace a session's tokens only if the row is still the one a server-side
+   * refresh read: same row id (a session deleted and recreated has a new one)
+   * and the same access and refresh tokens (a re-authorization from the
+   * Inspector, or another refresh, replaced them). Compare-and-swap, so a
+   * refresh that finishes late never overwrites newer credentials. Returns
+   * whether the row was written.
+   */
+  async replaceTokensIfUnchanged(input: {
+    sessionUuid: string;
+    mcpServerUuid: string;
+    expectedAccessToken: string;
+    expectedRefreshToken: string;
+    tokens: NonNullable<OAuthSessionUpdateInput["tokens"]>;
+  }): Promise<boolean> {
+    const updated = await db
+      .update(oauthSessionsTable)
+      .set({ tokens: input.tokens, updated_at: sql`NOW()` })
+      .where(
+        and(
+          eq(oauthSessionsTable.uuid, input.sessionUuid),
+          eq(oauthSessionsTable.mcp_server_uuid, input.mcpServerUuid),
+          sql`${oauthSessionsTable.tokens}->>'access_token' = ${input.expectedAccessToken}`,
+          sql`${oauthSessionsTable.tokens}->>'refresh_token' = ${input.expectedRefreshToken}`,
+        ),
+      )
+      .returning({ uuid: oauthSessionsTable.uuid });
+    return updated.length > 0;
   }
 
   /**

@@ -28,7 +28,10 @@ vi.mock("@/utils/logger", () => ({
 
 import {
   createLiveTokenFetch,
-  REFRESH_SKEW_MS,
+  isReplaySafeRequest,
+  MAX_REFRESH_SKEW_MS,
+  minRefreshIntervalMs,
+  refreshSkewMs,
   RETRY_COOLDOWN_MS,
   tokenExpiresAt,
 } from "./live-token-fetch";
@@ -93,6 +96,8 @@ const setup = (status = 200) => {
   };
 };
 
+const LIST = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
+
 const post = (body = '{"jsonrpc":"2.0","id":1,"method":"tools/call"}') => ({
   method: "POST",
   headers: { Authorization: "Bearer STALE-STATIC", "mcp-session-id": "s1" },
@@ -131,7 +136,7 @@ describe("createLiveTokenFetch", () => {
     const { liveFetch, sent, at, advance } = setup();
 
     await liveFetch(SERVER.url, post());
-    at(T0 + HOUR * 1000 - REFRESH_SKEW_MS + 1);
+    at(T0 + HOUR * 1000 - MAX_REFRESH_SKEW_MS + 1);
     await liveFetch(SERVER.url, post());
     advance(10 * 60 * 1000);
     await liveFetch(SERVER.url, post());
@@ -278,11 +283,11 @@ describe("createLiveTokenFetch", () => {
       mocks.tryRefreshUpstreamTokens,
     );
 
-    const res = await liveFetch(SERVER.url, post("BODY"));
+    const res = await liveFetch(SERVER.url, post(LIST));
 
     expect(res.status).toBe(200);
     expect(sent).toEqual(["Bearer OLD", "Bearer NEW"]);
-    expect(bodies).toEqual(["BODY", "BODY"]);
+    expect(bodies).toEqual([LIST, LIST]);
     expect(mocks.tryRefreshUpstreamTokens).toHaveBeenCalledTimes(1);
   });
 
@@ -370,7 +375,7 @@ describe("createLiveTokenFetch", () => {
       mocks.tryRefreshUpstreamTokens,
     );
 
-    const res = await liveFetch(SERVER.url, post());
+    const res = await liveFetch(SERVER.url, post(LIST));
 
     expect(res.status).toBe(200);
     expect(sent).toEqual(["Bearer OLD", "Bearer OTHER"]);
@@ -397,7 +402,9 @@ describe("createLiveTokenFetch", () => {
     );
 
     const statuses = await Promise.all(
-      [1, 2, 3].map(async () => (await liveFetch(SERVER.url, post())).status),
+      [1, 2, 3].map(
+        async () => (await liveFetch(SERVER.url, post(LIST))).status,
+      ),
     );
 
     expect(statuses).toEqual([200, 200, 200]);
@@ -432,6 +439,240 @@ describe("createLiveTokenFetch", () => {
 
     expect(mocks.log).toHaveBeenCalled();
     expect(JSON.stringify(mocks.log.mock.calls)).not.toContain("SECRET");
+  });
+});
+
+describe("replay after a 401", () => {
+  const rejectOld = () => {
+    const sent: { auth: string; body: unknown; method: string }[] = [];
+    const base = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      sent.push({ auth, body: init?.body, method: init?.method ?? "GET" });
+      return new Response("{}", { status: auth === "Bearer OLD" ? 401 : 200 });
+    });
+    const liveFetch = createLiveTokenFetch(
+      SERVER,
+      "OLD",
+      base,
+      () => T0,
+      mocks.tryRefreshUpstreamTokens,
+    );
+    return { sent, liveFetch };
+  };
+
+  beforeEach(() => {
+    mocks.findByMcpServerUuid.mockResolvedValue(session("OLD", T0));
+    mocks.tryRefreshUpstreamTokens.mockImplementation(async () =>
+      refreshed("NEW"),
+    );
+  });
+
+  it("runs a tools/call once, renews the token and hands the 401 back", async () => {
+    const { sent, liveFetch } = rejectOld();
+    const toolCall = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name: "send_email", arguments: {} },
+    });
+
+    const first = await liveFetch(SERVER.url, post(toolCall));
+
+    expect(first.status).toBe(401);
+    expect(sent.filter((s) => s.body === toolCall)).toHaveLength(1);
+    expect(mocks.tryRefreshUpstreamTokens).toHaveBeenCalledTimes(1);
+
+    const next = await liveFetch(SERVER.url, post(toolCall));
+    expect(next.status).toBe(200);
+    expect(sent.map((s) => s.auth)).toEqual(["Bearer OLD", "Bearer NEW"]);
+  });
+
+  it("does not replay a DELETE", async () => {
+    const { sent, liveFetch } = rejectOld();
+
+    const res = await liveFetch(SERVER.url, { method: "DELETE" });
+
+    expect(res.status).toBe(401);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("replays the handshake, a listing, a read and the stream GET", async () => {
+    for (const init of [
+      post('{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}'),
+      post('{"jsonrpc":"2.0","method":"notifications/initialized"}'),
+      post('{"jsonrpc":"2.0","id":1,"method":"resources/read"}'),
+      post('{"jsonrpc":"2.0","id":1,"method":"prompts/list"}'),
+      { method: "GET" },
+    ]) {
+      mocks.tryRefreshUpstreamTokens.mockClear();
+      const { sent, liveFetch } = rejectOld();
+
+      const res = await liveFetch(SERVER.url, init);
+
+      expect(res.status).toBe(200);
+      expect(sent.map((s) => s.auth)).toEqual(["Bearer OLD", "Bearer NEW"]);
+    }
+  });
+
+  it("classifies requests for replay", () => {
+    const body = (b: unknown) => ({ method: "POST", body: JSON.stringify(b) });
+    expect(isReplaySafeRequest(undefined)).toBe(true);
+    expect(isReplaySafeRequest(body({ method: "ping" }))).toBe(true);
+    expect(isReplaySafeRequest(body({ method: "tools/list" }))).toBe(true);
+    expect(
+      isReplaySafeRequest(
+        body([{ method: "tools/list" }, { method: "resources/list" }]),
+      ),
+    ).toBe(true);
+    expect(isReplaySafeRequest(body({ method: "tools/call" }))).toBe(false);
+    expect(
+      isReplaySafeRequest(body([{ method: "ping" }, { method: "tools/call" }])),
+    ).toBe(false);
+    expect(isReplaySafeRequest(body({ id: 1, result: {} }))).toBe(false);
+    expect(isReplaySafeRequest(body([]))).toBe(false);
+    expect(isReplaySafeRequest({ method: "POST", body: "not json" })).toBe(
+      false,
+    );
+    expect(isReplaySafeRequest({ method: "DELETE" })).toBe(false);
+  });
+});
+
+describe("short-lived tokens", () => {
+  it("renews a 60 s token once per window, not on every request", async () => {
+    const LIFE = 60;
+    let tick = 0;
+    const issue = (n: number) => ({
+      status: "refreshed",
+      tokens: {
+        access_token: `T${n}`,
+        token_type: "Bearer",
+        expires_in: LIFE,
+        obtained_at: clock / 1000,
+      },
+    });
+    mocks.findByMcpServerUuid.mockResolvedValue({
+      ...session("OLD", T0),
+      tokens: {
+        access_token: "OLD",
+        token_type: "Bearer",
+        expires_in: LIFE,
+        refresh_token: "RT",
+      },
+    });
+    mocks.tryRefreshUpstreamTokens.mockImplementation(async () =>
+      issue(++tick),
+    );
+    const { liveFetch, sent, advance } = setup();
+
+    // Two minutes of traffic, one request a second.
+    for (let i = 0; i < 120; i++) {
+      await liveFetch(SERVER.url, post());
+      advance(1000);
+    }
+
+    // skew = 6 s, minimum interval = 30 s: a renewal at ~54 s into each
+    // token's life, i.e. two or three in two minutes, never one per request.
+    expect(mocks.tryRefreshUpstreamTokens.mock.calls.length).toBeGreaterThan(0);
+    expect(
+      mocks.tryRefreshUpstreamTokens.mock.calls.length,
+    ).toBeLessThanOrEqual(3);
+    expect(new Set(sent).size).toBe(
+      mocks.tryRefreshUpstreamTokens.mock.calls.length + 1,
+    );
+  });
+
+  it("does not renew again inside the minimum interval even when the token is short", async () => {
+    // A provider that hands out 20 s tokens: the skew (2 s) would let a
+    // renewal happen at 18 s, but the minimum interval holds it to 30 s.
+    const issue = () => ({
+      status: "refreshed",
+      tokens: {
+        access_token: `T${clock}`,
+        token_type: "Bearer",
+        expires_in: 20,
+        obtained_at: clock / 1000,
+      },
+    });
+    mocks.findByMcpServerUuid.mockResolvedValue({
+      ...session("OLD", T0 - 60_000),
+      tokens: {
+        access_token: "OLD",
+        token_type: "Bearer",
+        expires_in: 20,
+        refresh_token: "RT",
+      },
+    });
+    mocks.tryRefreshUpstreamTokens.mockImplementation(async () => issue());
+    const { liveFetch, advance } = setup();
+
+    for (let i = 0; i < 29; i++) {
+      await liveFetch(SERVER.url, post());
+      advance(1000);
+    }
+    expect(mocks.tryRefreshUpstreamTokens).toHaveBeenCalledTimes(1);
+
+    advance(1000);
+    await liveFetch(SERVER.url, post());
+    expect(mocks.tryRefreshUpstreamTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it("scales the skew and the interval with the token's lifetime", () => {
+    expect(refreshSkewMs(3600_000)).toBe(MAX_REFRESH_SKEW_MS);
+    expect(refreshSkewMs(60_000)).toBe(6_000);
+    expect(refreshSkewMs(undefined)).toBe(MAX_REFRESH_SKEW_MS);
+    expect(minRefreshIntervalMs(3600_000)).toBe(1800_000);
+    expect(minRefreshIntervalMs(20_000)).toBe(30_000);
+  });
+});
+
+describe("a session that disappears", () => {
+  it("stops sending the old bearer once the session is gone", async () => {
+    mocks.findByMcpServerUuid.mockResolvedValueOnce(session("OLD", T0));
+    const { liveFetch, sent, advance } = setup(401);
+
+    await liveFetch(SERVER.url, post(LIST));
+    // The session is deleted; the 401 makes the fetch re-read it.
+    mocks.findByMcpServerUuid.mockResolvedValue(undefined);
+    advance(RETRY_COOLDOWN_MS);
+    await liveFetch(SERVER.url, post(LIST));
+    await liveFetch(SERVER.url, post(LIST));
+
+    expect(sent[0]).toBe("Bearer OLD");
+    expect(sent.slice(1).every((h) => h === "")).toBe(true);
+    expect(sent.slice(1).length).toBeGreaterThan(0);
+  });
+
+  it("sends no bearer when the session is already gone on the first request", async () => {
+    mocks.findByMcpServerUuid.mockResolvedValue(undefined);
+    const { liveFetch, sent } = setup();
+
+    await liveFetch(SERVER.url, post());
+
+    expect(sent).toEqual([""]);
+  });
+
+  it("stops sending the bearer when a refresh finds the session removed", async () => {
+    mocks.findByMcpServerUuid.mockResolvedValue(
+      session("OLD", T0 - 2 * HOUR * 1000),
+    );
+    mocks.tryRefreshUpstreamTokens.mockResolvedValue({ status: "no_session" });
+    const { liveFetch, sent } = setup();
+
+    await liveFetch(SERVER.url, post());
+
+    expect(sent).toEqual([""]);
+  });
+
+  it("picks the session up again when someone authorizes from the Inspector", async () => {
+    mocks.findByMcpServerUuid.mockResolvedValueOnce(undefined);
+    const { liveFetch, sent, advance } = setup();
+
+    await liveFetch(SERVER.url, post());
+    mocks.findByMcpServerUuid.mockResolvedValue(session("REAUTH", T0));
+    advance(RETRY_COOLDOWN_MS);
+    await liveFetch(SERVER.url, post());
+
+    expect(sent).toEqual(["", "Bearer REAUTH"]);
   });
 });
 

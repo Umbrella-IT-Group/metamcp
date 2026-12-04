@@ -144,10 +144,49 @@ describe("pooled Streamable HTTP transport with an upstream OAuth token", () => 
 
     const response = await installedFetch(transport)(new URL(URL_), {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
 
     expect(response.status).toBe(200);
+    expect(mocks.seen).toEqual(["Bearer EXPIRED", "Bearer FRESH"]);
+  });
+
+  it("does not replay a tools/call rejected with 401; the next call carries the renewed token", async () => {
+    mocks.findByMcpServerUuid.mockResolvedValue({
+      tokens: {
+        access_token: "EXPIRED",
+        token_type: "Bearer",
+        refresh_token: "RT",
+      },
+      updated_at: new Date(),
+    });
+    mocks.tryRefreshUpstreamTokens.mockResolvedValue({
+      status: "refreshed",
+      tokens: {
+        access_token: "FRESH",
+        token_type: "Bearer",
+        obtained_at: Math.floor(Date.now() / 1000),
+      },
+    });
+    const { transport } = createMetaMcpClient(
+      params({
+        oauth_tokens: { access_token: "EXPIRED", token_type: "Bearer" },
+      }),
+    );
+    const call = () =>
+      installedFetch(transport)(new URL(URL_), {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "send_email", arguments: {} },
+        }),
+      });
+
+    expect((await call()).status).toBe(401);
+    expect(mocks.seen).toEqual(["Bearer EXPIRED"]);
+    expect((await call()).status).toBe(200);
     expect(mocks.seen).toEqual(["Bearer EXPIRED", "Bearer FRESH"]);
   });
 

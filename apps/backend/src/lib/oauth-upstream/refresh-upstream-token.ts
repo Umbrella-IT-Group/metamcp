@@ -17,12 +17,30 @@
 // information carries the same stamp. An unstamped token is not refreshed;
 // the Inspector asks for a new authorization once it expires.
 //
+// Token endpoint (RFC 8414 §3.3). The authorization server metadata is used
+// only when its `issuer` is the stamped issuer, and its `token_endpoint` only
+// when it is https on the issuer's own origin, or on an origin listed in
+// UPSTREAM_OAUTH_TOKEN_ORIGINS. The metadata document and the token request
+// go through the url-guard in its strict posture: an address in a private,
+// loopback or metadata range is refused, and so is any cross-origin redirect.
+// Anything else is not refreshed.
+//
+// Writes are compare-and-swap (`replaceTokensIfUnchanged`): the new token is
+// stored only if the row still holds the session id, access token and refresh
+// token this refresh read. A re-authorization from the Inspector, a session
+// deleted and recreated, or another refresh that landed first wins, and this
+// result is discarded in favour of what the row holds now.
+//
 // Concurrency: an in-process per-server mutex (`inFlightRefreshes`)
 // collapses simultaneous refreshes for one server into one token request, so
 // a provider that rotates refresh tokens does not reject the second attempt
 // with `invalid_grant`. `expectedAccessToken` lets a caller that saw a token
 // fail pick up the one another connection already stored instead of
-// refreshing again. The mutex is per process; the gateway runs one.
+// refreshing again. Across processes there is no lock: the gateway runs as
+// one instance, and the compare-and-swap still keeps a second instance from
+// overwriting newer credentials (the loser's refresh fails or is discarded).
+// A Postgres advisory lock was not used because it would hold a transaction,
+// and a pool connection, open across the provider's token request.
 
 import {
   discoverAuthorizationServerMetadata,
@@ -36,7 +54,10 @@ import { ServerParameters } from "@repo/zod-types";
 import logger from "@/utils/logger";
 
 import { oauthSessionsRepository } from "../../db/repositories/oauth-sessions.repo";
-import { createGuardedFetch } from "../metamcp/url-guard";
+import {
+  createGuardedFetch,
+  type McpUrlGuardOptions,
+} from "../metamcp/url-guard";
 
 export type ServerRef = Pick<ServerParameters, "uuid" | "name" | "url">;
 
@@ -60,25 +81,110 @@ export interface RefreshResult {
     | "unbound"
     | "no_client_id"
     | "issuer_mismatch"
+    | "untrusted_token_endpoint"
     | "failed";
   tokens?: StoredUpstreamTokens;
   error?: string;
 }
 
-// Authorization-server requests go through the same guard as the pooled data
-// plane: pinned sockets, no cloud-metadata address, no cross-origin redirect.
-// Private ranges stay allowed because a self-hosted backend can be its own
-// authorization server.
-const createTokenFetch = (): FetchLike =>
-  createGuardedFetch({
+export interface RefreshFetches {
+  /**
+   * Authorization-server requests (metadata document and token request):
+   * the guard's strict posture, so a private, loopback or metadata address is
+   * refused, and no cross-origin redirect is followed.
+   */
+  authorizationServer: FetchLike;
+  /**
+   * The backend's protected resource metadata (a GET that carries nothing):
+   * the pooled data plane's posture, because the backend itself is usually an
+   * internal service.
+   */
+  resourceServer: FetchLike;
+}
+
+export const TOKEN_ORIGINS_ENV = "UPSTREAM_OAUTH_TOKEN_ORIGINS";
+
+/**
+ * The production fetches. `seams` (resolver and transport) exist for tests,
+ * which drive the real guard without a network.
+ */
+export const createRefreshFetches = (
+  seams: Pick<McpUrlGuardOptions, "lookup" | "baseFetch"> = {},
+): RefreshFetches => ({
+  authorizationServer: createGuardedFetch({
+    ...seams,
+    allowedHosts: [],
+    refuseCrossOriginRedirect: true,
+  }),
+  resourceServer: createGuardedFetch({
+    ...seams,
     allowPrivateAddresses: true,
     refuseCrossOriginRedirect: true,
-  });
+  }),
+});
+
+/**
+ * Extra origins a token endpoint may live on, from UPSTREAM_OAUTH_TOKEN_ORIGINS
+ * (comma-separated `https://host[:port]`). For a provider whose token endpoint
+ * is on another host than its issuer. Entries that are not https origins are
+ * ignored.
+ */
+export function allowedTokenOrigins(
+  raw: string | undefined = process.env[TOKEN_ORIGINS_ENV],
+): ReadonlySet<string> {
+  const origins = new Set<string>();
+  for (const entry of (raw ?? "").split(",")) {
+    const value = entry.trim();
+    if (!value) continue;
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:") origins.add(url.origin);
+    } catch {
+      // Not a URL: ignored.
+    }
+  }
+  return origins;
+}
+
+/**
+ * The token endpoint to post to, or undefined when the metadata does not
+ * speak for the stamped issuer or names an endpoint outside the issuer's
+ * origin (and the allowlist).
+ */
+export function trustedTokenEndpoint(
+  metadata: { issuer?: unknown; token_endpoint?: unknown } | undefined,
+  issuer: string,
+  extraOrigins: ReadonlySet<string> = allowedTokenOrigins(),
+): string | undefined {
+  if (
+    !metadata ||
+    typeof metadata.issuer !== "string" ||
+    !issuersMatch(metadata.issuer, issuer) ||
+    typeof metadata.token_endpoint !== "string"
+  ) {
+    return undefined;
+  }
+  let endpoint: URL;
+  let issuerOrigin: string;
+  try {
+    endpoint = new URL(metadata.token_endpoint);
+    issuerOrigin = new URL(issuer).origin;
+  } catch {
+    return undefined;
+  }
+  if (endpoint.protocol !== "https:") return undefined;
+  if (endpoint.origin !== issuerOrigin && !extraOrigins.has(endpoint.origin)) {
+    return undefined;
+  }
+  return endpoint.href;
+}
 
 // Exposed for tests; production code does not read it.
 export const inFlightRefreshes = new Map<string, Promise<RefreshResult>>();
 
-// The SDK compares issuers as parsed URLs and tolerates one trailing slash.
+// Issuers compare as parsed URLs, tolerating one trailing slash, as the SDK
+// compares them: the stamp is the URL the SDK discovered (`String(new URL())`
+// adds the slash) and a metadata `issuer` is usually written without it.
 export function issuersMatch(a: string, b: string): boolean {
   let [x, y] = [a, b];
   try {
@@ -107,7 +213,7 @@ const oauthErrorCode = (error: unknown): string | undefined => {
 export async function tryRefreshUpstreamTokens(
   serverParams: ServerRef,
   expectedAccessToken?: string,
-  fetchFn?: FetchLike,
+  fetches?: RefreshFetches,
   now: () => number = Date.now,
 ): Promise<RefreshResult> {
   const inFlight = inFlightRefreshes.get(serverParams.uuid);
@@ -119,7 +225,7 @@ export async function tryRefreshUpstreamTokens(
       return await doRefresh(
         serverParams,
         expectedAccessToken,
-        fetchFn ?? createTokenFetch(),
+        fetches ?? createRefreshFetches(),
         now,
       );
     } finally {
@@ -161,7 +267,7 @@ async function resolveResource(
 async function doRefresh(
   serverParams: ServerRef,
   expectedAccessToken: string | undefined,
-  fetchFn: FetchLike,
+  fetches: RefreshFetches,
   now: () => number,
 ): Promise<RefreshResult> {
   const label = `server=${serverParams.uuid} (${serverParams.name})`;
@@ -205,29 +311,37 @@ async function doRefresh(
     return { status: "issuer_mismatch" };
   }
 
+  const refreshToken = current.refresh_token;
   let refreshed;
   try {
     const metadata = await discoverAuthorizationServerMetadata(issuer, {
-      fetchFn,
+      fetchFn: fetches.authorizationServer,
     });
+    const tokenEndpoint = trustedTokenEndpoint(metadata, issuer);
+    if (!metadata || !tokenEndpoint) {
+      logger.warn(
+        `[oauth] upstream token not refreshed — ${label}: the authorization server metadata does not match the stored issuer or names a token endpoint outside its origin`,
+      );
+      return { status: "untrusted_token_endpoint" };
+    }
     const { resource, mismatch } = await resolveResource(
       serverParams.url,
-      fetchFn,
+      fetches.resourceServer,
     );
     if (mismatch) {
       return { status: "failed", error: "resource_mismatch" };
     }
     refreshed = await refreshAuthorization(issuer, {
-      metadata,
+      metadata: { ...metadata, token_endpoint: tokenEndpoint },
       clientInformation: {
         client_id: clientInformation.client_id,
         ...(typeof clientInformation.client_secret === "string" && {
           client_secret: clientInformation.client_secret,
         }),
       },
-      refreshToken: current.refresh_token,
+      refreshToken,
       resource,
-      fetchFn,
+      fetchFn: fetches.authorizationServer,
     });
   } catch (error) {
     const code = oauthErrorCode(error) ?? errorName(error);
@@ -241,14 +355,31 @@ async function doRefresh(
     obtained_at: Math.floor(now() / 1000),
   };
   try {
-    const updated = await oauthSessionsRepository.update({
-      mcp_server_uuid: serverParams.uuid,
+    const written = await oauthSessionsRepository.replaceTokensIfUnchanged({
+      sessionUuid: session.uuid,
+      mcpServerUuid: serverParams.uuid,
+      expectedAccessToken: current.access_token,
+      expectedRefreshToken: refreshToken,
       tokens,
     });
-    if (!updated) {
-      // The session was removed meanwhile (server deleted or moved): do not
-      // recreate it.
-      return { status: "no_session" };
+    if (!written) {
+      // The row changed while the token request was out: a re-authorization,
+      // another refresh, or the session was removed (and maybe recreated).
+      // What the row holds now wins; this result is discarded.
+      const latest = await oauthSessionsRepository.findByMcpServerUuid(
+        serverParams.uuid,
+      );
+      const latestTokens = latest?.tokens as
+        | StoredUpstreamTokens
+        | null
+        | undefined;
+      logger.info(
+        `[oauth] upstream token refresh discarded — ${label}: the session changed meanwhile`,
+      );
+      if (!latest || typeof latestTokens?.access_token !== "string") {
+        return { status: "no_session" };
+      }
+      return { status: "refreshed", tokens: latestTokens };
     }
   } catch (error) {
     logger.error(
