@@ -276,6 +276,9 @@ export const endpointsImplementations = {
 
       // Create MCP server if requested
       if (input.createMcpServer) {
+        // The key minted below, if any, so the catch can remove it when the
+        // server that was to carry it is not saved (fork issue #295).
+        let mintedKey: { uuid: string; name: string } | undefined;
         try {
           const mcpServerName = `${input.name}-endpoint`;
           const mcpServerDescription = `Auto-generated MCP server for endpoint "${input.name}"`;
@@ -310,6 +313,7 @@ export const endpointsImplementations = {
                 is_active: true,
               });
               bearerToken = newApiKey.key;
+              mintedKey = { uuid: newApiKey.uuid, name: newApiKey.name };
             } catch (apiKeyError) {
               logger.error(
                 "Error getting API key for MCP server:",
@@ -347,6 +351,25 @@ export const endpointsImplementations = {
           // silently absent MCP server is indistinguishable from one they
           // simply cannot find.
           mcpServerWarning = `The endpoint was created, but its companion MCP server was not: ${clientSafeMessage(mcpError, "unknown error")}.`;
+          // The minted key's value went only into the server row that was not
+          // saved, and the gateway keeps only its hash, so left active it
+          // would be a live credential for this endpoint that nobody holds.
+          // Removed outright rather than deactivated: nothing can ever use it,
+          // and an inactive row would only be one an administrator could turn
+          // back on. If the removal fails too, the warning names the key so
+          // the caller can delete it by hand.
+          if (mintedKey) {
+            try {
+              await apiKeysRepository.delete(mintedKey.uuid, userId);
+              mcpServerWarning += " The API key minted for it was removed.";
+            } catch (removeError) {
+              logger.error(
+                "Error removing the API key minted for the MCP server:",
+                describeDbError(removeError),
+              );
+              mcpServerWarning += ` The API key minted for it, "${mintedKey.name}", could not be removed: delete it on the API Keys page.`;
+            }
+          }
         }
       }
 

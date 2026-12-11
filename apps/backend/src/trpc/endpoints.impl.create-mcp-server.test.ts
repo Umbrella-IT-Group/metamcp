@@ -15,6 +15,9 @@
  * These cases pin the two halves of the fix — the broken row is not created,
  * and the caller is told in the response (`warning`, distinct from `message`
  * so it does not have to be string-matched out of the happy path).
+ *
+ * When the key was minted but the server row is not saved, the key is removed
+ * again, since its value existed only for that row (fork issue #295).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,11 +27,13 @@ vi.mock("@/utils/logger", () => ({
 
 const {
   apiKeyCreateMock,
+  apiKeyDeleteMock,
   endpointsRepositoryMock,
   mcpServersRepositoryMock,
   namespacesRepositoryMock,
 } = vi.hoisted(() => ({
   apiKeyCreateMock: vi.fn(),
+  apiKeyDeleteMock: vi.fn(),
   endpointsRepositoryMock: { findByName: vi.fn(), create: vi.fn() },
   mcpServersRepositoryMock: { create: vi.fn() },
   namespacesRepositoryMock: { findByUuid: vi.fn() },
@@ -37,6 +42,7 @@ const {
 vi.mock("../db/repositories", () => ({
   ApiKeysRepository: class {
     create = apiKeyCreateMock;
+    delete = apiKeyDeleteMock;
   },
   endpointsRepository: endpointsRepositoryMock,
   mcpServersRepository: mcpServersRepositoryMock,
@@ -105,6 +111,7 @@ import { endpointsImplementations } from "./endpoints.impl";
 const NAMESPACE_UUID = "11111111-1111-4111-8111-111111111111";
 const ENDPOINT_UUID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "user-1";
+const MINTED_KEY_UUID = "33333333-3333-4333-8333-333333333333";
 
 function createInput(overrides: Record<string, unknown> = {}) {
   return {
@@ -135,7 +142,12 @@ beforeEach(() => {
     user_id: USER_ID,
   });
   mcpServersRepositoryMock.create.mockResolvedValue({});
-  apiKeyCreateMock.mockResolvedValue({ key: "sk_mt_fresh_scoped_value" });
+  apiKeyCreateMock.mockResolvedValue({
+    uuid: MINTED_KEY_UUID,
+    name: "Auto-generated for MCP Server (reporting)",
+    key: "sk_mt_fresh_scoped_value",
+  });
+  apiKeyDeleteMock.mockResolvedValue({ uuid: MINTED_KEY_UUID });
 });
 
 describe("endpoints.create — companion MCP server", () => {
@@ -214,6 +226,60 @@ describe("endpoints.create — companion MCP server", () => {
     expect(result.warning).toContain("companion MCP server was not");
     expect(result.warning).toContain("unknown error");
     expect(result.warning).not.toContain("db down");
+  });
+
+  it("removes the key it minted when the MCP server insert fails, and says so", async () => {
+    // Fork issue #295. The key's value went only into the server row that was
+    // not saved, and the gateway keeps only its hash, so a key left active
+    // here is a live credential for the endpoint that nobody holds.
+    mcpServersRepositoryMock.create.mockRejectedValue(new Error("db down"));
+
+    const result = await endpointsImplementations.create(
+      createInput(),
+      USER_ID,
+    );
+
+    expect(apiKeyDeleteMock).toHaveBeenCalledTimes(1);
+    expect(apiKeyDeleteMock).toHaveBeenCalledWith(MINTED_KEY_UUID, USER_ID);
+    // The endpoint still stands.
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({ uuid: ENDPOINT_UUID });
+    expect(result.warning).toContain("companion MCP server was not");
+    expect(result.warning).toContain("The API key minted for it was removed.");
+    expect(result.warning).not.toContain("sk_mt_fresh_scoped_value");
+  });
+
+  it("says where to delete the minted key when removing it fails too", async () => {
+    mcpServersRepositoryMock.create.mockRejectedValue(new Error("db down"));
+    apiKeyDeleteMock.mockRejectedValue(new Error("connection reset"));
+
+    const result = await endpointsImplementations.create(
+      createInput(),
+      USER_ID,
+    );
+
+    expect(apiKeyDeleteMock).toHaveBeenCalledTimes(1);
+    expect(result.success).toBe(true);
+    expect(result.warning).toContain("companion MCP server was not");
+    expect(result.warning).toContain(
+      'The API key minted for it, "Auto-generated for MCP Server (reporting)", could not be removed: delete it on the API Keys page.',
+    );
+    expect(result.warning).not.toContain("connection reset");
+    expect(result.warning).not.toContain("sk_mt_fresh_scoped_value");
+  });
+
+  it("removes no key when none was minted (an endpoint with no API-key gate)", async () => {
+    mcpServersRepositoryMock.create.mockRejectedValue(new Error("db down"));
+
+    const result = await endpointsImplementations.create(
+      createInput({ enableApiKeyAuth: false }),
+      USER_ID,
+    );
+
+    expect(apiKeyCreateMock).not.toHaveBeenCalled();
+    expect(apiKeyDeleteMock).not.toHaveBeenCalled();
+    expect(result.warning).toContain("companion MCP server was not");
+    expect(result.warning).not.toContain("API key");
   });
 
   it("names the cause of a failed server insert when the error was written for the caller", async () => {
