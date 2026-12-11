@@ -36,7 +36,9 @@
  * streamable-http.ceiling-evict.test.ts.
  */
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import http, { type Server as HttpServer } from "node:http";
+import path from "node:path";
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { MAX_BATCH_SIZE } from "@modelcontextprotocol/sdk/server/requestBody.js";
@@ -1118,6 +1120,30 @@ describe("a session-less request that cannot open a session", () => {
     ]);
   });
 
+  it("answers a server/discover whose Host differs from its address only in letter case", async () => {
+    // @hono/node-server 2.x compares the parsed host name with the Host header
+    // lower-cased, so it builds the request for `Localhost:<port>`; 1.x
+    // compared it as written and refused that Host with a bodiless 400. The
+    // route decides whether the adapter would build the request
+    // (`adapterWouldBuildRequest`), so it has to agree: when it does not, the
+    // probe goes on to the transport and gets "Server not initialized"
+    // instead of the method-not-found answer that tells the client to fall
+    // back to initialize.
+    const agent = new http.Agent({ keepAlive: true });
+    try {
+      const probe = discoverProbe();
+      const port = new URL(baseUrl).port;
+      const discovered = await rawPost(agent, JSON.stringify(probe), {
+        host: `Localhost:${port}`,
+        ...MODERN_PROBE_HEADERS,
+      });
+      expect(discovered.status).toBe(400);
+      expect(JSON.parse(discovered.body)).toEqual(discoverNotFound(probe.id));
+    } finally {
+      agent.destroy();
+    }
+  });
+
   it("lets a 2026-07-28 client fall back to initialize on the same connection", async () => {
     // What a dual-era client does with the answer: probe, read a legacy
     // server, then the 2025 handshake on the connection it already holds.
@@ -1212,6 +1238,34 @@ function rawPost(
     request.end(body);
   });
 }
+
+/**
+ * The parity tests below compare the route with a bare SDK transport, so they
+ * hold for whichever `@hono/node-server` the lockfile installs. Which one is a
+ * security matter: 1.x has no release past GHSA-rmxm-3fg6-px4f (`serveStatic`
+ * decodes the path twice), fixed only in 2.1.3, and the route's copy of the
+ * adapter's Host check (`adapterWouldBuildRequest`) follows the 2.x rule, so a
+ * lockfile that falls back to 1.x is a regression to catch here rather than in
+ * a deploy.
+ */
+describe("the HTTP adapter the SDK transport runs on", () => {
+  it("is locked at 2.1.3 or later, the release that closes GHSA-rmxm-3fg6-px4f", () => {
+    const lock = readFileSync(
+      path.resolve(import.meta.dirname, "../../../../../pnpm-lock.yaml"),
+      "utf8",
+    );
+    const locked = [
+      ...lock.matchAll(/^ {2}'@hono\/node-server@(\d+)\.(\d+)\.(\d+)':$/gm),
+    ].map((m) => m.slice(1, 4).map(Number));
+    // A pattern that matched nothing would pass the check below.
+    expect(locked.length).toBeGreaterThan(0);
+    const below = locked.filter(
+      ([major, minor, patch]) =>
+        major < 2 || (major === 2 && (minor < 1 || (minor === 1 && patch < 3))),
+    );
+    expect(below).toEqual([]);
+  });
+});
 
 /**
  * Every answer a session-less POST gets, compared field by field with the
