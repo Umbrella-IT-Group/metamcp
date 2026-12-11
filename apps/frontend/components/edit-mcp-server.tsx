@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useTranslations } from "@/hooks/useTranslations";
 import { bearerFieldsForUpdate } from "@/lib/server-bearer-update";
+import { resolvePrivateOwner } from "@/lib/server-ownership";
 import { trpc } from "@/lib/trpc";
 import { createTranslatedZodResolver } from "@/lib/zod-resolver";
 
@@ -350,7 +351,18 @@ export function EditMcpServer({
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-[var(--radix-dropdown-menu-trigger-width)]">
                 <DropdownMenuItem
-                  onClick={() => editForm.setValue("user_id", undefined)}
+                  onClick={async () => {
+                    // Private names its owner: an omitted user_id means "keep
+                    // the current owner" on update (issue #312).
+                    const owner = await resolvePrivateOwner(server?.user_id);
+                    if (owner === undefined) {
+                      toast.error(t("mcp-servers:serverUpdateError"), {
+                        description: t("common:unexpectedError"),
+                      });
+                      return;
+                    }
+                    editForm.setValue("user_id", owner);
+                  }}
                 >
                   {t("mcp-servers:private")}
                 </DropdownMenuItem>
