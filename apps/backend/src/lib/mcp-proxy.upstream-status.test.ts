@@ -67,6 +67,21 @@ describe("mcpProxy upstream error relay", () => {
     expect(reply.error.data).toMatchObject({ httpStatus: 500 });
   });
 
+  it("does not relay the SDK's -1 content-type code as an HTTP status", async () => {
+    // The SDK throws StreamableHTTPError(-1, "Unexpected content type: ...")
+    // when a backend answers 200 with a body that is neither JSON nor SSE.
+    // -1 is not an HTTP status, so the reply keeps the old shape (the error
+    // itself as `data`) and carries no httpStatus.
+    const error = new StreamableHTTPError(
+      -1,
+      "Unexpected content type: text/html",
+    );
+    const reply = await relayFailure(error);
+    expect(reply.error.message).toBe(error.message);
+    expect(reply.error.data).toBe(error);
+    expect(reply.error.data).not.toHaveProperty("httpStatus");
+  });
+
   it("leaves non-HTTP errors untouched", async () => {
     const reply = await relayFailure(new Error("socket hang up"));
     expect(reply.error.message).toBe("socket hang up");
@@ -77,6 +92,17 @@ describe("mcpProxy upstream error relay", () => {
     expect(
       upstreamHttpStatus(Object.assign(new Error("x"), { code: 401 })),
     ).toBe(undefined);
+  });
+
+  it("accepts only codes that are real HTTP statuses (100 to 599)", () => {
+    for (const code of [100, 401, 599]) {
+      expect(upstreamHttpStatus(new StreamableHTTPError(code, "x"))).toBe(code);
+    }
+    for (const code of [-1, 0, 99, 600, 1.5]) {
+      expect(upstreamHttpStatus(new StreamableHTTPError(code, "x"))).toBe(
+        undefined,
+      );
+    }
   });
 });
 
