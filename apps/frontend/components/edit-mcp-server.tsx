@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useTranslations } from "@/hooks/useTranslations";
 import { bearerFieldsForUpdate } from "@/lib/server-bearer-update";
+import { usePrivateOwner } from "@/lib/server-ownership";
 import { trpc } from "@/lib/trpc";
 import { createTranslatedZodResolver } from "@/lib/zod-resolver";
 
@@ -49,6 +50,8 @@ export function EditMcpServer({
 }: EditMcpServerProps) {
   const [isUpdating, setIsUpdating] = useState(false);
   const { t } = useTranslations();
+  const { owner: privateOwner, isPending: privateOwnerPending } =
+    usePrivateOwner(server?.user_id);
 
   // Get tRPC utils for cache invalidation
   const utils = trpc.useUtils();
@@ -350,7 +353,18 @@ export function EditMcpServer({
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-[var(--radix-dropdown-menu-trigger-width)]">
                 <DropdownMenuItem
-                  onClick={() => editForm.setValue("user_id", undefined)}
+                  disabled={privateOwnerPending}
+                  onClick={() => {
+                    // Private names its owner: an omitted user_id means "keep
+                    // the current owner" on update (issue #312).
+                    if (privateOwner === undefined) {
+                      toast.error(t("mcp-servers:serverUpdateError"), {
+                        description: t("common:unexpectedError"),
+                      });
+                      return;
+                    }
+                    editForm.setValue("user_id", privateOwner);
+                  }}
                 >
                   {t("mcp-servers:private")}
                 </DropdownMenuItem>

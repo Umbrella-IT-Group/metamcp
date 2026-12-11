@@ -542,6 +542,21 @@ describe("Streamable HTTP session: who it answers", () => {
       );
     }
   });
+
+  it("answers an unknown id with a fixed body that does not echo the header", async () => {
+    // Fork issue #301: the POST and DELETE 404 bodies used to be
+    // "Transport not found for sessionId " + the header, sent with no content
+    // type, which reflects request text into the response.
+    const probe = "<script>alert(1)</script>";
+
+    const posted = await ping(USER_A, probe);
+    expect(posted.status).toBe(404);
+    expect(await posted.text()).toBe("Session not found");
+
+    const deleted = await deleteMcp(USER_A, probe);
+    expect(deleted.status).toBe(404);
+    expect(await deleted.text()).toBe("Session not found");
+  });
 });
 
 describe("Streamable HTTP session: cleanup", () => {

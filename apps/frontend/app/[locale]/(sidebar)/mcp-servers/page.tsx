@@ -38,6 +38,7 @@ import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { Textarea } from "@/components/ui/textarea";
 import { useTranslations } from "@/hooks/useTranslations";
+import { usePrivateOwner } from "@/lib/server-ownership";
 import { trpc } from "@/lib/trpc";
 import { createTranslatedZodResolver } from "@/lib/zod-resolver";
 
@@ -47,6 +48,8 @@ import { McpServersList } from "./mcp-servers-list";
 export default function McpServersPage() {
   const { t } = useTranslations();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const { owner: privateOwner, isPending: privateOwnerPending } =
+    usePrivateOwner(null);
 
   const form = useForm<CreateServerFormData>({
     resolver: createTranslatedZodResolver(createServerFormSchema, t),
@@ -289,7 +292,18 @@ export default function McpServersPage() {
                               align="start"
                             >
                               <DropdownMenuItem
-                                onClick={() => field.onChange(undefined)}
+                                disabled={privateOwnerPending}
+                                onClick={() => {
+                                  // Private names its owner: an omitted
+                                  // user_id is read as public (issue #312).
+                                  if (privateOwner === undefined) {
+                                    toast.error(t("mcp-servers:createError"), {
+                                      description: t("common:unexpectedError"),
+                                    });
+                                    return;
+                                  }
+                                  field.onChange(privateOwner);
+                                }}
                               >
                                 {t("mcp-servers:private")}
                               </DropdownMenuItem>

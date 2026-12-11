@@ -13,6 +13,11 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
+// The form reads the session through the auth client when it renders.
+vi.mock("@/lib/auth-client", () => ({
+  authClient: { useSession: () => ({ data: null, isPending: false }) },
+}));
+
 vi.mock("@/hooks/useTranslations", () => ({
   useTranslations: () => ({ t: (key: string) => key }),
 }));
