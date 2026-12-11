@@ -587,6 +587,57 @@ describe("the connection hook's attempts", () => {
     expect(hook.current.rpcTraffic).toBe(logOfFirst);
   });
 
+  // The proxy relays a Streamable HTTP backend's 401 with its status in the
+  // error's data (`isRelayedUpstream401`); an empty 401 body leaves no "401"
+  // in the message the text checks look for.
+  describe("a backend HTTP status relayed by the proxy", () => {
+    const relayed = (httpStatus: number) =>
+      new McpError(
+        -32001,
+        "Streamable HTTP error: Error POSTing to endpoint: ",
+        {
+          code: httpStatus,
+          httpStatus,
+          message: "Streamable HTTP error: Error POSTing to endpoint: ",
+        },
+      );
+
+    async function failFirstAttemptWith(error: Error) {
+      const net = network();
+      const first = gate();
+      net.connectGates.push(first);
+      vi.stubGlobal("sessionStorage", {
+        setItem: vi.fn(),
+        getItem: vi.fn(),
+        removeItem: vi.fn(),
+      });
+      vi.mocked(auth).mockResolvedValue("AUTHORIZED");
+      const hook = await mounted({
+        ...TARGET_A,
+        transportType: "STREAMABLE_HTTP",
+      });
+      const started = await hook.start(() => hook.current.connect());
+      await hook.complete(started, () => first.fail(error));
+      return { net, hook };
+    }
+
+    it("starts the sign-in flow on a relayed 401 whose message has no status", async () => {
+      const { net, hook } = await failFirstAttemptWith(relayed(401));
+
+      expect(auth).toHaveBeenCalledTimes(1);
+      expect(net.attempts).toHaveLength(2);
+      expect(hook.current.connectionStatus).toBe("connected");
+    });
+
+    it("does not start the sign-in flow on another relayed status", async () => {
+      const { net, hook } = await failFirstAttemptWith(relayed(503));
+
+      expect(auth).not.toHaveBeenCalled();
+      expect(net.attempts).toHaveLength(1);
+      expect(hook.current.connectionStatus).toBe("error");
+    });
+  });
+
   it("does not let an attempt finish after disconnect", async () => {
     const net = network();
     const handshake = gate();
