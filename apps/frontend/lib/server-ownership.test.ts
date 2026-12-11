@@ -1,21 +1,22 @@
 /**
  * What the server forms send for "Private" (issue #312). The forms are
- * client-side React this suite cannot mount (node environment, no DOM), so the
- * decision lives in server-ownership.ts and the forms' source is pinned to use
- * it and to never send `undefined` for Private again.
+ * client-side React this suite cannot mount (node environment, no DOM). Check
+ * the session state with React and pin the two forms to a synchronous choice.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const getSession = vi.fn();
+const useSession = vi.fn();
 vi.mock("@/lib/auth-client", () => ({
-  authClient: { getSession: (...args: unknown[]) => getSession(...args) },
+  authClient: { useSession: () => useSession() },
 }));
 
-import { pickPrivateOwner, resolvePrivateOwner } from "./server-ownership";
+import { pickPrivateOwner, usePrivateOwner } from "./server-ownership";
 
 const FRONTEND = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -23,7 +24,7 @@ const FRONTEND = path.resolve(
 );
 
 beforeEach(() => {
-  getSession.mockReset();
+  useSession.mockReturnValue({ data: null, isPending: false });
 });
 
 describe("pickPrivateOwner", () => {
@@ -44,25 +45,40 @@ describe("pickPrivateOwner", () => {
   });
 });
 
-describe("resolvePrivateOwner", () => {
-  it("reads the signed-in user's id from the session", async () => {
-    getSession.mockResolvedValue({ data: { user: { id: "user-1" } } });
-    await expect(resolvePrivateOwner(null)).resolves.toBe("user-1");
+describe("usePrivateOwner", () => {
+  function Owner({ storedOwner }: { storedOwner: string | null }) {
+    const { owner, isPending } = usePrivateOwner(storedOwner);
+    return `${owner ?? "unknown"}:${isPending ? "pending" : "ready"}`;
+  }
+
+  it("reads the signed-in user's id from the session", () => {
+    useSession.mockReturnValue({
+      data: { user: { id: "user-1" } },
+      isPending: false,
+    });
+    expect(
+      renderToStaticMarkup(createElement(Owner, { storedOwner: null })),
+    ).toBe("user-1:ready");
   });
 
-  it("does not ask the session when the server already has an owner", async () => {
-    await expect(resolvePrivateOwner("owner-9")).resolves.toBe("owner-9");
-    expect(getSession).not.toHaveBeenCalled();
+  it("lets an existing owner be picked while the session loads", () => {
+    useSession.mockReturnValue({ data: null, isPending: true });
+    expect(
+      renderToStaticMarkup(createElement(Owner, { storedOwner: "owner-9" })),
+    ).toBe("owner-9:ready");
   });
 
-  it("returns nothing when there is no session", async () => {
-    getSession.mockResolvedValue({ data: null });
-    await expect(resolvePrivateOwner(null)).resolves.toBeUndefined();
+  it("keeps a new Private choice unavailable while its owner is loading", () => {
+    useSession.mockReturnValue({ data: null, isPending: true });
+    expect(
+      renderToStaticMarkup(createElement(Owner, { storedOwner: null })),
+    ).toBe("unknown:pending");
   });
 
-  it("returns nothing when the session lookup fails", async () => {
-    getSession.mockRejectedValue(new Error("network"));
-    await expect(resolvePrivateOwner(null)).resolves.toBeUndefined();
+  it("returns no owner when there is no session", () => {
+    expect(
+      renderToStaticMarkup(createElement(Owner, { storedOwner: null })),
+    ).toBe("unknown:ready");
   });
 });
 
@@ -76,13 +92,27 @@ describe("the server forms' Private choice", () => {
     "utf8",
   );
 
-  it("the create form resolves the owner and no longer sends undefined", () => {
-    expect(create).toContain("resolvePrivateOwner");
-    expect(create).not.toContain("field.onChange(undefined)");
-  });
-
-  it("the edit form resolves the owner and no longer sets undefined", () => {
-    expect(edit).toContain("resolvePrivateOwner");
-    expect(edit).not.toContain('setValue("user_id", undefined)');
-  });
+  it.each([
+    ["create", create, "usePrivateOwner(null)", "field.onChange(privateOwner)"],
+    [
+      "edit",
+      edit,
+      "usePrivateOwner(server?.user_id)",
+      'setValue("user_id", privateOwner)',
+    ],
+  ])(
+    "sets Private synchronously in the %s form before Save can run",
+    (_, source, hook, setter) => {
+      const label = source.indexOf('{t("mcp-servers:private")}');
+      const item = source.slice(
+        source.lastIndexOf("<DropdownMenuItem", label),
+        label,
+      );
+      expect(item).toContain("onClick={() => {");
+      expect(item).not.toContain("await ");
+      expect(item).toContain("disabled={privateOwnerPending}");
+      expect(source).toContain(hook);
+      expect(item).toContain(setter);
+    },
+  );
 });

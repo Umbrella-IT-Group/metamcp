@@ -26,23 +26,10 @@ export function pickPrivateOwner(
   return undefined;
 }
 
-/**
- * Resolve the owner for "Private" from the stored owner and the live session.
- * Returns undefined when neither is known (no session, or the lookup failed);
- * the caller must then refuse the choice rather than fall back to sending no
- * owner, which is the defect this exists to prevent.
- */
-export async function resolvePrivateOwner(
-  storedOwner: string | null | undefined,
-): Promise<string | undefined> {
-  if (typeof storedOwner === "string" && storedOwner !== "") {
-    return storedOwner;
-  }
-  try {
-    const session = await authClient.getSession();
-    const id = (session?.data?.user as { id?: string } | undefined)?.id;
-    return pickPrivateOwner(storedOwner, id);
-  } catch {
-    return undefined;
-  }
+// Read the session before the choice is made. Waiting for it in the click
+// handler leaves the form's previous owner (possibly public) ready to submit.
+export function usePrivateOwner(storedOwner: string | null | undefined) {
+  const { data, isPending } = authClient.useSession();
+  const owner = pickPrivateOwner(storedOwner, data?.user?.id);
+  return { owner, isPending: isPending && owner === undefined };
 }

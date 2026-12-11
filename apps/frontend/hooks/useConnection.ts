@@ -799,6 +799,11 @@ export function useConnection({
             return;
           }
 
+          // The upstream can still refuse the connection after a refresh,
+          // for example when the proxy uses a stored bearer token. Report
+          // that second relayed 401 instead of refreshing again.
+          if (retryCount > 0 && isRelayedUpstream401(error)) throw error;
+
           const shouldRetry = await handleAuthError(error, attemptAuthProvider);
           // Superseded while signing in: no retry, which would also reuse the
           // newer attempt's traffic log (see reuseOrCreateStore).

@@ -602,10 +602,12 @@ describe("the connection hook's attempts", () => {
         },
       );
 
-    async function failFirstAttemptWith(error: Error) {
+    async function failFirstAttemptWith(error: Error, retryError?: Error) {
       const net = network();
       const first = gate();
       net.connectGates.push(first);
+      const retry = gate();
+      if (retryError) net.connectGates.push(retry);
       vi.stubGlobal("sessionStorage", {
         setItem: vi.fn(),
         getItem: vi.fn(),
@@ -614,10 +616,19 @@ describe("the connection hook's attempts", () => {
       vi.mocked(auth).mockResolvedValue("AUTHORIZED");
       const hook = await mounted({
         ...TARGET_A,
+        isMetaMCP: false,
         transportType: "STREAMABLE_HTTP",
       });
       const started = await hook.start(() => hook.current.connect());
-      await hook.complete(started, () => first.fail(error));
+      if (retryError) {
+        await hook.run(async () => {
+          first.fail(error);
+          await settle();
+        });
+        await hook.complete(started, () => retry.fail(retryError));
+      } else {
+        await hook.complete(started, () => first.fail(error));
+      }
       return { net, hook };
     }
 
@@ -634,6 +645,17 @@ describe("the connection hook's attempts", () => {
 
       expect(auth).not.toHaveBeenCalled();
       expect(net.attempts).toHaveLength(1);
+      expect(hook.current.connectionStatus).toBe("error");
+    });
+
+    it("stops if the backend still returns 401 after a successful refresh", async () => {
+      const { net, hook } = await failFirstAttemptWith(
+        relayed(401),
+        relayed(401),
+      );
+
+      expect(auth).toHaveBeenCalledTimes(1);
+      expect(net.attempts).toHaveLength(2);
       expect(hook.current.connectionStatus).toBe("error");
     });
   });
