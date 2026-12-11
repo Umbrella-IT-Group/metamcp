@@ -31,6 +31,7 @@ const DOCKERFILE = path.join(REPO_ROOT, "Dockerfile");
 const DEPENDABOT = path.join(REPO_ROOT, ".github", "dependabot.yml");
 const DOCKERIGNORE = path.join(REPO_ROOT, ".dockerignore");
 const ROOT_PACKAGE_JSON = path.join(REPO_ROOT, "package.json");
+const PNPM_LOCK = path.join(REPO_ROOT, "pnpm-lock.yaml");
 
 /** Directories that never hold a Dockerfile this repo owns. */
 const SKIPPED_DIRS = new Set([
@@ -121,6 +122,83 @@ for (const file of workflowFiles()) {
     const m = line.match(/^\s*(?:-\s*)?uses:\s*(\S+)/);
     if (m) USES.push({ file, line, ref: m[1] });
   }
+}
+
+/**
+ * Every version of every package in `pnpm-lock.yaml`'s `packages:` section,
+ * by name. A key reads `  name@1.2.3:` or `  '@scope/name@1.2.3':`; the
+ * peer-suffixed copies live under `snapshots:` and are not read.
+ */
+function lockedVersions(): Map<string, string[]> {
+  const source = readFileSync(PNPM_LOCK, "utf8");
+  const start = source.search(/^packages:\s*$/m);
+  const end = source.search(/^snapshots:\s*$/m);
+  if (start === -1 || end === -1) throw new Error("no packages: section");
+  const found = new Map<string, string[]>();
+  for (const line of source.slice(start, end).split("\n")) {
+    const m = line.match(/^ {2}'?(@?[^@'\s]+)@(\d+\.\d+\.\d+[^':\s]*)'?:$/);
+    if (m) found.set(m[1], [...(found.get(m[1]) ?? []), m[2]]);
+  }
+  return found;
+}
+
+/** Whole-number comparison of `major.minor.patch` (a pre-release suffix is ignored). */
+function atLeast(version: string, floor: string): boolean {
+  const a = version.split("-")[0].split(".").map(Number);
+  const b = floor.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true;
+}
+
+/**
+ * Locked packages that must stay at or above the release that closes a
+ * published advisory. All three arrive through another package, so a root
+ * `pnpm.overrides` entry is what holds them, and an override that is dropped
+ * or loosened would let the next lockfile regeneration resolve the vulnerable
+ * release again without any other check noticing. Two things are read: the
+ * lockfile, the thing the image installs from, and the override itself,
+ * because a loosened override leaves the lockfile unchanged until someone
+ * regenerates it.
+ */
+const LOCKED_FLOORS: { name: string; floor: string; advisory: string }[] = [
+  {
+    name: "vite",
+    floor: "7.3.8",
+    advisory: "SNYK-JS-VITE-23188818 (critical, test tooling through vitest)",
+  },
+  {
+    name: "express-rate-limit",
+    floor: "8.7.2",
+    advisory:
+      "SNYK-JS-EXPRESSRATELIMIT-22552228 (through @modelcontextprotocol/sdk)",
+  },
+  {
+    name: "@hono/node-server",
+    floor: "2.1.3",
+    advisory: "GHSA-rmxm-3fg6-px4f (through @modelcontextprotocol/sdk)",
+  },
+];
+
+/** The root `pnpm.overrides` entries that name one package, as [key, range]. */
+function rootOverridesFor(name: string): [string, string][] {
+  const pkg = JSON.parse(readFileSync(ROOT_PACKAGE_JSON, "utf8")) as {
+    pnpm?: { overrides?: Record<string, string> };
+  };
+  return Object.entries(pkg.pnpm?.overrides ?? {}).filter(
+    ([key]) => key === name || key.startsWith(`${name}@`),
+  );
+}
+
+/**
+ * The lowest release a caret, tilde, `>=` or exact range admits, or null for
+ * a range shape this guard does not read (which then fails the test, so a new
+ * shape is looked at instead of passing unread).
+ */
+function rangeFloor(range: string): string | null {
+  const m = range.trim().match(/^(?:\^|~|>=)?\s*(\d+\.\d+\.\d+)$/);
+  return m ? m[1] : null;
 }
 
 describe("supply-chain pinning", () => {
@@ -484,5 +562,63 @@ describe("supply-chain pinning", () => {
   it("watches the docker ecosystem in dependabot so digests get bump PRs", () => {
     const dependabot = readFileSync(DEPENDABOT, "utf8");
     expect(dependabot).toMatch(/package-ecosystem:\s*"docker"/);
+  });
+
+  describe("locked dependency floors", () => {
+    const locked = lockedVersions();
+
+    it("finds the lockfile packages it is meant to be guarding", () => {
+      // A key pattern that matched nothing would make every floor below pass
+      // on an empty list.
+      expect(locked.size).toBeGreaterThan(500);
+      for (const { name } of LOCKED_FLOORS) {
+        expect(locked.get(name)?.length ?? 0, name).toBeGreaterThan(0);
+      }
+    });
+
+    it("compares versions numerically, not as text", () => {
+      expect(atLeast("7.3.10", "7.3.8")).toBe(true);
+      expect(atLeast("7.3.7", "7.3.8")).toBe(false);
+      expect(atLeast("8.0.0", "7.9.9")).toBe(true);
+      expect(atLeast("1.19.19", "2.1.3")).toBe(false);
+    });
+
+    it.each(LOCKED_FLOORS)(
+      "locks no $name below $floor ($advisory)",
+      ({ name, floor }) => {
+        const below = (locked.get(name) ?? []).filter(
+          (v) => !atLeast(v, floor),
+        );
+        expect(below).toEqual([]);
+      },
+    );
+
+    it("reads the lowest release an override range admits", () => {
+      expect(rangeFloor("^7.3.8")).toBe("7.3.8");
+      expect(rangeFloor("~3.1.8")).toBe("3.1.8");
+      expect(rangeFloor(">=2.1.3")).toBe("2.1.3");
+      expect(rangeFloor("8.7.2")).toBe("8.7.2");
+      expect(rangeFloor("*")).toBeNull();
+      expect(rangeFloor(">=7.0.0 <7.3.8")).toBeNull();
+    });
+
+    it.each(LOCKED_FLOORS)(
+      "holds $name at $floor or above in the root override",
+      ({ name, floor }) => {
+        const held = rootOverridesFor(name);
+        expect(held.length, `no pnpm.overrides entry for ${name}`).toBe(1);
+        for (const [key, range] of held) {
+          const lowest = rangeFloor(range);
+          expect(
+            lowest,
+            `${key}: ${range} is not a range this guard reads`,
+          ).not.toBeNull();
+          expect(
+            atLeast(lowest ?? "0.0.0", floor),
+            `${key}: ${range} admits a release below ${floor}`,
+          ).toBe(true);
+        }
+      },
+    );
   });
 });
