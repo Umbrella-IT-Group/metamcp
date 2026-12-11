@@ -13,6 +13,12 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 
+// The form's Private choice reads the session through the auth client, which
+// refuses to load without an app URL. This suite renders markup only.
+vi.mock("@/lib/auth-client", () => ({
+  authClient: { getSession: vi.fn() },
+}));
+
 vi.mock("@/hooks/useTranslations", () => ({
   useTranslations: () => ({ t: (key: string) => key }),
 }));
