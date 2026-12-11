@@ -157,8 +157,10 @@ function atLeast(version: string, floor: string): boolean {
  * published advisory. All three arrive through another package, so a root
  * `pnpm.overrides` entry is what holds them, and an override that is dropped
  * or loosened would let the next lockfile regeneration resolve the vulnerable
- * release again without any other check noticing. This reads the lockfile, the
- * thing the image installs from.
+ * release again without any other check noticing. Two things are read: the
+ * lockfile, the thing the image installs from, and the override itself,
+ * because a loosened override leaves the lockfile unchanged until someone
+ * regenerates it.
  */
 const LOCKED_FLOORS: { name: string; floor: string; advisory: string }[] = [
   {
@@ -172,7 +174,32 @@ const LOCKED_FLOORS: { name: string; floor: string; advisory: string }[] = [
     advisory:
       "SNYK-JS-EXPRESSRATELIMIT-22552228 (through @modelcontextprotocol/sdk)",
   },
+  {
+    name: "@hono/node-server",
+    floor: "2.1.3",
+    advisory: "GHSA-rmxm-3fg6-px4f (through @modelcontextprotocol/sdk)",
+  },
 ];
+
+/** The root `pnpm.overrides` entries that name one package, as [key, range]. */
+function rootOverridesFor(name: string): [string, string][] {
+  const pkg = JSON.parse(readFileSync(ROOT_PACKAGE_JSON, "utf8")) as {
+    pnpm?: { overrides?: Record<string, string> };
+  };
+  return Object.entries(pkg.pnpm?.overrides ?? {}).filter(
+    ([key]) => key === name || key.startsWith(`${name}@`),
+  );
+}
+
+/**
+ * The lowest release a caret, tilde, `>=` or exact range admits, or null for
+ * a range shape this guard does not read (which then fails the test, so a new
+ * shape is looked at instead of passing unread).
+ */
+function rangeFloor(range: string): string | null {
+  const m = range.trim().match(/^(?:\^|~|>=)?\s*(\d+\.\d+\.\d+)$/);
+  return m ? m[1] : null;
+}
 
 describe("supply-chain pinning", () => {
   it("finds the workflow uses: references it is meant to be guarding", () => {
@@ -563,6 +590,34 @@ describe("supply-chain pinning", () => {
           (v) => !atLeast(v, floor),
         );
         expect(below).toEqual([]);
+      },
+    );
+
+    it("reads the lowest release an override range admits", () => {
+      expect(rangeFloor("^7.3.8")).toBe("7.3.8");
+      expect(rangeFloor("~3.1.8")).toBe("3.1.8");
+      expect(rangeFloor(">=2.1.3")).toBe("2.1.3");
+      expect(rangeFloor("8.7.2")).toBe("8.7.2");
+      expect(rangeFloor("*")).toBeNull();
+      expect(rangeFloor(">=7.0.0 <7.3.8")).toBeNull();
+    });
+
+    it.each(LOCKED_FLOORS)(
+      "holds $name at $floor or above in the root override",
+      ({ name, floor }) => {
+        const held = rootOverridesFor(name);
+        expect(held.length, `no pnpm.overrides entry for ${name}`).toBe(1);
+        for (const [key, range] of held) {
+          const lowest = rangeFloor(range);
+          expect(
+            lowest,
+            `${key}: ${range} is not a range this guard reads`,
+          ).not.toBeNull();
+          expect(
+            atLeast(lowest ?? "0.0.0", floor),
+            `${key}: ${range} admits a release below ${floor}`,
+          ).toBe(true);
+        }
       },
     );
   });
