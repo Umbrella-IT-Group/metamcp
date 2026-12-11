@@ -260,7 +260,9 @@ metamcpRouter.post("/:uuid/mcp", refuseDeclaredOversize, async (req, res) => {
         sessionId,
       ) as StreamableHTTPServerTransport;
       if (!transport) {
-        res.status(404).end("Transport not found for sessionId " + sessionId);
+        // A fixed body: echoing the header back, with no content type, put
+        // request text in the response (fork issue #301).
+        res.status(404).end("Session not found");
       } else {
         await runWithCallerContext(inspectorCaller(req), () =>
           (transport as StreamableHTTPServerTransport).handleRequest(req, res),

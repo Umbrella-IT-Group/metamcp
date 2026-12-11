@@ -309,6 +309,16 @@ describe("namespace Streamable HTTP session: who it answers", () => {
     expect(created[0].toolListings).toBe(0);
   });
 
+  it("answers an unknown id's POST with a fixed body that does not echo the header", async () => {
+    // Fork issue #301: the body used to be "Transport not found for
+    // sessionId " + the header, sent with no content type, which reflects
+    // request text into the response.
+    const posted = await listTools(USER_A, "<script>alert(1)</script>");
+
+    expect(posted.status).toBe(404);
+    expect(await posted.text()).toBe("Session not found");
+  });
+
   it("answers another user's GET like a never-issued id", async () => {
     const sessionId = await initialize(USER_A);
 

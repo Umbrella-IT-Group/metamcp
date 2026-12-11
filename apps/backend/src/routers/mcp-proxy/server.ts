@@ -1458,7 +1458,9 @@ serverRouter.post("/mcp", refuseDeclaredOversize, async (req, res) => {
         webAppTransports,
       ) as StreamableHTTPServerTransport;
       if (!transport) {
-        res.status(404).end("Transport not found for sessionId " + sessionId);
+        // A fixed body: echoing the header back, with no content type, put
+        // request text in the response (fork issue #301).
+        res.status(404).end("Session not found");
       } else {
         // Each request runs in its own caller scope, so a `tools/call` it
         // carries is attributed to this request (the relay reads the scope).
@@ -1488,7 +1490,8 @@ serverRouter.delete("/mcp", async (req, res) => {
         serverTransports,
       ) as StreamableHTTPClientTransport;
       if (!serverTransport) {
-        res.status(404).end("Transport not found for sessionId " + sessionId);
+        // Fixed, like the POST route's 404 (fork issue #301).
+        res.status(404).end("Session not found");
         return;
       }
 
