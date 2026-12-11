@@ -1778,6 +1778,11 @@ function discoverRequest(body: unknown): { id: RequestId } | undefined {
  * The discover answer is written here, not through the adapter, so such a
  * request is left to the transport to keep that refusal. The route's tests
  * compare both cases with a bare SDK transport, so an adapter change shows.
+ *
+ * The host name is compared lower-cased, as the 2.x adapter does: the URL
+ * parser lower-cases a host name, so `Example.com:8080` parses to
+ * `example.com`, and 1.x refused such a Host (it compared the parsed name with
+ * the header as written) where 2.x builds the request.
  */
 function adapterWouldBuildRequest(req: express.Request): boolean {
   const target = req.url ?? "";
@@ -1790,7 +1795,7 @@ function adapterWouldBuildRequest(req: express.Request): boolean {
     const url = new URL(`http://${host}${target}`);
     return (
       url.hostname.length === host.length ||
-      url.hostname === host.replace(/:\d+$/, "")
+      url.hostname === host.replace(/:\d+$/, "").toLowerCase()
     );
   } catch {
     return false;
