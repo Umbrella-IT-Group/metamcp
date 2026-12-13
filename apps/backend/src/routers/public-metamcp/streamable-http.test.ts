@@ -2105,7 +2105,7 @@ describe("caller binding — the POST route stamps the instance it serves", () =
     // An initialize: only a request that can open a session acquires an
     // instance; anything else is answered before admission.
     const abort = new AbortController();
-    const response = await post(
+    const responsePromise = post(
       {},
       {
         jsonrpc: "2.0",
@@ -2120,20 +2120,22 @@ describe("caller binding — the POST route stamps the instance it serves", () =
       abort.signal,
     );
 
-    expect(instance.handlerContext).toMatchObject({
-      clientName: "test-consumer",
-      apiKeyUuid: "3f7f8a1e-0000-4000-8000-000000000004",
-      authMethod: "api_key",
-      userId: "key-owner-1",
-      callerIp: "203.0.113.7",
-      requestId: "req-route",
+    // enableJsonResponse buffers the response until the server answers, and
+    // the stub server never answers — so response headers never arrive and
+    // awaiting the fetch would hang. Wait for the stamp instead, which the
+    // route applies before dispatching.
+    await vi.waitFor(() => {
+      expect(instance.handlerContext).toMatchObject({
+        clientName: "test-consumer",
+        apiKeyUuid: "3f7f8a1e-0000-4000-8000-000000000004",
+        authMethod: "api_key",
+        userId: "key-owner-1",
+        callerIp: "203.0.113.7",
+        requestId: "req-route",
+      });
     });
-    // The stub server never answers the initialize stream: drop it and the
-    // session it opened.
     abort.abort();
-    const sessionId = response.headers.get("mcp-session-id");
-    expect(sessionId).toBeTruthy();
-    await cleanupSession(sessionId as string);
+    await expect(responsePromise).rejects.toThrowError(/abort/i);
   });
 
   it("re-stamps the pooled instance on a subsequent POST rather than leaving the initialize request's values", async () => {
