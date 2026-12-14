@@ -35,10 +35,12 @@ import type { ConnectionStatus } from "./constants";
  *                remote request.
  *
  * Deliberately left out: `name` and `description` (labels), `created_at` and
- * `user_id` (bookkeeping), and `error_status`. `error_status` is the one that
- * matters: the pool's crash tracker writes it, independent of the Inspector's
- * own connection, and the proxy refuses a row that is in ERROR when it
- * connects, so a status flip is not a reason to reconnect.
+ * `user_id` (bookkeeping), `error_status` and `last_connect_failure`.
+ * `error_status` is the one that matters: the pool's crash tracker writes it,
+ * independent of the Inspector's own connection, and the proxy refuses a row
+ * that is in ERROR when it connects, so a status flip is not a reason to
+ * reconnect. `last_connect_failure` is the gateway's display-only indicator of
+ * its latest failed connect; it appears and clears as the list refreshes.
  *
  * When `McpServerSchema` gains a field, `inspector-connection-key.test.ts`
  * fails until the field is classified as keyed or ignored there.

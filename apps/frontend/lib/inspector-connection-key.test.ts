@@ -49,6 +49,17 @@ const IGNORED: { field: keyof McpServer; changed: Partial<McpServer> }[] = [
   { field: "name", changed: { name: "alpha (renamed)" } },
   { field: "description", changed: { description: "edited" } },
   { field: "error_status", changed: { error_status: "ERROR" } },
+  // The gateway's "last connect failed" indicator: display only, and it
+  // appears and clears on its own as the list refreshes.
+  {
+    field: "last_connect_failure",
+    changed: {
+      last_connect_failure: {
+        at: "2026-12-14T09:30:00.000Z",
+        reason: "getaddrinfo ENOTFOUND stage.example.org",
+      },
+    },
+  },
   { field: "created_at", changed: { created_at: "2026-10-02T00:00:00.000Z" } },
   { field: "user_id", changed: { user_id: "user-2" } },
 ];

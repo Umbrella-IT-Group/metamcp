@@ -27,6 +27,7 @@ import {
   describeBackendAuthRejection,
 } from "./backend-auth-rejection";
 import { describeConnectError, formatConnectionAge } from "./connect-error";
+import { connectFailureReasonOf } from "./connect-failure-reason";
 import { metamcpLogStore } from "./log-store";
 import { resolveServerBearerToken } from "./server-bearer-crypto";
 import { serverErrorTracker } from "./server-error-tracker";
@@ -660,6 +661,17 @@ export interface ConnectMetaMcpClientDeps {
    * that mock this function keep their signature.
    */
   onBackendAuthRejected?: (info: { status: 401 | 403 }) => void;
+  /**
+   * Called after EVERY failed connect attempt (a retried connect reports each
+   * one, so the last call is the reason the connect gave up), with a short
+   * reason for the servers page's "last connect failed" indicator. The reason
+   * is fixed text, a code, or the unwrapped network leaf (`describeConnectError`
+   * or the STDIO errno): never a response body, header or request. The pool
+   * scrubs it again before keeping it. A deps hook for the same reason as
+   * `onBackendAuthRejected`: the tests that mock this function keep their
+   * signature.
+   */
+  onConnectAttemptFailed?: (info: { reason: string }) => void;
 }
 
 /**
@@ -1060,6 +1072,9 @@ export const connectMetaMcpClient = async (
       const authRejection = brokerError
         ? undefined
         : classifyBackendAuthRejection(error);
+      // The short reason handed to onConnectAttemptFailed below; every branch
+      // of the chain that follows sets it.
+      let failureReason = "Connect failed";
 
       if (nonRetryableBroker) {
         // brokerError is narrowed non-undefined by nonRetryableBroker.
@@ -1080,6 +1095,7 @@ export const connectMetaMcpClient = async (
           serverName: serverParams.name,
           error: deterministicError,
         });
+        failureReason = `M365 enrollment required (${deterministicError.code})`;
         metamcpLogStore.record({
           category: "connection",
           serverName: serverParams.name,
@@ -1097,6 +1113,7 @@ export const connectMetaMcpClient = async (
         // message (not describeConnectError, which is for untyped
         // network/undici throws) so an operator sees the actionable
         // "try again shortly" text, not a bare stack.
+        failureReason = "M365 token mint failed (mint_failed)";
         metamcpLogStore.record({
           category: "connection",
           serverName: serverParams.name,
@@ -1113,6 +1130,10 @@ export const connectMetaMcpClient = async (
         // backoff storm, so the connect stops after this attempt (below).
         // Fixed text and the status only: the response body is the backend's
         // text and stays out of the event, so no `error` is attached.
+        failureReason = describeBackendAuthRejection(
+          authRejection.status,
+          "connect",
+        );
         metamcpLogStore.record({
           category: "connection",
           serverName: serverParams.name,
@@ -1143,6 +1164,9 @@ export const connectMetaMcpClient = async (
         const detail = spawnFailed
           ? `STDIO launch failed (${errno?.code ?? "unknown errno"})`
           : describeConnectError(error);
+        failureReason = spawnFailed
+          ? detail
+          : connectFailureReasonOf(error, detail);
         metamcpLogStore.record({
           category: "connection",
           serverName: serverParams.name,
@@ -1151,6 +1175,15 @@ export const connectMetaMcpClient = async (
           message: `Connect attempt ${count + 1}/${maxAttempts} failed — ${detail}`,
           ...(spawnFailed ? {} : { error }),
         });
+      }
+
+      try {
+        deps.onConnectAttemptFailed?.({ reason: failureReason });
+      } catch (hookError) {
+        logger.warn(
+          `onConnectAttemptFailed threw for server ${serverParams.name} (${serverParams.uuid}):`,
+          hookError,
+        );
       }
 
       // CRITICAL FIX: Clean up transport/process on connection failure

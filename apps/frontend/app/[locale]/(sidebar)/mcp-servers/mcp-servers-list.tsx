@@ -31,6 +31,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { EditMcpServer } from "@/components/edit-mcp-server";
+import { LastConnectFailedBadge } from "@/components/last-connect-failed-badge";
 import { McpServersListSkeleton } from "@/components/skeletons/mcp-servers-list-skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -209,13 +210,17 @@ export function McpServersList({ onRefresh }: McpServersListProps) {
       cell: ({ row }) => {
         const errorStatus = row.getValue("error_status") as string;
         const hasError = errorStatus === McpServerErrorStatusEnum.enum.ERROR;
+        const lastConnectFailure = row.original.last_connect_failure;
         return (
-          <div className="px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1 px-3 py-2">
             <Badge variant={hasError ? "destructive" : "success"}>
               {hasError
                 ? t("mcp-servers:list.error")
                 : t("mcp-servers:list.noError")}
             </Badge>
+            {lastConnectFailure && (
+              <LastConnectFailedBadge failure={lastConnectFailure} t={t} />
+            )}
           </div>
         );
       },

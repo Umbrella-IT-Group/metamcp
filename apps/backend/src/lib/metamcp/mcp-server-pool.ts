@@ -17,6 +17,7 @@ import { mcpServersRepository } from "../../db/repositories/mcp-servers.repo";
 import { configService } from "../config.service";
 import { backendErrorForLogging } from "./backend-auth-rejection";
 import { ConnectedClient, connectMetaMcpClient } from "./client";
+import { scrubConnectFailureReason } from "./connect-failure-reason";
 import {
   collectToolsListPages,
   flattenToolPages,
@@ -25,6 +26,12 @@ import {
 import { serverErrorTracker } from "./server-error-tracker";
 import { toolsListRenotifyWatch } from "./tools-list-renotify";
 import { toolsSyncCache } from "./tools-sync-cache";
+
+// The reason kept for a failed connect that reported none (an early return in
+// the connect loop: the server is already in ERROR state, or no client could
+// be built).
+const NO_CONNECT_REASON =
+  "No connection was established (see the connection log)";
 
 // Per-server tools/list timeout for the periodic sweep. Bounds a single
 // backend's re-list so a slow or mid-restart server can't stall the sweep;
@@ -248,6 +255,13 @@ export class McpServerPool {
   // signal was `!in_error`. Surfaced via getPoolStatus for the
   // external uptime probe.
   private lastConnectFailureAt: Record<string, number> = {};
+
+  // The scrubbed reason for the stamp above, for the servers page's "last
+  // connect failed" indicator (getLastConnectFailures). Set and cleared
+  // together with lastConnectFailureAt, in memory only: a gateway restart
+  // clears it, by decision (no column, no migration). Display only: nothing
+  // reads it to decide anything about the server.
+  private lastConnectFailureReason: Record<string, string> = {};
 
   // A server whose most recent CONNECT was rejected with HTTP 401 or 403, since
   // its last successful connect. Same lifecycle as lastConnectFailureAt: set
@@ -722,6 +736,11 @@ export class McpServerPool {
       // and a closed transport reports no crash. Its reset is credited to
       // ownCrashResets. Later crashes are the returned client's.
       let connecting = true;
+      // The reason of this connect's most recent failed attempt, reported by
+      // the connect loop (onConnectAttemptFailed). The loop swallows its
+      // errors and resolves undefined, so this hook is the only way the reason
+      // reaches the pool.
+      let lastAttemptReason: string | undefined;
       const connectedClient = await connectMetaMcpClient(
         params,
         (exitCode, signal) => {
@@ -785,6 +804,9 @@ export class McpServerPool {
           // for the admin health view (see backendAuthRejections).
           onBackendAuthRejected: (info) =>
             this.noteBackendAuthRejection(params.uuid, info),
+          onConnectAttemptFailed: ({ reason }) => {
+            lastAttemptReason = reason;
+          },
         },
       );
       connecting = false;
@@ -794,6 +816,11 @@ export class McpServerPool {
         // failed connect attempt (cold start, sweep-triggered rebuild,
         // half-open probe) lands. Stamp it for /health/upstream.
         this.lastConnectFailureAt[params.uuid] = Date.now();
+        // Scrubbed here, at the one place the reason is kept, whatever the
+        // caller of the hook passed (see connect-failure-reason.ts).
+        this.lastConnectFailureReason[params.uuid] = scrubConnectFailureReason(
+          lastAttemptReason ?? NO_CONNECT_REASON,
+        );
         return undefined;
       }
 
@@ -854,6 +881,7 @@ export class McpServerPool {
   private markServerSuccess(serverUuid: string): void {
     this.serverLastSuccessAt[serverUuid] = Date.now();
     delete this.lastConnectFailureAt[serverUuid];
+    delete this.lastConnectFailureReason[serverUuid];
     delete this.backendAuthRejections[serverUuid];
     serverErrorTracker.markSuccess(serverUuid);
     // A session whose tools/list left this server out is owed a
@@ -1301,6 +1329,24 @@ export class McpServerPool {
       backendAuthRejections: { ...this.backendAuthRejections },
       pingFailures: { ...this.activePingFailures },
     };
+  }
+
+  /**
+   * Servers whose MOST RECENT connect failed: the failure time (ms) and a
+   * short scrubbed reason, for the servers page's "last connect failed"
+   * indicator. Cleared by the next successful connect and by a gateway
+   * restart. An indicator only: it never changes a server's Error Status,
+   * routing or availability. Copies, not live records.
+   */
+  getLastConnectFailures(): Record<string, { at: number; reason: string }> {
+    const failures: Record<string, { at: number; reason: string }> = {};
+    for (const [serverUuid, at] of Object.entries(this.lastConnectFailureAt)) {
+      failures[serverUuid] = {
+        at,
+        reason: this.lastConnectFailureReason[serverUuid] ?? NO_CONNECT_REASON,
+      };
+    }
+    return failures;
   }
 
   /**

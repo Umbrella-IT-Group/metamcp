@@ -222,5 +222,11 @@
   "toolListTruncated": {
     "repeatedCursor": "The server returned a page cursor it had already returned, so only the first {{count}} tools were read. The saved tool list was not changed.",
     "pageCap": "The server's tool list ran past {{pages}} pages, so only the first {{count}} tools were read. The saved tool list was not changed."
+  },
+  "lastConnectFailed": {
+    "badge": "Last connect failed",
+    "hint": "The gateway's most recent attempt to connect to this server failed. This is an indicator only: it does not disable the server or change its Error Status. It clears on the next successful connect, and when the gateway restarts.",
+    "failedAt": "Failed at {{time}}",
+    "reason": "Reason: {{reason}}"
   }
 }
