@@ -204,6 +204,7 @@ interface SeenRequest {
   callId?: string;
   userId?: string;
   caller?: string;
+  actor?: string;
 }
 
 let httpServer: Server;
@@ -213,6 +214,14 @@ let connecting: Promise<ConnectedClient> | undefined;
 const instances = new Map<string, Awaited<ReturnType<typeof createServer>>>();
 const consumers: Client[] = [];
 const seen: SeenRequest[] = [];
+/**
+ * When above zero, the backend holds every tools/call answer until this many
+ * tools/call requests have arrived, then answers them all. It makes the calls
+ * of one test overlap on the single pooled backend connection for certain,
+ * rather than by scheduling luck.
+ */
+let holdToolCallsUntil = 0;
+let heldToolCalls: Array<() => void> = [];
 const ORIGINAL_NAMES = process.env.VERIFIED_CALLER_SERVER_NAMES;
 
 beforeEach(async () => {
@@ -220,12 +229,14 @@ beforeEach(async () => {
   toolsSyncCache.clear();
   instances.clear();
   seen.length = 0;
+  holdToolCallsUntil = 0;
+  heldToolCalls = [];
   pooled = undefined;
   connecting = undefined;
   process.env.VERIFIED_CALLER_SERVER_NAMES = "team";
 
   const app = express();
-  app.all("/backend/mcp", express.json(), (req, res) => {
+  app.all("/backend/mcp", express.json(), async (req, res) => {
     const message = req.body as
       | {
           id?: number;
@@ -242,6 +253,7 @@ beforeEach(async () => {
       callId: message?.params?.arguments?.callId,
       userId: req.headers["x-umbrella-user-id"] as string | undefined,
       caller: req.headers["x-umbrella-caller"] as string | undefined,
+      actor: req.headers["x-mcp-actor"] as string | undefined,
     });
     if (req.method === "GET") return void res.sendStatus(405);
     if (req.method === "DELETE") return void res.sendStatus(200);
@@ -261,6 +273,14 @@ beforeEach(async () => {
         };
         break;
       case "tools/call":
+        if (holdToolCallsUntil > 0) {
+          await new Promise<void>((release) => {
+            heldToolCalls.push(release);
+            if (heldToolCalls.length >= holdToolCallsUntil) {
+              for (const held of heldToolCalls.splice(0)) held();
+            }
+          });
+        }
         result = { content: [{ type: "text", text: "ok" }] };
         break;
       default:
@@ -528,23 +548,148 @@ describe.each(["SSE", "STREAMABLE_HTTP"] as const)(
   },
 );
 
-describe("OpenAPI bridge", () => {
-  it("sends neither identity header, and drops values the consumer sent", async () => {
-    const response = await fetch(`${baseUrl}/metamcp/team/api/team__echo`, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer key-owner",
-        "Content-Type": "application/json",
-        "X-Umbrella-User-Id": "user-supplied",
-        "X-Umbrella-Caller": "v1.c3VwcGxpZWQ",
-      },
-      body: JSON.stringify({ callId: "bridge" }),
-    });
-    expect(response.status).toBe(200);
+/**
+ * One OpenAPI bridge call (`POST /metamcp/<endpoint>/api/<tool>`), as n8n and
+ * the other HTTP consumers make it. Every call also sends both identity
+ * headers itself, naming someone else, as a forging consumer would.
+ */
+function bridgeCall(
+  credential: string,
+  callId: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<Response> {
+  return fetch(`${baseUrl}/metamcp/team/api/team__echo`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${credential}`,
+      "Content-Type": "application/json",
+      "X-Umbrella-User-Id": "user-supplied",
+      "X-Umbrella-Caller": "v1.c3VwcGxpZWQ",
+      ...extraHeaders,
+    },
+    body: JSON.stringify({ callId }),
+  });
+}
 
-    const call = seen.find((r) => r.rpcMethod === "tools/call");
-    expect(call?.callId).toBe("bridge");
-    expect([call?.userId, call?.caller]).toEqual([undefined, undefined]);
+/** The credentials and what the backend must see for each, as on the MCP transports. */
+const BRIDGE_EXPECTED: Record<
+  string,
+  { pair: string; email: string | null; label: string | null } | null
+> = {
+  "key-owner": {
+    pair: "user-owner api_key:00000000-0000-4000-8000-0000000000c1",
+    email: "owner@example.com",
+    label: "label for user-owner",
+  },
+  "key-owner-second": {
+    pair: "user-owner api_key:00000000-0000-4000-8000-0000000000c2",
+    email: "owner@example.com",
+    label: "label for user-owner",
+  },
+  "key-acts-as": {
+    pair: "user-bound api_key:00000000-0000-4000-8000-0000000000c3",
+    email: null,
+    label: "label for user-bound",
+  },
+  "oauth-token": {
+    pair: "user-oauth oauth:mcp_client_first",
+    email: "oauth.user@example.com",
+    label: "label for user-oauth",
+  },
+  "oauth-token-other-client": {
+    pair: "user-oauth oauth:mcp_client_second",
+    email: "oauth.user@example.com",
+    label: "label for user-oauth",
+  },
+  // A key with no owner resolves no user id: the backend sees no identity at
+  // all, exactly as on Streamable HTTP and SSE, and never a supplied one.
+  "key-ownerless": null,
+};
+
+describe("OpenAPI bridge verified caller", () => {
+  it("each bridge call carries its own verified identity and credential, never one the consumer sent", async () => {
+    const names = Object.keys(BRIDGE_EXPECTED);
+    for (const name of names) {
+      const response = await bridgeCall(name, name);
+      expect(response.status).toBe(200);
+    }
+
+    const calls = seen.filter((r) => r.rpcMethod === "tools/call");
+    expect(calls).toHaveLength(names.length);
+    expect(
+      Object.fromEntries(calls.map((r) => [r.callId, callerSeen(r)])),
+    ).toEqual(BRIDGE_EXPECTED);
+    // The ownerless key also sends no user id header.
+    expect(calls.find((r) => r.callId === "key-ownerless")?.userId).toBe(
+      undefined,
+    );
+
+    // Handshake and listing traffic carry no identity, and the values the
+    // consumer sent or the row stores reached the backend on no request.
+    for (const r of seen.filter((r) => r.rpcMethod !== "tools/call")) {
+      expect([r.method, r.rpcMethod, r.userId, r.caller]).toEqual([
+        r.method,
+        r.rpcMethod,
+        undefined,
+        undefined,
+      ]);
+    }
     expect(seen.map((r) => r.caller)).not.toContain("v1.c3VwcGxpZWQ");
+    expect(seen.map((r) => r.userId)).not.toContain("user-supplied");
+    expect(seen.map((r) => r.userId)).not.toContain("user-stored");
+  });
+
+  it("overlapping bridge calls on the shared namespace session never carry each other's identity", async () => {
+    // Warm the shared OpenAPI session and the pooled backend connection, so
+    // every call below rides the same connection.
+    expect((await bridgeCall("key-owner", "warm")).status).toBe(200);
+    seen.length = 0;
+
+    const names = Object.keys(BRIDGE_EXPECTED);
+    const rounds = 4;
+    const callIds: string[] = [];
+    for (let round = 0; round < rounds; round += 1) {
+      for (const name of names) callIds.push(`${name}#${round}`);
+    }
+    // Every call is held at the backend until all have arrived, so all of
+    // them are in flight on the one pooled connection at once.
+    holdToolCallsUntil = callIds.length;
+    const responses = await Promise.all(
+      callIds.map((callId) => bridgeCall(callId.split("#")[0], callId)),
+    );
+    for (const response of responses) expect(response.status).toBe(200);
+
+    const calls = seen.filter((r) => r.rpcMethod === "tools/call");
+    expect(calls).toHaveLength(callIds.length);
+    for (const r of calls) {
+      const name = (r.callId ?? "").split("#")[0];
+      expect([r.callId, callerSeen(r)]).toEqual([
+        r.callId,
+        BRIDGE_EXPECTED[name],
+      ]);
+    }
+  });
+
+  it("forwards the caller's X-MCP-Actor on its own call only, as the MCP transports do", async () => {
+    holdToolCallsUntil = 2;
+    const [labelled, unlabelled] = await Promise.all([
+      bridgeCall("key-owner", "labelled", {
+        "X-MCP-Actor": "tech@example.com",
+      }),
+      bridgeCall("key-owner-second", "unlabelled"),
+    ]);
+    expect([labelled.status, unlabelled.status]).toEqual([200, 200]);
+
+    const calls = seen.filter((r) => r.rpcMethod === "tools/call");
+    expect(Object.fromEntries(calls.map((r) => [r.callId, r.actor]))).toEqual({
+      labelled: "tech@example.com",
+      unlabelled: undefined,
+    });
+  });
+
+  it("an unauthenticated bridge call is refused before any backend request", async () => {
+    const response = await bridgeCall("no-such-credential", "refused");
+    expect(response.status).toBe(401);
+    expect(seen).toEqual([]);
   });
 });
