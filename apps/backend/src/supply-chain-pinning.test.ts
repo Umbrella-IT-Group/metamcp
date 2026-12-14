@@ -44,7 +44,11 @@ const SKIPPED_DIRS = new Set([
   "coverage",
 ]);
 
-/** Every Dockerfile in the repo (`Dockerfile`, `Dockerfile.dev`, ...), as repo-relative paths. */
+/**
+ * Every Dockerfile in the repo (`Dockerfile`, `Dockerfile.dev`, ...), as repo-relative paths.
+ * `Dockerfile.dockerignore` is the ignore list BuildKit reads beside a
+ * Dockerfile (`.oss-scanner/` has one), not a Dockerfile, so it is not walked.
+ */
 function dockerfiles(dir = REPO_ROOT): string[] {
   const found: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -52,7 +56,7 @@ function dockerfiles(dir = REPO_ROOT): string[] {
       if (!SKIPPED_DIRS.has(entry.name)) {
         found.push(...dockerfiles(path.join(dir, entry.name)));
       }
-    } else if (/^Dockerfile(\.|$)/.test(entry.name)) {
+    } else if (/^Dockerfile(\.(?!dockerignore$)|$)/.test(entry.name)) {
       found.push(path.relative(REPO_ROOT, path.join(dir, entry.name)));
     }
   }
@@ -272,6 +276,7 @@ describe("supply-chain pinning", () => {
         "Dockerfile",
         "Dockerfile.dev",
         ".devcontainer/Dockerfile",
+        ".oss-scanner/Dockerfile",
       ]),
     );
   });
