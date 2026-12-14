@@ -1,0 +1,15 @@
+# Used instead of the root .dockerignore for ./Dockerfile in this directory
+# (BuildKit prefers <Dockerfile name>.dockerignore beside the Dockerfile). The
+# root file is written for the production image and drops *.md, docs, tests
+# and the root Dockerfile; the scanner image needs all of those. Only host
+# build output, local env files and git metadata stay out. The scanner adds
+# the git history itself when the image has none.
+**/node_modules
+**/.next
+**/dist
+**/build
+**/.turbo
+**/.env
+**/.env.*
+.git
+coverage
