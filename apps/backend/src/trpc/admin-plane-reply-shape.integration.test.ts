@@ -43,6 +43,9 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({
     cleanupIdleSession: vi.fn().mockResolvedValue(undefined),
     invalidateIdleSession: vi.fn().mockResolvedValue(undefined),
     invalidateServerConnection: vi.fn().mockResolvedValue(undefined),
+    // mcpServers.list reads the pool's "last connect failed" record (#252);
+    // no server here has one, so every row keeps its shape.
+    getLastConnectFailures: vi.fn(() => ({})),
   },
 }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({

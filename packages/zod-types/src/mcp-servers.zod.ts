@@ -203,6 +203,14 @@ export const McpServerSchema = z.object({
   headers: z.record(z.string(), z.string()),
   user_id: z.string().nullable(),
   error_status: McpServerErrorStatusEnum.optional(),
+  // The servers list only: when this server's most recent connect failed. An
+  // indicator that gates nothing and is separate from error_status (which
+  // does gate a server). Held in the gateway's memory, so a restart clears
+  // it. `reason` is a short scrubbed text, null for a caller who is not shown
+  // connection detail (see McpServersSerializer).
+  last_connect_failure: z
+    .object({ at: z.string(), reason: z.string().nullable() })
+    .optional(),
 });
 
 export const CreateMcpServerResponseSchema = z.object({

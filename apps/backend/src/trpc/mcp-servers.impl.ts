@@ -437,7 +437,14 @@ export const mcpServersImplementations = {
         // gate — the member dashboard still lists every server it could
         // before, minus the connection URL and credential material. The
         // level is the router's decision from the verified caller.
-        data: McpServersSerializer.serializeMcpServerList(servers, detail),
+        // The pool's in-memory "last connect failed" record rides along as a
+        // display field (an indicator only: nothing here or in the pool reads
+        // it to gate, route or change a server).
+        data: McpServersSerializer.serializeMcpServerList(
+          servers,
+          detail,
+          mcpServerPool.getLastConnectFailures(),
+        ),
         message: "MCP servers retrieved successfully",
       };
     } catch (error) {

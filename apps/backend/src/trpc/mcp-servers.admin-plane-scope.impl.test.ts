@@ -91,6 +91,8 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({
     invalidateServerConnection: vi.fn(async () => undefined),
     invalidateIdleSession: vi.fn(async () => undefined),
     ensureIdleSessionForNewServer: vi.fn(async () => undefined),
+    // `list` reads the pool's in-memory "last connect failed" record.
+    getLastConnectFailures: vi.fn(() => ({})),
   },
 }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({

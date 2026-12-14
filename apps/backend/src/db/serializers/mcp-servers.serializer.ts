@@ -26,10 +26,17 @@ import { serverConnectionView } from "./server-connection-view";
  * member-facing UI loses its identity; only the reachability and credential
  * material goes.
  */
+/**
+ * A server's most recent failed connect, from the connection pool's memory
+ * (McpServerPool.getLastConnectFailures). Not a column of the row.
+ */
+export type LastConnectFailure = { at: number; reason: string };
+
 export class McpServersSerializer {
   static serializeMcpServer(
     dbServer: DatabaseMcpServer,
     detail: ServerDetailLevel,
+    lastConnectFailure?: LastConnectFailure,
   ): McpServer {
     return {
       uuid: dbServer.uuid,
@@ -51,19 +58,38 @@ export class McpServersSerializer {
       // not exposed here, the value is simply gone.
       bearerToken: null,
       user_id: dbServer.user_id,
+      // Present only for a server whose latest connect failed, so every other
+      // row is byte-for-byte what it was. The TIME is shown at every level (the
+      // dashboard's member view is built on "is this server healthy"); the
+      // REASON only at `full`: it can name the backend's host, address and
+      // port, which is the connection detail this serializer withholds from
+      // members and admin-plane keys (see serverConnectionView).
+      ...(lastConnectFailure
+        ? {
+            last_connect_failure: {
+              at: new Date(lastConnectFailure.at).toISOString(),
+              reason: detail === "full" ? lastConnectFailure.reason : null,
+            },
+          }
+        : {}),
     };
   }
 
   static serializeMcpServerList(
     dbServers: DatabaseMcpServer[],
     detail: ServerDetailLevel,
+    lastConnectFailures: Record<string, LastConnectFailure> = {},
   ): McpServer[] {
     // Explicit arrow, NOT `.map(this.serializeMcpServer)`: Array.map passes
     // the element INDEX as the second argument, which a level that is read
     // loosely would take for a value, so one row would be treated differently
     // from the rest.
     return dbServers.map((dbServer) =>
-      this.serializeMcpServer(dbServer, detail),
+      this.serializeMcpServer(
+        dbServer,
+        detail,
+        lastConnectFailures[dbServer.uuid],
+      ),
     );
   }
 }
