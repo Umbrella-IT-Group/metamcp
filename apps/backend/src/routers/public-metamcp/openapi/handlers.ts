@@ -678,11 +678,14 @@ export const createMiddlewareEnabledHandlers = (
   // consumer's identity rides the per-call context here rather than the
   // session registry — no cross-consumer race.
   //
-  // That property is why the caller binding is a plain parameter here and not
-  // stamped onto a pooled instance the way the Streamable-HTTP path has to do
-  // it: this context object is built fresh for one call and discarded, so
-  // `requestId` and `callerIp` cannot be overwritten by a concurrent request
-  // on the same shared `openapi_<namespace>` session id.
+  // The authoritative carrier is the request-scoped store, which
+  // `executeToolWithMiddleware` enters around the call (`tool-execution.ts`);
+  // the auditing middleware and the pooled backend fetch read it there. The
+  // binding is also copied onto this context as the fallback the auditing
+  // middleware uses outside any scope. This object is built fresh for one
+  // call and discarded, so `requestId` and `callerIp` here cannot be
+  // overwritten by a concurrent request on the same shared
+  // `openapi_<namespace>` session id either.
   const handlerContext: MetaMCPHandlerContext = {
     namespaceUuid,
     sessionId,

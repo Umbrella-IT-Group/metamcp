@@ -28,7 +28,7 @@ vi.mock("../../../lib/metamcp/metamcp-server-pool", () => ({
 }));
 
 vi.mock("../../../lib/metamcp/caller-context", () => ({
-  resolveCallerContext: vi.fn(),
+  callerBinding: vi.fn(),
 }));
 
 vi.mock("../../../lib/metamcp/consumer-identity-resolver", () => ({

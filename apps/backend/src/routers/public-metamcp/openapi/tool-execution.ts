@@ -5,7 +5,8 @@ import logger from "@/utils/logger";
 
 import { backendErrorForLogging } from "../../../lib/metamcp/backend-auth-rejection";
 import { isBackendUnavailableError } from "../../../lib/metamcp/backend-unavailable";
-import { resolveCallerContext } from "../../../lib/metamcp/caller-context";
+import { callerBinding } from "../../../lib/metamcp/caller-context";
+import { runWithCallerContext } from "../../../lib/metamcp/caller-context-store";
 import { callerFacingBackendMessage } from "../../../lib/metamcp/caller-facing-error";
 import { resolveClientIdentity } from "../../../lib/metamcp/consumer-identity-resolver";
 import { metaMcpServerPool } from "../../../lib/metamcp/metamcp-server-pool";
@@ -36,11 +37,13 @@ export const executeToolWithMiddleware = async (
     // tool_call log shows WHO called it. Carried on the per-call context.
     const clientIdentity = await resolveClientIdentity(req);
 
-    // Caller binding for the audit row (migration 0030): which credential,
-    // account, address and request. Resolved per call, from this request,
-    // because the OpenAPI session id is shared across every consumer of the
-    // namespace and therefore identifies nobody.
-    const caller = resolveCallerContext(req);
+    // Caller binding for this call: which credential, account, address and
+    // request, plus the consumer's label and account email. Resolved per call,
+    // from this request, because the OpenAPI session id is shared across every
+    // consumer of the namespace and therefore identifies nobody. It is built
+    // by `callerBinding`, the same function the Streamable-HTTP and SSE legs
+    // use, so the three transports cannot describe one credential differently.
+    const caller = callerBinding(req, clientIdentity);
 
     // Create middleware-enabled handlers
     const { handlerContext, callToolWithMiddleware } =
@@ -60,9 +63,25 @@ export const executeToolWithMiddleware = async (
       },
     };
 
-    const result = await callToolWithMiddleware(
-      callToolRequest,
-      handlerContext,
+    // Run the call inside this request's caller scope, as `dispatchTracked`
+    // does for Streamable HTTP and the `/message` leg does for SSE. The pooled
+    // backend fetch reads the scope at send time: a backend named in
+    // VERIFIED_CALLER_SERVER_NAMES receives `X-Umbrella-User-Id` and
+    // `X-Umbrella-Caller` for THIS credential (never a value the consumer
+    // sent; both are stripped first), the consumer's `X-MCP-Actor` is
+    // forwarded, and the auditing middleware reads the same binding. Before
+    // this the bridge entered no scope, so its calls reached every backend
+    // with no identity at all and a backend could not tell an n8n key from a
+    // person's. The scope is AsyncLocalStorage, entered per request, so
+    // overlapping bridge calls on the shared `openapi_<namespace>` session
+    // each keep their own binding. A credential that resolves no user id
+    // still sends no identity header, exactly as on the other transports.
+    //
+    // Only the caller scope: the M365 delegated user context stays
+    // Streamable-HTTP only by design (`streamable-http.ts`), so a bridge call
+    // to an injected server still carries no Graph token.
+    const result = await runWithCallerContext(caller, () =>
+      callToolWithMiddleware(callToolRequest, handlerContext),
     );
 
     // Check if the result indicates an error (from middleware)

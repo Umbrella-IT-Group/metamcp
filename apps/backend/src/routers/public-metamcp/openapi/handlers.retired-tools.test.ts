@@ -102,7 +102,7 @@ vi.mock("../../../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: { getOpenApiServer: vi.fn().mockResolvedValue({}) },
 }));
 vi.mock("../../../lib/metamcp/caller-context", () => ({
-  resolveCallerContext: vi.fn().mockReturnValue({}),
+  callerBinding: vi.fn().mockReturnValue({}),
 }));
 vi.mock("../../../lib/metamcp/consumer-identity-resolver", () => ({
   resolveClientIdentity: vi.fn().mockResolvedValue({ name: "test-consumer" }),
