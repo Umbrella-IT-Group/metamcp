@@ -37,7 +37,7 @@ vi.mock("../../db/repositories", () => ({
     getByRefreshToken: vi.fn().mockResolvedValue(null),
     getRotatedRefreshToken: vi.fn().mockResolvedValue(null),
   },
-  toolCallAuditRepository: { pruneOlderThan: vi.fn().mockResolvedValue(0) },
+  toolCallAuditRepository: { pruneRetention: vi.fn().mockResolvedValue(0) },
   endpointsRepository: {
     hasOAuthEnabledEndpoint: vi.fn().mockResolvedValue(true),
     findByName: vi.fn().mockResolvedValue({ enable_oauth: true }),

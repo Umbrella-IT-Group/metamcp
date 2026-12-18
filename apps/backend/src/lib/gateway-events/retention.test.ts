@@ -191,3 +191,43 @@ describe("pruneGatewayEvents never throws into the cleanup interval", () => {
     expect(loggerMock.error).not.toHaveBeenCalled();
   });
 });
+
+describe("with a configured immutability window (HISTORY_IMMUTABILITY_DAYS)", () => {
+  const originalWindow = process.env.HISTORY_IMMUTABILITY_DAYS;
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete process.env.HISTORY_IMMUTABILITY_DAYS;
+    } else {
+      process.env.HISTORY_IMMUTABILITY_DAYS = originalWindow;
+    }
+  });
+
+  it("honours a retention at the configured floor and raises one below it", async () => {
+    const { resolveGatewayEventsRetentionDays } = await loadWithEnv(undefined);
+
+    expect(resolveGatewayEventsRetentionDays("7", 7)).toBe(7);
+    expect(resolveGatewayEventsRetentionDays("3", 7)).toBe(7);
+    expect(resolveGatewayEventsRetentionDays("0", 7)).toBe(7);
+    expect(String(loggerMock.warn.mock.calls[0][0])).toContain("7-day");
+  });
+
+  it("reads the floor from the real env: window 7 lets retention 7 through to the pruner", async () => {
+    process.env.HISTORY_IMMUTABILITY_DAYS = "7";
+    const mod = await loadWithEnv("7");
+    const pruner = vi.fn().mockResolvedValue(undefined);
+    mod.setGatewayEventsPrunerForTesting(pruner);
+
+    expect(mod.GATEWAY_EVENTS_RETENTION_FLOOR_DAYS).toBe(7);
+    await mod.pruneGatewayEvents();
+    expect(pruner).toHaveBeenCalledWith(7);
+  });
+
+  it("falls back to the 30-day floor when the window is invalid", async () => {
+    process.env.HISTORY_IMMUTABILITY_DAYS = "0";
+    const mod = await loadWithEnv("7");
+
+    expect(mod.GATEWAY_EVENTS_RETENTION_FLOOR_DAYS).toBe(30);
+    expect(mod.GATEWAY_EVENTS_RETENTION_DAYS).toBe(30);
+  });
+});

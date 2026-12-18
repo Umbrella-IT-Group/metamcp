@@ -10,6 +10,7 @@ import {
 } from "@/lib/gateway-events/bounds";
 
 import { gatewayEventsDb } from "../gateway-events-db";
+import { retentionWithinDbWindow } from "../history-window";
 import { db } from "../index";
 import { gatewayEventsTable } from "../schema";
 
@@ -116,6 +117,17 @@ export class GatewayEventsRepository {
       .where(
         sql`${gatewayEventsTable.occurred_at} < now() - make_interval(days => ${days})`,
       );
+  }
+
+  /**
+   * The sweeper's entry point: `pruneOlderThan`, with `days` first raised to
+   * the window the database enforces. `pruneOlderThan` stays exact so the
+   * trigger can still be exercised directly.
+   */
+  async pruneRetention(days: number): Promise<void> {
+    await this.pruneOlderThan(
+      await retentionWithinDbWindow("gateway_events", days),
+    );
   }
 
   /**

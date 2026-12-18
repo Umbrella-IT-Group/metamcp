@@ -1,6 +1,7 @@
 import { lt } from "drizzle-orm";
 
 import type { ArgsShape } from "../../lib/metamcp/metamcp-middleware/audit-args-shape";
+import { retentionWithinDbWindow } from "../history-window";
 import { db } from "../index";
 import { toolCallAuditTable } from "../schema";
 
@@ -53,6 +54,16 @@ export class ToolCallAuditRepository {
     await db
       .delete(toolCallAuditTable)
       .where(lt(toolCallAuditTable.called_at, cutoff));
+  }
+
+  /**
+   * The pruner's entry point: `pruneOlderThan`, with `days` first raised to the
+   * window the database enforces (see `retentionWithinDbWindow`).
+   */
+  async pruneRetention(days: number): Promise<void> {
+    await this.pruneOlderThan(
+      await retentionWithinDbWindow("tool_call_audit", days),
+    );
   }
 }
 

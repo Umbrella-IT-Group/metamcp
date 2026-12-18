@@ -59,7 +59,7 @@ setInterval(
     }
     if (TOOL_AUDIT_RETENTION_DAYS > 0) {
       try {
-        await toolCallAuditRepository.pruneOlderThan(TOOL_AUDIT_RETENTION_DAYS);
+        await toolCallAuditRepository.pruneRetention(TOOL_AUDIT_RETENTION_DAYS);
       } catch (error) {
         logger.error("Error pruning tool_call_audit:", describeDbError(error));
       }

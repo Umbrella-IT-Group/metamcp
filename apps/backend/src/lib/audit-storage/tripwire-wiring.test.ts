@@ -50,7 +50,7 @@ describe("the storage check is wired into the cleanup sweep", () => {
     // before the sweep that was about to shrink it, which is the one reading
     // guaranteed to be stale.
     const check = OAUTH_ROUTER.indexOf("await checkAuditStorage()");
-    expect(check).toBeGreaterThan(OAUTH_ROUTER.indexOf("pruneOlderThan("));
+    expect(check).toBeGreaterThan(OAUTH_ROUTER.indexOf("pruneRetention("));
     expect(check).toBeGreaterThan(
       OAUTH_ROUTER.indexOf("await pruneGatewayEvents()"),
     );

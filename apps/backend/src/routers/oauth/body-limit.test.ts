@@ -48,7 +48,7 @@ vi.mock("../../db/repositories", () => ({
     upsertClient: vi.fn().mockResolvedValue(undefined),
     countPendingDcrClients: vi.fn().mockResolvedValue(0),
   },
-  toolCallAuditRepository: { pruneOlderThan: vi.fn().mockResolvedValue(0) },
+  toolCallAuditRepository: { pruneRetention: vi.fn().mockResolvedValue(0) },
   endpointsRepository: {
     hasOAuthEnabledEndpoint: vi.fn().mockResolvedValue(true),
     findAllWithNamespaces: vi.fn().mockResolvedValue([]),

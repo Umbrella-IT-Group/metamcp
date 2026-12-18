@@ -166,6 +166,14 @@ describeIfDb("ensure-runtime-role.sh against a REAL postgres", () => {
     // rewrite. This is the end state the gateway-events pool depends on the
     // moment it dials the runtime role.
     ["gateway_events", ["SELECT", "INSERT", "DELETE"], ["UPDATE", "TRUNCATE"]],
+    // The immutability window (migration 0049) is read by the DELETE triggers
+    // as the invoking role and written only by the owner at boot. A role that
+    // could write it could shrink the window it prunes against.
+    [
+      "history_immutability",
+      ["SELECT"],
+      ["INSERT", "UPDATE", "DELETE", "TRUNCATE"],
+    ],
   ])("%s: keeps %j, refuses %j", async (table, allowed, denied) => {
     for (const privilege of allowed as string[]) {
       const { rows } = await owner.query<{ ok: boolean }>(
@@ -275,6 +283,37 @@ describeIfDb("ensure-runtime-role.sh against a REAL postgres", () => {
           "DELETE FROM tool_call_audit WHERE called_at < now() - interval '3650 days'",
         ),
       ).resolves.toBeDefined();
+    });
+
+    it("cannot change the history immutability window", async () => {
+      // By privilege, so the window cannot be lowered (UPDATE), re-created
+      // (DELETE then INSERT) or the table emptied (TRUNCATE) by the credential
+      // that prunes against it. It can still read it, which the triggers need.
+      await expect(
+        runtime.query("SELECT days FROM history_immutability"),
+      ).resolves.toBeDefined();
+      await expect(
+        runtime.query("UPDATE history_immutability SET days = 1"),
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        runtime.query(
+          "INSERT INTO history_immutability (singleton, days) VALUES (true, 1) ON CONFLICT (singleton) DO UPDATE SET days = 1",
+        ),
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        runtime.query("DELETE FROM history_immutability"),
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        runtime.query("TRUNCATE TABLE history_immutability"),
+      ).rejects.toThrow(/permission denied/i);
+    });
+
+    it("cannot replace the function that reads the window", async () => {
+      await expect(
+        runtime.query(
+          "CREATE OR REPLACE FUNCTION history_immutability_days() RETURNS integer AS 'SELECT 0' LANGUAGE sql",
+        ),
+      ).rejects.toThrow(/must be owner|permission denied/i);
     });
 
     it("cannot read the migration bookkeeping schema", async () => {
