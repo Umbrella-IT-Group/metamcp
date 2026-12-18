@@ -121,6 +121,9 @@ function sendDiscoveryNotFound(res: express.Response): express.Response {
   });
 }
 
+/** `resource_name` (RFC 9728) of the unscoped document; endpoint-scoped ones name their endpoint. */
+const DEFAULT_RESOURCE_NAME = "MetaMCP Protected Resource";
+
 /**
  * OAuth 2.0 Protected Resource Metadata endpoint
  * Implementation follows RFC 9728 and MCP OAuth specification
@@ -154,6 +157,11 @@ const protectedResourceHandler: express.RequestHandler = async (req, res) => {
         ? `${baseUrl}${target.resourcePath}`
         : `${baseUrl}/`;
 
+    const resourceName =
+      target.kind === "endpoint"
+        ? `MetaMCP: ${target.name}`
+        : DEFAULT_RESOURCE_NAME;
+
     const metadata = {
       // Resource identifier - the protected resource's canonical URI
       resource: resourceUrl,
@@ -176,8 +184,14 @@ const protectedResourceHandler: express.RequestHandler = async (req, res) => {
         GRANTED_OAUTH_SCOPE, // Access to MCP resources this user already owns
       ],
 
-      // Resource name for display purposes
-      resource_name: "MetaMCP Protected Resource",
+      // Resource name for display purposes. An endpoint-scoped document names
+      // the endpoint the client asked about, so a client that shows this name
+      // can tell several connectors to one gateway apart (every document used
+      // to say the same thing). Only the matched, already-validated endpoint
+      // name is used: it is in the URL the client requested and in `resource`
+      // above, so this discloses nothing new, adds no query, and never carries
+      // the admin-written description.
+      resource_name: resourceName,
 
       // OAuth 2.0 DPoP support (disabled for now)
       dpop_bound_access_tokens_required: false,

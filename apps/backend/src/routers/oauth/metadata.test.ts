@@ -228,6 +228,70 @@ describe("discovery IS served where OAuth is in use", () => {
     });
   });
 
+  it("names the endpoint in an endpoint-scoped resource_name", async () => {
+    const resource = await dispatch(
+      `${PROTECTED_RESOURCE}/metamcp/${OAUTH_ENDPOINT}/mcp`,
+    );
+    expect(resource.body).toMatchObject({
+      resource_name: `MetaMCP: ${OAUTH_ENDPOINT}`,
+    });
+  });
+
+  it("gives two endpoints two different resource names", async () => {
+    endpointsRepositoryMock.findByName.mockImplementation(
+      async (name: string) => ({
+        uuid: `ep-${name}`,
+        name,
+        enable_oauth: true,
+      }),
+    );
+
+    const a = await dispatch(`${PROTECTED_RESOURCE}/metamcp/home/mcp`);
+    const b = await dispatch(`${PROTECTED_RESOURCE}/metamcp/secretary/mcp`);
+    const names = [a, b].map(
+      (r) => (r.body as { resource_name: string }).resource_name,
+    );
+    expect(names).toEqual(["MetaMCP: home", "MetaMCP: secretary"]);
+  });
+
+  it("uses the decoded endpoint name in resource_name", async () => {
+    endpointsRepositoryMock.findByName.mockResolvedValue({
+      uuid: "ep-spaced",
+      name: "my endpoint",
+      enable_oauth: true,
+    });
+
+    const resource = await dispatch(
+      `${PROTECTED_RESOURCE}/metamcp/my%20endpoint/mcp`,
+    );
+    expect(resource.body).toMatchObject({
+      resource_name: "MetaMCP: my endpoint",
+    });
+  });
+
+  it("keeps the generic resource_name on the unscoped document", async () => {
+    const resource = await dispatch(PROTECTED_RESOURCE);
+    expect(resource.body).toMatchObject({
+      resource_name: "MetaMCP Protected Resource",
+    });
+  });
+
+  it("never puts the endpoint description into the served document", async () => {
+    endpointsRepositoryMock.findByName.mockResolvedValue({
+      uuid: "ep-described",
+      name: OAUTH_ENDPOINT,
+      description: "ADMIN-ONLY-DESCRIPTION-MARKER",
+      enable_oauth: true,
+    });
+
+    const resource = await dispatch(
+      `${PROTECTED_RESOURCE}/metamcp/${OAUTH_ENDPOINT}/mcp`,
+    );
+    expect(JSON.stringify(resource.body)).not.toContain(
+      "ADMIN-ONLY-DESCRIPTION-MARKER",
+    );
+  });
+
   it.each(["https://mcp.example.test/", "https://mcp.example.test///"])(
     "normalizes APP_URL %s across discovery documents",
     async (appUrl) => {
