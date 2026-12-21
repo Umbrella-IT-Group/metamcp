@@ -12,36 +12,10 @@ import { lookupEndpoint } from "../../../middleware/lookup-endpoint-middleware";
 import { rateLimitMiddleware } from "../../../middleware/rate-limit.middleware";
 import { createMiddlewareEnabledHandlers } from "./handlers";
 import { generateOpenApiSchema } from "./schema-generator";
-import {
-  renderSwaggerUiHtml,
-  swaggerUiCsp,
-  swaggerUiNonce,
-} from "./swagger-ui";
 import { executeToolWithMiddleware } from "./tool-execution";
 import { ToolExecutionRequest } from "./types";
 
 const openApiRouter = express.Router();
-
-// Generic API endpoint that serves the OpenAPI docs UI
-openApiRouter.get(
-  "/:endpoint_name/api",
-  lookupEndpoint,
-  authenticateApiKey,
-  async (req, res) => {
-    const { endpointName } = req as ApiKeyAuthenticatedRequest;
-
-    // Build the Swagger UI page from the escaping/SRI/CSP-aware builder. The
-    // endpoint name comes from the request URL, so it is escaped there; the one
-    // inline script gets a per-response nonce that the CSP below authorises, and
-    // the CDN assets are integrity-pinned. See ./swagger-ui.
-    const nonce = swaggerUiNonce();
-    res.setHeader("Content-Type", "text/html");
-    res.setHeader("Content-Security-Policy", swaggerUiCsp(nonce));
-    res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.send(renderSwaggerUiHtml(endpointName, nonce));
-  },
-);
 
 // OpenAPI JSON schema endpoint (must come before tool execution routes)
 openApiRouter.get(

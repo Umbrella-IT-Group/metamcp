@@ -628,8 +628,8 @@ let bootLogged = false;
  * posture is legible from the boot log rather than something to prove by hand.
  * An invalid value is an ERROR (see the header); `off` is a WARN, like the
  * other switches that disable a guard. `enforce` with `APP_URL` unset or
- * unusable warns, because nothing would be trusted: the Swagger try-it-out
- * page, whose Origin is the app's own, would be refused.
+ * unusable warns, because nothing would be trusted, the app's own origin
+ * included.
  *
  * Latched, so "one line at boot" holds if the boot path calls it twice.
  */
@@ -665,7 +665,7 @@ export function logOriginPolicyBootState(): void {
       if (normalizeOrigin(process.env.APP_URL) === null) {
         logger.warn(
           `[origin-policy] ${ORIGIN_POLICY_ENV}=enforce but APP_URL is unset or not an http(s) origin: ` +
-            `the app's own origin is not trusted, so same-origin browser requests (the Swagger try-it-out page) will be refused.`,
+            `the app's own origin is not trusted, so browser requests from it will be refused.`,
         );
       }
       break;

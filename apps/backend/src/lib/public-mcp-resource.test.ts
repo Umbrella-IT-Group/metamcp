@@ -117,11 +117,11 @@ describe("drift guards: the grammar names routes that exist", () => {
   });
 
   it.each([
-    ["mcp", "../routers/public-metamcp/streamable-http.ts"],
-    ["api", "../routers/public-metamcp/openapi/routes.ts"],
-  ])("still serves a public endpoint on /%s", (transport, file) => {
+    ["mcp", "../routers/public-metamcp/streamable-http.ts", "mcp"],
+    ["api", "../routers/public-metamcp/openapi/routes.ts", "api/:tool_name"],
+  ])("still serves a public endpoint on /%s", (transport, file, route) => {
     expect(PUBLIC_MCP_TRANSPORTS).toContain(transport);
-    expect(read(file)).toContain(`"/:endpoint_name/${transport}"`);
+    expect(read(file)).toContain(`"/:endpoint_name/${route}"`);
   });
 
   it("lists no transport without a route behind it", () => {
