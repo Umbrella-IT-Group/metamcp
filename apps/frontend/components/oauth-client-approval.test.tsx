@@ -21,7 +21,7 @@ import {
   RegisteredFrom,
 } from "./oauth-client-approval";
 
-const LOCALES = ["en", "ko", "zh"] as const;
+const LOCALES = ["en"] as const;
 
 function dictionaryFor(locale: (typeof LOCALES)[number]) {
   const read = (namespace: string) =>

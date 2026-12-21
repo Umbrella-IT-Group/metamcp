@@ -6,7 +6,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
 import { DomainWarningBanner } from "@/components/domain-warning-banner";
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -246,7 +245,6 @@ export default function LoginPage() {
     <div className="relative min-h-screen flex items-center justify-center px-4">
       <div className="absolute top-4 right-4 flex items-center gap-2">
         <ThemeToggle />
-        <LanguageSwitcher />
       </div>
       <div className="w-full max-w-sm mx-auto flex flex-col justify-center space-y-6">
         <DomainWarningBanner />
