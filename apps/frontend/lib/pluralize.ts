@@ -6,9 +6,6 @@
  * instead of in the locale files. Callers pass both forms (usually two `t()`
  * lookups) so the choice stays translatable; the `plural` argument is optional
  * for the English-only internal case, where the regular "+s" plural is enough.
- *
- * Chinese and Korean do not inflect for number, so their locale files carry the
- * same word for both forms and this helper returns it unchanged either way.
  */
 export function pluralize(
   count: number,

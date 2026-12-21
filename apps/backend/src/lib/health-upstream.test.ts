@@ -42,14 +42,12 @@ const {
   isAdminHealthRequest,
 } = await import("./health-upstream");
 
-const LIVENESS = {
-  healthy: false,
+const LIVENESS = { healthy: false };
+
+const DETAIL = {
   total_servers: 9,
   errored_servers: 1,
   unreachable_servers: 2,
-};
-
-const DETAIL = {
   pool: { idle: 3, active: 4, max_total_connections: 100 },
   servers: [{ uuid: "srv-1", name: "internal-backend" }],
 };
@@ -62,18 +60,13 @@ const sessionOk = (body: unknown) =>
   ({ ok: true, json: async () => body }) as unknown as Response;
 
 describe("buildUpstreamHealthBody — what an unauthenticated prober sees", () => {
-  it("returns exactly the five liveness fields and no detail", () => {
+  it("returns exactly status and healthy, no counts and no detail", () => {
     const body = buildUpstreamHealthBody(LIVENESS, null);
 
-    expect(Object.keys(body).sort()).toEqual([
-      "errored_servers",
-      "healthy",
-      "status",
-      "total_servers",
-      "unreachable_servers",
-    ]);
-    // Named explicitly as well as by key-set, so a rename of either field
+    expect(Object.keys(body).sort()).toEqual(["healthy", "status"]);
+    // Named explicitly as well as by key-set, so a rename of any field
     // cannot quietly satisfy the assertion above.
+    expect(body).not.toHaveProperty("total_servers");
     expect(body).not.toHaveProperty("servers");
     expect(body).not.toHaveProperty("pool");
   });
@@ -84,9 +77,6 @@ describe("buildUpstreamHealthBody — what an unauthenticated prober sees", () =
 
     expect(body.status).toBe("ok");
     expect(body.healthy).toBe(false);
-    expect(body.total_servers).toBe(9);
-    expect(body.errored_servers).toBe(1);
-    expect(body.unreachable_servers).toBe(2);
   });
 
   it("leaks no server name or uuid anywhere in the serialised body", () => {
@@ -98,12 +88,14 @@ describe("buildUpstreamHealthBody — what an unauthenticated prober sees", () =
 });
 
 describe("buildUpstreamHealthBody — what an admin sees", () => {
-  it("attaches servers and pool on top of the same liveness fields", () => {
+  it("attaches the counts, servers and pool to the liveness fields", () => {
     const body = buildUpstreamHealthBody(LIVENESS, DETAIL);
 
     expect(body.servers).toEqual(DETAIL.servers);
     expect(body.pool).toEqual(DETAIL.pool);
     expect(body.total_servers).toBe(9);
+    expect(body.errored_servers).toBe(1);
+    expect(body.unreachable_servers).toBe(2);
   });
 });
 
@@ -243,9 +235,6 @@ describe("isAdminHealthRequest", () => {
     expect(buildUpstreamHealthBody(LIVENESS, isAdmin ? DETAIL : null)).toEqual({
       status: "ok",
       healthy: false,
-      total_servers: 9,
-      errored_servers: 1,
-      unreachable_servers: 2,
     });
   });
 

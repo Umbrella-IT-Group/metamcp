@@ -26,11 +26,4 @@ describe("pluralize", () => {
   it("uses the explicit plural even when it is irregular", () => {
     expect(pluralize(2, "entry", "entries")).toBe("entries");
   });
-
-  it("returns the provided word unchanged for non-inflecting locales", () => {
-    // zh/ko carry the same string for both forms; the helper must not append
-    // anything, so both branches return that word as-is.
-    expect(pluralize(1, "会话", "会话")).toBe("会话");
-    expect(pluralize(5, "会话", "会话")).toBe("会话");
-  });
 });

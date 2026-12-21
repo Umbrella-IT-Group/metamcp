@@ -16,7 +16,6 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { LogsStatusIndicator } from "@/components/logs-status-indicator";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -185,7 +184,6 @@ function UserInfoFooter() {
       <div className="flex flex-col gap-4 p-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <LanguageSwitcher />
             <ThemeToggle />
           </div>
           <p className="text-xs text-muted-foreground">v2.4.22</p>

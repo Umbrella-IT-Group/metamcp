@@ -1,12 +1,8 @@
 // Client-side i18n utilities
-export const SUPPORTED_LOCALES = ["en", "zh", "ko"] as const;
+// English is the only language shipped. The `/en` path segment stays, so
+// existing links and the sign-in and consent redirects keep their addresses.
+export const SUPPORTED_LOCALES = ["en"] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
-
-export const LOCALE_NAMES = {
-  en: "English",
-  zh: "中文",
-  ko: "한국어",
-} as const;
 
 // Type for translations
 export type Translations = {
@@ -52,201 +48,25 @@ export function getLocalizedPath(
 }
 
 // Client-side translation loader (for dynamic imports)
-export async function loadTranslations(
-  locale: SupportedLocale,
-): Promise<Translations> {
-  if (locale === "en") {
-    return {
-      common: (await import("../public/locales/en/common.json")).default,
-      auth: (await import("../public/locales/en/auth.json")).default,
-      navigation: (await import("../public/locales/en/navigation.json"))
-        .default,
-      "mcp-servers": (await import("../public/locales/en/mcp-servers.json"))
-        .default,
-      namespaces: (await import("../public/locales/en/namespaces.json"))
-        .default,
-      endpoints: (await import("../public/locales/en/endpoints.json")).default,
-      "api-keys": (await import("../public/locales/en/api-keys.json")).default,
-      "oauth-clients": (await import("../public/locales/en/oauth-clients.json"))
-        .default,
-      access: (await import("../public/locales/en/access.json")).default,
-      settings: (await import("../public/locales/en/settings.json")).default,
-      search: (await import("../public/locales/en/search.json")).default,
-      inspector: (await import("../public/locales/en/inspector.json")).default,
-      logs: (await import("../public/locales/en/logs.json")).default,
-      validation: (await import("../public/locales/en/validation.json"))
-        .default,
-    };
-  } else if (locale === "zh") {
-    // Load Chinese translations with fallback to English
-    const [
-      commonZh,
-      authZh,
-      navigationZh,
-      mcpServersZh,
-      namespacesZh,
-      endpointsZh,
-      apiKeysZh,
-      oauthClientsZh,
-      accessZh,
-      settingsZh,
-      searchZh,
-      inspectorZh,
-      logsZh,
-      validationZh,
-    ] = await Promise.all([
-      import("../public/locales/zh/common.json").catch(() => ({ default: {} })),
-      import("../public/locales/zh/auth.json").catch(() => ({ default: {} })),
-      import("../public/locales/zh/navigation.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/mcp-servers.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/namespaces.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/endpoints.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/api-keys.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/oauth-clients.json").catch(() => ({
-        default: {},
-      })),
-      // The zh access.json is an intentionally EMPTY object, not a missing
-      // file: these imports are resolved statically at build time, so a file
-      // that does not exist fails the build rather than falling into the
-      // .catch(). Empty means the English strings below win the merge — an
-      // honest untranslated fallback instead of a machine-translated one on a
-      // security surface. Filling the file in translates the page with no
-      // further wiring.
-      import("../public/locales/zh/access.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/settings.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/search.json").catch(() => ({ default: {} })),
-      import("../public/locales/zh/inspector.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/zh/logs.json").catch(() => ({ default: {} })),
-      import("../public/locales/zh/validation.json").catch(() => ({
-        default: {},
-      })),
-    ]);
-
-    // Get English fallback
-    const englishDict = await loadTranslations("en");
-
-    return {
-      common: { ...englishDict.common, ...commonZh.default },
-      auth: { ...englishDict.auth, ...authZh.default },
-      navigation: { ...englishDict.navigation, ...navigationZh.default },
-      "mcp-servers": { ...englishDict["mcp-servers"], ...mcpServersZh.default },
-      namespaces: { ...englishDict.namespaces, ...namespacesZh.default },
-      endpoints: { ...englishDict.endpoints, ...endpointsZh.default },
-      "api-keys": { ...englishDict["api-keys"], ...apiKeysZh.default },
-      "oauth-clients": {
-        ...englishDict["oauth-clients"],
-        ...oauthClientsZh.default,
-      },
-      access: { ...englishDict.access, ...accessZh.default },
-      settings: { ...englishDict.settings, ...settingsZh.default },
-      search: { ...englishDict.search, ...searchZh.default },
-      inspector: { ...englishDict.inspector, ...inspectorZh.default },
-      logs: { ...englishDict.logs, ...logsZh.default },
-      validation: { ...englishDict.validation, ...validationZh.default },
-    };
-  } else if (locale === "ko") {
-    // Load Korean translations with fallback to English
-    const [
-      commonKo,
-      authKo,
-      navigationKo,
-      mcpServersKo,
-      namespacesKo,
-      endpointsKo,
-      apiKeysKo,
-      oauthClientsKo,
-      accessKo,
-      settingsKo,
-      searchKo,
-      inspectorKo,
-      logsKo,
-      validationKo,
-    ] = await Promise.all([
-      import("../public/locales/ko/common.json").catch(() => ({ default: {} })),
-      import("../public/locales/ko/auth.json").catch(() => ({ default: {} })),
-      import("../public/locales/ko/navigation.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/mcp-servers.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/namespaces.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/endpoints.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/api-keys.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/oauth-clients.json").catch(() => ({
-        default: {},
-      })),
-      // The ko access.json is an intentionally EMPTY object, not a missing
-      // file: these imports are resolved statically at build time, so a file
-      // that does not exist fails the build rather than falling into the
-      // .catch(). Empty means the English strings below win the merge — an
-      // honest untranslated fallback instead of a machine-translated one on a
-      // security surface. Filling the file in translates the page with no
-      // further wiring.
-      import("../public/locales/ko/access.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/settings.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/search.json").catch(() => ({ default: {} })),
-      import("../public/locales/ko/inspector.json").catch(() => ({
-        default: {},
-      })),
-      import("../public/locales/ko/logs.json").catch(() => ({ default: {} })),
-      import("../public/locales/ko/validation.json").catch(() => ({
-        default: {},
-      })),
-    ]);
-
-    // Get English fallback
-    const englishDict = await loadTranslations("en");
-
-    return {
-      common: { ...englishDict.common, ...commonKo.default },
-      auth: { ...englishDict.auth, ...authKo.default },
-      navigation: { ...englishDict.navigation, ...navigationKo.default },
-      "mcp-servers": { ...englishDict["mcp-servers"], ...mcpServersKo.default },
-      namespaces: { ...englishDict.namespaces, ...namespacesKo.default },
-      endpoints: { ...englishDict.endpoints, ...endpointsKo.default },
-      "api-keys": { ...englishDict["api-keys"], ...apiKeysKo.default },
-      "oauth-clients": {
-        ...englishDict["oauth-clients"],
-        ...oauthClientsKo.default,
-      },
-      access: { ...englishDict.access, ...accessKo.default },
-      settings: { ...englishDict.settings, ...settingsKo.default },
-      search: { ...englishDict.search, ...searchKo.default },
-      inspector: { ...englishDict.inspector, ...inspectorKo.default },
-      logs: { ...englishDict.logs, ...logsKo.default },
-      validation: { ...englishDict.validation, ...validationKo.default },
-    };
-  } else {
-    // Fallback to English for unsupported locales
-    return loadTranslations("en");
-  }
+export async function loadTranslations(): Promise<Translations> {
+  return {
+    common: (await import("../public/locales/en/common.json")).default,
+    auth: (await import("../public/locales/en/auth.json")).default,
+    navigation: (await import("../public/locales/en/navigation.json")).default,
+    "mcp-servers": (await import("../public/locales/en/mcp-servers.json"))
+      .default,
+    namespaces: (await import("../public/locales/en/namespaces.json")).default,
+    endpoints: (await import("../public/locales/en/endpoints.json")).default,
+    "api-keys": (await import("../public/locales/en/api-keys.json")).default,
+    "oauth-clients": (await import("../public/locales/en/oauth-clients.json"))
+      .default,
+    access: (await import("../public/locales/en/access.json")).default,
+    settings: (await import("../public/locales/en/settings.json")).default,
+    search: (await import("../public/locales/en/search.json")).default,
+    inspector: (await import("../public/locales/en/inspector.json")).default,
+    logs: (await import("../public/locales/en/logs.json")).default,
+    validation: (await import("../public/locales/en/validation.json")).default,
+  };
 }
 
 // Helper function to get nested translation value

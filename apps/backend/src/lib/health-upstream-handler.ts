@@ -108,13 +108,11 @@ async function computeUpstreamSnapshot(): Promise<UpstreamSnapshot> {
   const unreachable = details.filter((d) => !d.reachable).length;
 
   return {
-    liveness: {
-      healthy: unreachable === 0,
+    liveness: { healthy: unreachable === 0 },
+    detail: {
       total_servers: details.length,
       errored_servers: details.filter((d) => d.in_error).length,
       unreachable_servers: unreachable,
-    },
-    detail: {
       pool: {
         idle: pool.idle,
         active: pool.active,
@@ -149,12 +147,12 @@ async function computeUpstreamSnapshot(): Promise<UpstreamSnapshot> {
  * classification picks the view:
  *
  * - ADMIN: a fresh computation every time (rows and pool state), answered with
- *   `servers` and `pool`, and never written to or read from the anonymous
+ *   the counts, `servers` and `pool`, and never written to or read from the anonymous
  *   cache. Admins use this view to debug a live problem, and the cache must
  *   never hold the admin half or anything derived from an authorization
  *   decision.
- * - ANONYMOUS (and any non-admin): the five liveness fields from the cache.
- *   Only a SUCCESSFUL rollup's liveness numbers are cached, for
+ * - ANONYMOUS (and any non-admin): `status` and `healthy` from the cache.
+ *   Only a SUCCESSFUL rollup's liveness is cached, for
  *   ANONYMOUS_UPSTREAM_HEALTH_TTL_MS from completion. Concurrent requests that
  *   find no fresh entry share one in-flight computation; the in-flight
  *   reference is cleared in `finally`, so a failure leaves nothing behind. A

@@ -24,7 +24,7 @@ async function render(failure: {
   at: string;
   reason: string | null;
 }): Promise<string> {
-  const dictionary = await loadTranslations("en");
+  const dictionary = await loadTranslations();
   return renderToStaticMarkup(
     React.createElement(LastConnectFailedBadge, {
       failure,
@@ -70,17 +70,4 @@ describe("LastConnectFailedBadge", () => {
 
     expect(html).not.toContain("<script>");
   });
-
-  it.each(["ko", "zh"] as const)(
-    "resolves every key in %s (falls back to the English text)",
-    async (locale) => {
-      const dictionary = await loadTranslations(locale);
-      for (const key of ["badge", "hint", "failedAt", "reason"]) {
-        const full = `mcp-servers:lastConnectFailed.${key}`;
-        expect(
-          getTranslation(dictionary, full, { time: "x", reason: "y" }),
-        ).not.toBe(full);
-      }
-    },
-  );
 });

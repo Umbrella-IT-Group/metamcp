@@ -11,10 +11,10 @@ export function useTranslations() {
 
   useEffect(() => {
     setIsLoading(true);
-    loadTranslations(locale)
+    loadTranslations()
       .then(setTranslations)
       .finally(() => setIsLoading(false));
-  }, [locale]);
+  }, []);
 
   const t = (key: string, params?: Record<string, string | number>) => {
     if (!translations) return key;
