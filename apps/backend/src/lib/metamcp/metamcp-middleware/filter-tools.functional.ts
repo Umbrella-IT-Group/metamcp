@@ -1,4 +1,4 @@
-import { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { NamespaceToolPolicy } from "@repo/zod-types";
 import { and, eq } from "drizzle-orm";
 
@@ -338,8 +338,29 @@ async function getToolStatus(
 }
 
 /**
+ * What a listing answers when it could not judge any of its tools. No tool is
+ * served (fail closed), but as an error rather than an empty list: a client
+ * replaces its whole tool set with an empty list, and keeps what it had on an
+ * error. Same shape as the proxy's answer when it cannot read the namespace's
+ * servers (metamcp-proxy.ts).
+ */
+const toolPolicyUnreadable = (): McpError =>
+  new McpError(
+    ErrorCode.InternalError,
+    "tools/list could not read which tools this namespace serves: no tools were listed, which is not the same as an empty tool list. Retry shortly.",
+    {
+      code: "backend_unavailable",
+      reason: "tool_policy_lookup_failed",
+      servers: [],
+      retryable: true,
+    },
+  );
+
+/**
  * Filter tools based on their status in the namespace and the namespace's
- * tool policy.
+ * tool policy. Throws `toolPolicyUnreadable` when a failed read left nothing
+ * to serve; a listing where some tools could still be judged is served without
+ * the ones that could not.
  */
 async function filterActiveTools(
   tools: Tool[],
@@ -358,10 +379,10 @@ async function filterActiveTools(
     // FAIL CLOSED (operator decision 2026-09-02): without the policy no tool
     // can be judged, so none is served.
     logger.error(
-      `Error reading the tool policy of namespace ${namespaceUuid}; serving no tools:`,
+      `Error reading the tool policy of namespace ${namespaceUuid}; answering a retryable error, not an empty list:`,
       describeDbError(error),
     );
-    return [];
+    throw toolPolicyUnreadable();
   }
 
   // One server lookup per prefix per listing, not per tool. A rejected lookup
@@ -386,6 +407,7 @@ async function filterActiveTools(
   // which changes from call to call (issue #278); the output is filtered from
   // the input afterwards, so it keeps the input order.
   const served = new Array<boolean>(tools.length).fill(false);
+  let readFailed = false;
 
   await Promise.allSettled(
     tools.map(async (tool, index) => {
@@ -418,6 +440,7 @@ async function filterActiveTools(
           served[index] = true;
         }
       } catch (error) {
+        readFailed = true;
         logger.error(
           `Error checking tool status for ${tool.name}:`,
           describeDbError(error),
@@ -429,6 +452,9 @@ async function filterActiveTools(
     }),
   );
 
+  if (readFailed && !served.includes(true)) {
+    throw toolPolicyUnreadable();
+  }
   return tools.filter((_, index) => served[index]);
 }
 
