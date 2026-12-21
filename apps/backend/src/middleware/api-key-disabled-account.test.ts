@@ -20,9 +20,8 @@
  * which throws without DATABASE_URL.
  *
  * `globalThis.fetch` is stubbed to THROW rather than to answer. The OAuth
- * branch used to validate a bearer token by calling this server's own
- * /oauth/introspect over HTTP; it now reads the token row directly. A stub that
- * answered would let that round-trip come back unnoticed, so the stub is a
+ * branch validates a bearer token by reading the token row directly. A stub
+ * that answered would let an HTTP round-trip appear unnoticed, so the stub is a
  * tripwire and one test asserts it was never touched.
  */
 
@@ -175,10 +174,9 @@ async function authenticate(options: {
 
 const realFetch = globalThis.fetch;
 
-// A TRIPWIRE, not a stub: nothing in this middleware may make an HTTP call any
-// more. Validating a bearer token by asking our own /oauth/introspect over the
-// network is the thing that was removed, and a stub that answered politely
-// would hide its return.
+// A TRIPWIRE, not a stub: nothing in this middleware may make an HTTP call. A
+// bearer token is validated against the token row, and a stub that answered
+// politely would hide a network round-trip to validate it.
 const fetchTripwire = vi.fn(() => {
   throw new Error("authenticateApiKey must not make HTTP calls");
 });
@@ -266,10 +264,8 @@ describe("authenticateApiKey — OAuth bearer token plane", () => {
   });
 
   it("validates the bearer token in-process, with no HTTP call at all", async () => {
-    // The self-call this replaced ran on EVERY OAuth-authenticated MCP
-    // request, which is what made /oauth/introspect impossible to bound: the
-    // only real traffic on that public endpoint was ours, arriving from one
-    // shared IP. With the round-trip gone, a limiter there cannot reach us.
+    // This runs on EVERY OAuth-authenticated MCP request, so a round-trip here
+    // would make the data plane depend on the gateway reaching itself.
     const { served } = await authenticate({
       endpoint: oauthEndpoint,
       headers,
@@ -281,8 +277,8 @@ describe("authenticateApiKey — OAuth bearer token plane", () => {
   });
 
   it("refuses an EXPIRED token without serving the request", async () => {
-    // The expiry check lived in the introspect handler; dropping the
-    // round-trip without replicating it would have honoured dead tokens.
+    // Nothing else on this path judges expiry: without the check here, dead
+    // tokens would be honoured.
     getAccessTokenMock.mockResolvedValue({
       access_token: OAUTH_TOKEN,
       client_id: "mcp_client_test",

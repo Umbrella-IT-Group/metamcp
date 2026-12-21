@@ -239,11 +239,10 @@ describe("getAuthRateLimitIdentifier", () => {
 });
 
 /**
- * The public OAuth token routes (/oauth/introspect, /oauth/revoke) key on the
- * same edge client address as getAuthRateLimitIdentifier, with the same
- * fallback chain, and keep one namespace per route. The routes' own handlers
- * are driven end to end in routers/oauth/token-public-endpoint.test.ts; this
- * pins the identifier itself.
+ * The public OAuth revocation route (/oauth/revoke) keys on the same edge
+ * client address as getAuthRateLimitIdentifier, with the same fallback chain,
+ * in a namespace of its own. The route's handler is driven end to end in
+ * routers/oauth/token-public-endpoint.test.ts; this pins the identifier itself.
  */
 describe("getPublicOAuthRateLimitIdentifier", () => {
   it("gives two edge addresses sharing one tunnel address separate budgets", () => {
@@ -252,18 +251,16 @@ describe("getPublicOAuthRateLimitIdentifier", () => {
         headers: { "cf-connecting-ip": "198.51.100.4" },
         ip: TUNNEL_IP,
       }),
-      "introspect",
     );
     const second = getPublicOAuthRateLimitIdentifier(
       makeReq({
         headers: { "cf-connecting-ip": "203.0.113.7" },
         ip: TUNNEL_IP,
       }),
-      "introspect",
     );
 
-    expect(first).toBe("oauth-public:introspect:198.51.100.4");
-    expect(second).toBe("oauth-public:introspect:203.0.113.7");
+    expect(first).toBe("oauth-public:revoke:198.51.100.4");
+    expect(second).toBe("oauth-public:revoke:203.0.113.7");
 
     const limiter = new AuthRateLimiter(2, 60 * 1000);
     limiter.recordFailedAttempt(first);
@@ -273,31 +270,16 @@ describe("getPublicOAuthRateLimitIdentifier", () => {
     expect(limiter.isCurrentlyLimited(second)).toBe(false);
   });
 
-  it("keeps one budget per route for the same edge address", () => {
-    const req = makeReq({
-      headers: { "cf-connecting-ip": "198.51.100.4" },
-      ip: TUNNEL_IP,
-    });
-
-    expect(getPublicOAuthRateLimitIdentifier(req, "introspect")).toBe(
-      "oauth-public:introspect:198.51.100.4",
-    );
-    expect(getPublicOAuthRateLimitIdentifier(req, "revoke")).toBe(
-      "oauth-public:revoke:198.51.100.4",
-    );
-  });
-
   it("walks req.ip then the socket address then the literal when the edge header is absent", () => {
-    expect(
-      getPublicOAuthRateLimitIdentifier(makeReq({ ip: "10.0.0.5" }), "revoke"),
-    ).toBe("oauth-public:revoke:10.0.0.5");
+    expect(getPublicOAuthRateLimitIdentifier(makeReq({ ip: "10.0.0.5" }))).toBe(
+      "oauth-public:revoke:10.0.0.5",
+    );
     expect(
       getPublicOAuthRateLimitIdentifier(
         makeReq({ remoteAddress: "192.0.2.11" }),
-        "revoke",
       ),
     ).toBe("oauth-public:revoke:192.0.2.11");
-    expect(getPublicOAuthRateLimitIdentifier(makeReq({}), "revoke")).toBe(
+    expect(getPublicOAuthRateLimitIdentifier(makeReq({}))).toBe(
       "oauth-public:revoke:unknown",
     );
   });
@@ -307,9 +289,8 @@ describe("getPublicOAuthRateLimitIdentifier", () => {
       expect(
         getPublicOAuthRateLimitIdentifier(
           makeReq({ headers: { "cf-connecting-ip": blank }, ip: "10.0.0.5" }),
-          "introspect",
         ),
-      ).toBe("oauth-public:introspect:10.0.0.5");
+      ).toBe("oauth-public:revoke:10.0.0.5");
     }
   });
 });

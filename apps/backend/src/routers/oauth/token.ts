@@ -2,13 +2,11 @@ import { isOAuthClientApproved } from "@repo/zod-types";
 import { createHash, randomUUID } from "crypto";
 import express from "express";
 
-import { CREDENTIAL_NOT_PERMITTED_MESSAGE } from "@/lib/api-key-ip-policy";
 import {
   auditRequestContext,
   credentialFingerprint,
   emit,
 } from "@/lib/audit/audit-emitter";
-import { firstExpiredTokenSighting } from "@/lib/audit/expired-token-gate";
 import {
   authRateLimiter,
   getPublicOAuthRateLimitIdentifier,
@@ -23,7 +21,6 @@ import type {
 } from "../../db/repositories/oauth-user-lock";
 import { isCimdRowBlocked } from "./cimd-config";
 import { CLIENT_NOT_APPROVED_ERROR } from "./client-not-approved-page";
-import { requireIntrospectionCredential } from "./introspection-auth";
 import {
   generateSecureAccessToken,
   generateSecureRefreshToken,
@@ -191,7 +188,7 @@ export function s256Challenge(verifier: string): string {
 //
 // SECRETS DISCIPLINE: the access token's LAST FOUR CHARACTERS only, and nothing
 // else credential-shaped. Four characters are enough to tie an issued token to a
-// later introspect/revoke line while being useless to an attacker who reads the
+// later revoke line while being useless to an attacker who reads the
 // log. Full access tokens, refresh tokens, authorization codes, and client
 // secrets are never logged at any level.
 function lastFour(secret: string): string {
@@ -1575,40 +1572,25 @@ function isoOrNull(value: Date | null | undefined): string | null {
 
 /**
  * Record a lifecycle event for a credential that ACTUALLY EXISTS — issued,
- * refreshed, introspected, revoked, or REJECTED AND DESTROYED.
+ * refreshed, revoked, or REJECTED AND DESTROYED.
  *
  * WHAT IS AND IS NOT EMITTED HERE, because /oauth/revoke is unauthenticated
- * and `audit_log` has no prune path. The two public endpoints carry a
- * FAILURE-only limiter (see isPublicOAuthEndpointLimited below), which bounds
- * unresolvable-token spam but deliberately does NOT bound the success paths —
- * so every "is this branch replayable?" judgement below still stands
- * unchanged:
+ * and `audit_log` has no prune path. It carries a FAILURE-only limiter (see
+ * isPublicOAuthEndpointLimited below), which bounds unresolvable-token spam
+ * but deliberately does NOT bound the success paths — so every "is this branch
+ * replayable?" judgement below still stands unchanged:
  *
- *  - UNKNOWN token, either endpoint: NOTHING. One anonymous request would
+ *  - UNKNOWN token on /oauth/revoke: NOTHING. One anonymous request would
  *    equal one permanent INSERT recording a string the caller invented, and
  *    RFC 7009 requires /oauth/revoke to answer 200 to garbage, so the flood is
  *    not even distinguishable at the wire.
  *  - REVOKE of a real token: emitted. It is self-limiting — revocation
  *    DELETES the row, so a replay of the same token finds nothing and writes
  *    nothing. One row per credential killed, which is the forensic record.
- *  - INTROSPECT reporting ACTIVE: deliberately NOT emitted. Introspection does
- *    not consume the token, so unlike revoke it is unbounded: whoever holds
- *    one stolen credential — the 2026-08-13 scenario exactly — can replay it
- *    forever, each replay a permanent row. And the event has little to add:
- *    `oauth.token.issue` already recorded that this credential exists, under
- *    the same fingerprint. The failure-only limiter does not change this: a
- *    caller replaying a REAL token never scores against it, by design, so the
- *    branch is exactly as unbounded as it was. Bounding the ROW COUNT needs a
- *    prune path on `audit_log`, not a limiter on the endpoint.
- *  - INTROSPECT reporting INACTIVE because the ACCOUNT IS DISABLED: emitted.
- *    That one is bounded by the same argument in reverse — it requires a real
- *    token belonging to a locked-out account, i.e. a credential an
- *    administrator has already acted against, and a relying party still asking
- *    about it is exactly what an operator wants to see.
  *  - REVOKE refused because the CLIENT DOES NOT MATCH: emitted, and it is the
- *    highest-signal event either endpoint produces. Same bound as the two
- *    above: it cannot be reached without presenting a REAL, currently-issued
- *    token, and it is rate-limited on top, so it is not replay amplification.
+ *    highest-signal event /oauth/revoke produces. It cannot be reached without
+ *    presenting a REAL, currently-issued token, and it is rate-limited on top,
+ *    so it is not replay amplification.
  *    A caller naming a different client than the token was issued to is not a
  *    confused client.
  *  - REFRESH-TOKEN REUSE that revokes a family (migration 0037): emitted, and
@@ -1647,17 +1629,6 @@ function isoOrNull(value: Date | null | undefined): string | null {
  *    `refresh_token_expires_at` values in `detail` are for: they date the chain
  *    that just ended, and the destroyed row's `access_token_sha256` joins this
  *    row to the `oauth.token.issue` row that minted it.
- *  - AN EXPIRED ACCESS TOKEN on /oauth/introspect (and on GET /oauth/userinfo,
- *    from ./userinfo.ts): emitted, but it destroys nothing. The row also holds
- *    the refresh token, which stays usable, and `cleanupExpired` reaps the row
- *    when the whole chain has expired. With no delete there is no destroy bound,
- *    so the emit goes through `firstExpiredTokenSighting`: one row per
- *    credential per process, however often the same token is presented. The
- *    in-memory gate resets on restart, so a token still being presented after a
- *    restart writes one more row.
- *  - AN INTROSPECTION REFUSED BECAUSE THE ACCOUNT IS DISABLED: also destroys
- *    nothing (disable stays reversible), so it goes through the same gate under
- *    its own key: one row per credential per process, not one per request.
  *  - Every OTHER refusal on the grant half of /oauth/token — missing or
  *    mismatched client, bad client secret (on either grant, including the
  *    refresh grant's `OAUTH_REFRESH_CLIENT_AUTH=enforce` refusal), PKCE
@@ -1682,8 +1653,7 @@ function isoOrNull(value: Date | null | undefined): string | null {
  * on a delete that returns a row count, trading the forensic guarantee for a
  * counting one. So the bound is one BURST per real credential, once, where the
  * same burst wrote zero rows before these emitters existed. Bounding it further
- * needs the prune path on `audit_log`, same as the introspect-active case
- * above.
+ * needs a prune path on `audit_log`.
  *
  * A FAILURE ROW REUSES THE VERB OF THE OPERATION IT REFUSED (`oauth.token.issue`
  * for a dead authorization code, `oauth.token.refresh` for a dead refresh
@@ -1701,7 +1671,6 @@ function emitTokenLifecycle(
     action:
       | "oauth.token.issue"
       | "oauth.token.refresh"
-      | "oauth.token.introspect"
       | "oauth.token.revoke"
       | "oauth.token.reuse";
     clientId: string;
@@ -1712,10 +1681,8 @@ function emitTokenLifecycle(
     // for active attacks can filter on distinctly from a plain `failure`.
     outcome: "success" | "failure" | "denied";
     /**
-     * Defaults to 200 because every other caller here answers 200 — including
-     * the refusals, which is the point of RFC 7662's `{active:false}` and RFC
-     * 7009's 200-to-garbage. The client-mismatch refusal is the one that does
-     * not, and a row claiming 200 for a 400 would misreport the only wire fact
+     * Defaults to 200, what a revocation answers. Every refusal passes its own
+     * status: a row claiming 200 for a 400 would misreport the only wire fact
      * the table carries about that request.
      */
     httpStatus?: number;
@@ -1745,7 +1712,7 @@ function emitTokenLifecycle(
 }
 
 /**
- * Failure-only rate limiting for /oauth/introspect and /oauth/revoke.
+ * Failure-only rate limiting for /oauth/revoke.
  *
  * /oauth/revoke takes no credential and cannot: the clients are secretless
  * public PKCE clients, revocation already requires the token value, and
@@ -1754,59 +1721,39 @@ function emitTokenLifecycle(
  * request: a request-count budget would refuse a busy client's legitimate
  * revocations along with everything else from its address.
  *
- * /oauth/introspect now DOES require one (see ./introspection-auth, which
- * carries the RFC 7662 §2.1 reasoning). It keeps this limiter regardless,
- * running ahead of the credential check so that anonymous spraying is bounded
- * by the same budget as unresolvable tokens instead of being free.
- *
  * A caller presenting a token this server issued therefore never scores, no
- * matter how often it asks. Only tokens that resolve to nothing — invented,
- * expired, or presented with a client_id they were not issued to — count.
+ * matter how often it asks. Only requests that resolve to nothing, or that
+ * present a token with a client_id it was not issued to, count.
  *
- * KEYED PER EDGE CLIENT ADDRESS (CF-Connecting-IP), per route; see
+ * KEYED PER EDGE CLIENT ADDRESS (CF-Connecting-IP); see
  * getPublicOAuthRateLimitIdentifier in lib/auth-rate-limiter for the keying,
  * its fallback chain and the tunnel-only-ingress assumption it rests on.
- * `trust proxy` is off, so `req.ip` alone would be one in-container address
- * for every caller, and these routes keyed on it until that function moved to
- * the edge address.
  *
  * THE RESIDUAL, STATED PLAINLY: failure-only makes legitimate traffic
  * incapable of filling a bucket, but a bucket is per source address, so
  * clients sharing one egress address (an office NAT) share its budget, and a
  * client over budget is refused even when it then presents a valid token.
- * That is accepted because the gateway's own traffic no longer arrives here at
- * all: `api-key-oauth.middleware.ts` reads the token row in-process, so no MCP
- * client depends on this endpoint answering. Anything that reintroduces an
- * internal caller must revisit this decision first.
+ * That is accepted because no MCP request depends on this endpoint answering.
  *
  * Split into check and record on purpose: the check runs BEFORE the database
  * lookup, so refusing costs nothing, and `isCurrentlyLimited` is used rather
  * than `isRateLimited` because the latter counts the question it is asked.
  */
-function isPublicOAuthEndpointLimited(
-  req: express.Request,
-  route: "introspect" | "revoke",
-): boolean {
+function isPublicOAuthEndpointLimited(req: express.Request): boolean {
   return authRateLimiter.isCurrentlyLimited(
-    getPublicOAuthRateLimitIdentifier(req, route),
+    getPublicOAuthRateLimitIdentifier(req),
   );
 }
 
-function recordPublicOAuthEndpointFailure(
-  req: express.Request,
-  route: "introspect" | "revoke",
-): void {
-  authRateLimiter.recordFailedAttempt(
-    getPublicOAuthRateLimitIdentifier(req, route),
-  );
+function recordPublicOAuthEndpointFailure(req: express.Request): void {
+  authRateLimiter.recordFailedAttempt(getPublicOAuthRateLimitIdentifier(req));
 }
 
 function sendPublicOAuthEndpointRateLimited(
   res: express.Response,
-  route: "introspect" | "revoke",
 ): express.Response {
   logger.info(
-    `[RATE LIMIT] /oauth/${route} rate limited after repeated unresolvable tokens`,
+    "[RATE LIMIT] /oauth/revoke rate limited after repeated unresolvable tokens",
   );
   return res.status(429).json({
     error: "too_many_requests",
@@ -1815,242 +1762,13 @@ function sendPublicOAuthEndpointRateLimited(
 }
 
 /**
- * OAuth 2.0 Token Introspection Endpoint
- * Allows first-party resource servers to introspect access tokens
- */
-tokenRouter.post("/oauth/introspect", async (req, res) => {
-  try {
-    if (isPublicOAuthEndpointLimited(req, "introspect")) {
-      return sendPublicOAuthEndpointRateLimited(res, "introspect");
-    }
-
-    // RFC 7662 §2.1: this endpoint MUST require authorization, and until now
-    // it required none — an anonymous caller could ask it whether any token
-    // value was live and get back `scope`, `client_id` and `sub`. See
-    // ./introspection-auth for what credential is required, why an API key is
-    // the right one, and why /oauth/revoke is deliberately left public.
-    //
-    // Placed AFTER the limiter check and counted as a failure, so anonymous
-    // requests are bounded by the same per-client budget as unresolvable
-    // tokens rather than being free. The residual is the one already
-    // documented on isPublicOAuthEndpointLimited (clients sharing an egress
-    // address share a budget); it was accepted when no legitimate caller
-    // depended on this route, and gating it does not change who depends on it.
-    const credential = await requireIntrospectionCredential(req);
-    // A real key refused by its IP policy (migration 0041): 403 with the
-    // generic body, and NOT recorded against the failed-lookup limiter, ahead
-    // of the invalid-credential branch below, mirroring the data plane. No
-    // audit row here: the policy module already wrote the throttled one.
-    // A real key whose owner is disabled gets the same answer, for the same
-    // reason (the credential is real, the account behind it is locked out),
-    // matching the data plane's `account_disabled` refusal; the credential
-    // gate has already logged it.
-    if (
-      !credential.ok &&
-      (credential.reason === "ip_not_allowed" ||
-        credential.reason === "account_disabled")
-    ) {
-      return res.status(403).json({
-        error: "access_denied",
-        error_description: CREDENTIAL_NOT_PERMITTED_MESSAGE,
-      });
-    }
-    if (!credential.ok) {
-      recordPublicOAuthEndpointFailure(req, "introspect");
-      logger.info(
-        `[oauth] introspect refused reason=${credential.reason} — RFC 7662 requires an authenticated caller`,
-      );
-      // 401 with a challenge, per RFC 7662 §2.3. No audit row: the request
-      // carries no identity to attribute one to, and an anonymous caller who
-      // can be refused for free must not be able to write to `audit_log`,
-      // which has no prune path.
-      return res
-        .status(401)
-        .set("WWW-Authenticate", 'Bearer realm="oauth-introspection"')
-        .json({
-          error: "invalid_client",
-          error_description:
-            "Token introspection requires a first-party API key",
-        });
-    }
-
-    // Check if body was parsed correctly
-    if (!req.body || typeof req.body !== "object") {
-      recordPublicOAuthEndpointFailure(req, "introspect");
-      return res.status(400).json({
-        error: "invalid_request",
-        error_description: "Request body is missing or malformed",
-      });
-    }
-
-    const { token } = req.body;
-
-    // A non-string `token` (a JSON number, object or array) would otherwise
-    // reach the repository lookup and the `startsWith` below and answer 500.
-    if (typeof token !== "string" || token === "") {
-      recordPublicOAuthEndpointFailure(req, "introspect");
-      return res.status(400).json({
-        error: "invalid_request",
-        error_description: "Missing token parameter",
-      });
-    }
-
-    // Check if token exists and is valid
-    const tokenData = await oauthRepository.getAccessToken(token);
-
-    if (!tokenData || !token.startsWith("mcp_token_")) {
-      recordPublicOAuthEndpointFailure(req, "introspect");
-      return res.json({
-        active: false,
-      });
-    }
-
-    // Check if token has expired
-    if (Date.now() > tokenData.expires_at.getTime()) {
-      // Counted: an expired token is still a token that resolves to nothing,
-      // and a caller replaying one indefinitely is the shape being bounded. A
-      // real client stops presenting it once it refreshes.
-      recordPublicOAuthEndpointFailure(req, "introspect");
-      // The row is left in place: the refresh token stored with it stays
-      // usable, and `cleanupExpired` reaps the row once the whole chain has
-      // expired. Because nothing is deleted any more, a replay would write a
-      // row every time, so the emit is gated to one row per credential per
-      // process (see `firstExpiredTokenSighting`).
-      //
-      // No `httpStatus`: RFC 7662 answers an inactive token with 200 and
-      // `{active:false}`, which is the emitter's default.
-      //
-      // `refresh_token_expires_at` is in the row deliberately: it says how long
-      // the refresh token stored with this access token stays usable.
-      if (
-        firstExpiredTokenSighting(
-          "oauth.token.introspect",
-          credentialFingerprint(token).sha256,
-        )
-      ) {
-        emitTokenLifecycle(req, {
-          action: "oauth.token.introspect",
-          clientId: tokenData.client_id,
-          userId: tokenData.user_id,
-          token,
-          outcome: "failure",
-          detail: {
-            active: false,
-            reason: "access_token_expired",
-            token_type: "access_token",
-            created_at: isoOrNull(tokenData.created_at),
-            expires_at: isoOrNull(tokenData.expires_at),
-            refresh_token_expires_at: isoOrNull(
-              tokenData.refresh_token_expires_at,
-            ),
-          },
-        });
-      }
-      return res.json({
-        active: false,
-      });
-    }
-
-    // `users.disabled` enforcement (migration 0027). Introspection is the
-    // authoritative "is this credential live?" answer a resource server asks
-    // for, and the token row knows nothing about the account behind it — so
-    // without this check a locked-out account's still-unexpired token reports
-    // `active: true` along with its scope, client_id and `sub`. That both
-    // tells a relying party to honour a credential every other plane now
-    // refuses, and confirms to whoever holds the token that the account is
-    // still there.
-    //
-    // `{ active: false }` alone is the correct wire answer rather than an
-    // error: RFC 7662 §2.2 defines `active` as covering a token that has been
-    // revoked or otherwise invalidated by the resource owner, and requires
-    // that no other member be returned for an inactive token.
-    //
-    // The row is deliberately NOT deleted here (contrast the expiry branch
-    // above): disable is a reversible lockout, and deleting would turn it
-    // into a revocation that outlives Enable.
-    //
-    // The check lives in this handler rather than in the introspection helper
-    // `middleware/api-key-oauth.middleware.ts` calls, which stays a pure
-    // token-row lookup — the data plane it feeds does its own isDisabled
-    // check on the resolved identity, and one plane's account policy has no
-    // business hiding inside the other's lookup.
-    //
-    // Deliberately NOT counted against the failure limiter: the credential is
-    // real and was issued by this server, so a relying party asking about it
-    // is a legitimate caller doing the right thing. Counting it would let one
-    // locked-out account's still-running client spend the per-address budget
-    // and refuse everyone sharing its address, which this limiter is shaped
-    // to avoid.
-    if (await usersRepository.isDisabled(tokenData.user_id)) {
-      logger.warn(
-        `[oauth] introspect reported inactive reason=disabled client=${tokenData.client_id} user=${tokenData.user_id}`,
-      );
-      // Like the expired branch, this refusal destroys nothing, so a relying
-      // party that keeps asking about one locked-out account's token would
-      // write a permanent row per request. Same once-per-credential gate, under
-      // its own key so an expired sighting and a disabled sighting of one
-      // credential each get their row. The `logger.warn` above stays per
-      // request. A token whose account is disabled, re-enabled and disabled
-      // again inside one process writes its row once; a restart resets it.
-      if (
-        firstExpiredTokenSighting(
-          "oauth.token.introspect.disabled",
-          credentialFingerprint(token).sha256,
-        )
-      ) {
-        emitTokenLifecycle(req, {
-          action: "oauth.token.introspect",
-          clientId: tokenData.client_id,
-          userId: tokenData.user_id,
-          token,
-          outcome: "failure",
-          detail: { active: false, reason: "disabled" },
-        });
-      }
-      return res.json({
-        active: false,
-      });
-    }
-
-    // No audit row on this branch — see emitTokenLifecycle's header. An
-    // active introspection does not consume the token, so it is the one
-    // outcome in this file an attacker can replay without limit.
-
-    // Token is active, return introspection details
-    res.json({
-      active: true,
-      scope: tokenData.scope,
-      client_id: tokenData.client_id,
-      token_type: "Bearer",
-      exp: Math.floor(tokenData.expires_at.getTime() / 1000),
-      iat: Math.floor(tokenData.created_at.getTime() / 1000),
-      sub: tokenData.user_id,
-    });
-  } catch (error) {
-    logger.error("Error in OAuth introspect endpoint:", describeDbError(error));
-    res.status(500).json({
-      error: "server_error",
-      error_description: "Internal server error",
-    });
-  }
-});
-
-/**
  * OAuth 2.0 Token Revocation Endpoint
  * Allows clients to revoke access tokens or refresh tokens
  *
- * DELIBERATELY UNAUTHENTICATED, and it is the only public OAuth endpoint left
- * that way after `/oauth/introspect` was gated. That asymmetry is a decision,
- * not an oversight, so it is recorded here where the next reviewer will look
- * rather than only in ./introspection-auth.ts.
- *
- * The two endpoints ask opposite questions. Introspection HANDS OUT the answer
- * to "is this credential live, and whose is it?", which RFC 7662 §2.1 says
- * MUST be authorized — it is a validation oracle for a stolen token and a
- * user-id disclosure, and it is replayable. Revocation DESTROYS a credential,
- * and it cannot be reached without already presenting the token value, so an
- * attacker gains nothing they did not already have. Failing in the direction
- * of destroying credentials is the safe direction to fail.
+ * DELIBERATELY UNAUTHENTICATED. Revocation DESTROYS a credential, and it
+ * cannot be reached without already presenting the token value, so an attacker
+ * gains nothing they did not already have. Failing in the direction of
+ * destroying credentials is the safe direction to fail.
  *
  * RFC 7009 §2.1 asks the server to verify the token was issued to the
  * requesting client, and the CLIENT REALITY here is why that cannot become a
@@ -2068,14 +1786,14 @@ tokenRouter.post("/oauth/introspect", async (req, res) => {
  */
 tokenRouter.post("/oauth/revoke", async (req, res) => {
   try {
-    if (isPublicOAuthEndpointLimited(req, "revoke")) {
-      return sendPublicOAuthEndpointRateLimited(res, "revoke");
+    if (isPublicOAuthEndpointLimited(req)) {
+      return sendPublicOAuthEndpointRateLimited(res);
     }
 
     // Check if body was parsed correctly. A JSON array is an object to
     // `typeof` but names no parameters, so it is refused the same way.
     if (!isParameterObject(req.body)) {
-      recordPublicOAuthEndpointFailure(req, "revoke");
+      recordPublicOAuthEndpointFailure(req);
       return res.status(400).json({
         error: "invalid_request",
         error_description: "Request body is missing or malformed",
@@ -2089,7 +1807,7 @@ tokenRouter.post("/oauth/revoke", async (req, res) => {
     // repeat it without limit, writing an error line each time.
     const nonString = firstNonStringParameter(req.body);
     if (nonString) {
-      recordPublicOAuthEndpointFailure(req, "revoke");
+      recordPublicOAuthEndpointFailure(req);
       return refuseNonStringParameter(res, nonString);
     }
 
@@ -2099,7 +1817,7 @@ tokenRouter.post("/oauth/revoke", async (req, res) => {
     };
 
     if (!token) {
-      recordPublicOAuthEndpointFailure(req, "revoke");
+      recordPublicOAuthEndpointFailure(req);
       return res.status(400).json({
         error: "invalid_request",
         error_description: "Missing token parameter",
@@ -2121,7 +1839,7 @@ tokenRouter.post("/oauth/revoke", async (req, res) => {
      *
      * What it does buy is a signal: a caller that names a DIFFERENT client
      * than the token was issued to is not a confused client, and that mismatch
-     * is the highest-value event either of these endpoints produces.
+     * is the highest-value event this endpoint produces.
      */
     const clientMismatch = (tokenClientId: string): boolean =>
       Boolean(client_id) && tokenClientId !== client_id;
@@ -2129,7 +1847,7 @@ tokenRouter.post("/oauth/revoke", async (req, res) => {
     /**
      * Refuse a revocation whose client_id names someone else, loudly.
      *
-     * This branch IS audited, unlike the other refusals on these two endpoints,
+     * This branch IS audited, unlike the other refusals on this endpoint,
      * and the reason is the one that governs every emit decision in this file
      * (see emitTokenLifecycle): replay amplification. An unknown-token refusal
      * records a string the caller invented and can be repeated forever. This
@@ -2143,7 +1861,7 @@ tokenRouter.post("/oauth/revoke", async (req, res) => {
       tokenData: { client_id: string; user_id: string },
       tokenType: "access_token" | "refresh_token",
     ): express.Response => {
-      recordPublicOAuthEndpointFailure(req, "revoke");
+      recordPublicOAuthEndpointFailure(req);
       logger.warn(
         `[oauth] revoke rejected reason=client_mismatch token_client=${tokenData.client_id} presented_client=${JSON.stringify(String(client_id).slice(0, 100))} user=${tokenData.user_id}`,
       );
@@ -2273,7 +1991,7 @@ tokenRouter.post("/oauth/revoke", async (req, res) => {
           // RFC 7009: return success even if token doesn't exist — but count it.
           // The 200 is what makes this endpoint an unauthenticated oracle worth
           // spraying, and a caller whose tokens never resolve is not a client.
-          recordPublicOAuthEndpointFailure(req, "revoke");
+          recordPublicOAuthEndpointFailure(req);
         }
       }
     }

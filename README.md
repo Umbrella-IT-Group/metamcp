@@ -101,7 +101,7 @@ Grouped by the property they defend. Every entry maps to one or more fork PRs do
 - **Ownership invariant**: an owner of `null` is public. A public namespace mounts only public servers, and a public endpoint serves only a public namespace. Every write that could break it judges it again on locked rows inside its own transaction: a server's owner change is refused while a public namespace mounts the server, a namespace's owner change is refused when it would leave a private server in a public namespace (with or without `mcpServerUuids` in the request) or put a private namespace behind a public endpoint, and a namespace create or edit, an endpoint create or move, judges the servers or the namespace it names. Two competing writes are judged one after the other, so the one that commits second is refused on what the first committed. A server's owner and the caller's ownership are read from the row as locked, so an owner another writer set meanwhile is never written back. A change of a server's URL or type deletes its stored upstream OAuth session in the same transaction.
 - **Per-namespace tool policy**: each namespace is either `allow_all` (the default: a tool with no curation row is served, so a tool added to a server later appears there without review) or `allowlist` (only tools switched on in the namespace are listed or callable, so a new tool stays hidden until an administrator switches it on). Set with the admin-only `namespaces.setToolPolicy` (audited as `namespace.tool_policy`; also a switch on the namespace page) and returned as `tool_policy` on every namespace response. A tools refresh in an allowlist namespace records new tools switched off and never changes an existing tool's state. Saving a namespace's server list reconciles rows: rows of servers that left the list are deleted (by a person's save; an admin-plane key's save keeps them, see "Topology rules for admin-plane keys"), retained tool and server rows keep their status, overrides and identity, and new tool rows start ACTIVE under `allow_all` and INACTIVE under `allowlist` ([#212](https://github.com/Umbrella-IT-Group/metamcp/pull/212)). Ships inert: every existing namespace is `allow_all`, and setting it back is the rollback.
 - **Endpoint access groups** — named groups that decide which people may reach which endpoints, by OAuth sign-in or through an API key they own, so publishing one connector per business system no longer means publishing all of them to everyone who can log in or holds a key. See [Access groups](#access-groups).
-- **API-key IP allowlists**: per-key or global CIDR lists in audit or enforce mode, checked on the data plane, token introspection and the admin-plane bearer. OAuth is never affected. See [API-key IP allowlists](#api-key-ip-allowlists).
+- **API-key IP allowlists**: per-key or global CIDR lists in audit or enforce mode, checked on the data plane and the admin-plane bearer. OAuth is never affected. See [API-key IP allowlists](#api-key-ip-allowlists).
 
 ### Observability
 
@@ -161,8 +161,8 @@ across the management and OAuth surfaces:
   per client IP, which also bounds how fast the append-only audit log can be filled with failed
   logins. SSO, callbacks, session reads and sign-out are deliberately not capped. See
   [Sign-in rate limiting](#sign-in-rate-limiting).
-- **Hardened OAuth surface** — allowlisted redirect URIs at authorize time, authenticated token
-  introspection, and consent protection on the authorize flow.
+- **Hardened OAuth surface** — allowlisted redirect URIs at authorize time and consent protection
+  on the authorize flow.
 - **Bound M365 refresh-token envelopes, with safe rotation.** A user's stored Microsoft 365
   refresh token can be sealed so the ciphertext only opens in that user's own row
   (`M365_ENVELOPE_WRITE_VERSION=2` with strict off binds existing rows at boot; once the boot
@@ -690,9 +690,9 @@ Each key either has its own list (`api_keys.allowed_cidrs`) with its own mode, o
 | `audit` | the request is served and a throttled `apikey.ip.would_deny` audit row is written |
 | `enforce` | the request is refused with `403` and the same generic message other credential refusals use, and a throttled `apikey.ip.denied` audit row is written |
 
-Both rows carry `detail.reason = "api_key_ip_not_allowed"`, the surface (`data_plane`, `oauth_introspect` or `admin_plane`), the policy source (`key` or `global`) and why the address failed (`not_in_list`, `missing`, `unparsable`). Rows are throttled to one per key and address per ten minutes, plus a per-key budget per window, with the suppressed counts carried on the next row, so a refused caller cannot flood the append-only audit table.
+Both rows carry `detail.reason = "api_key_ip_not_allowed"`, the surface (`data_plane` or `admin_plane`), the policy source (`key` or `global`) and why the address failed (`not_in_list`, `missing`, `unparsable`). Rows are throttled to one per key and address per ten minutes, plus a per-key budget per window, with the suppressed counts carried on the next row, so a refused caller cannot flood the append-only audit table.
 
-Where it is checked: inside both key validators, so it covers the data plane (`/metamcp/*`, both API-key branches), `POST /oauth/introspect` and the admin-plane bearer on `/trpc`. The admin UI's `apiKeys.validate` helper deliberately does not check it. The client address is `CF-Connecting-IP` (see the trust note in `middleware/audit-context.middleware.ts`); `X-Forwarded-For` and the socket address are never used. Under `enforce`, a request with no readable address is refused.
+Where it is checked: inside both key validators, so it covers the data plane (`/metamcp/*`, both API-key branches) and the admin-plane bearer on `/trpc`. The admin UI's `apiKeys.validate` helper deliberately does not check it. The client address is `CF-Connecting-IP` (see the trust note in `middleware/audit-context.middleware.ts`); `X-Forwarded-For` and the socket address are never used. Under `enforce`, a request with no readable address is refused.
 
 The one exemption is explicit: a list holding both `0.0.0.0/0` and `::/0` admits any address and also a request with no address, for callers with no stable address such as CI runners.
 

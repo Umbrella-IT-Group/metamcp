@@ -76,46 +76,32 @@ const apiKeysRepository = new ApiKeysRepository();
 /**
  * Validate an OAuth bearer token against the stored token row.
  *
- * THIS USED TO BE AN HTTP CALL TO OUR OWN /oauth/introspect, once per
- * OAuth-authenticated MCP request. Three things were wrong with that, in
- * increasing order of consequence: it spent a whole socket, request parse and
- * JSON round-trip to run a query this process could run directly; it made the
- * data plane depend on the gateway being reachable from inside its own
- * container; and it meant the ONLY realistic traffic on a public,
- * unauthenticated endpoint was our own, which is what made that endpoint
- * impossible to rate-limit without throttling every MCP client on the gateway
- * (`trust proxy` is off, so they all share one `req.ip` bucket). Reading the
- * row here takes the internal traffic off the public endpoint entirely, so
- * bounding it costs legitimate callers nothing. Same query, same repository —
- * `oauthRepository.getAccessToken` is exactly what the introspect handler
- * calls.
+ * Read in-process through `oauthRepository.getAccessToken`, never over HTTP:
+ * the data plane must not depend on the gateway being reachable from inside its
+ * own container.
  *
- * The expiry check is replicated from that handler. The expired row is
- * deliberately NOT deleted here (the introspect and userinfo handlers stopped
- * deleting it too), and the reason is NOT that
+ * An expired row is deliberately NOT deleted here, and the reason is NOT that
  * something else sweeps it — `oauthRepository.cleanupExpired()` deletes a
  * token row only when the refresh token is ALSO expired or null, so a row with
  * a dead 24h access token and a live 365d refresh token is never swept and
  * should not be. The reason is that deleting is WRONG on this path:
- * `deleteAccessToken` removes the whole row, refresh token included, so the
- * old self-call was destroying a client's live refresh token every time it
- * arrived with a just-expired access token — turning a routine "refresh now"
- * into "re-authorize from scratch". A read path must not revoke.
+ * `deleteAccessToken` removes the whole row, refresh token included, so it
+ * would destroy a client's live refresh token every time it arrived with a
+ * just-expired access token — turning a routine "refresh now" into
+ * "re-authorize from scratch". A read path must not revoke.
  *
  * `users.disabled` is deliberately NOT checked here either — see
- * findDisabledIdentity below and the matching note in routers/oauth/token.ts:
- * this stays a pure token-row lookup and the two call sites resolve the
- * account. That is also what makes the refusal HONEST. Through introspection,
- * a disabled account's token came back `active: false`, so the caller was told
- * "invalid_token" and its retries counted against the shared failed-attempt
- * limiter — one locked-out account's still-running connector could 429 every
- * other client behind the same IP. It now reaches the account check and is
- * refused as `account_disabled`, with the audit row that says so.
+ * findDisabledIdentity below: this stays a pure token-row lookup and the two
+ * call sites resolve the account. That is also what makes the refusal HONEST. A
+ * disabled account is refused as `account_disabled`, with the audit row that
+ * says so. Answering "invalid_token" instead would count its retries against
+ * the shared failed-attempt limiter, and one locked-out account's still-running
+ * connector could 429 every other client behind the same IP.
  *
- * TWO ACCEPTED SIDE EFFECTS of that 401 -> 403 move, recorded because they are
- * the price of it and neither is obvious from the diff:
+ * TWO ACCEPTED SIDE EFFECTS of answering 403 rather than 401, recorded because
+ * neither is obvious from the code:
  *
- *  (a) The refusal is now DISTINGUISHABLE. A caller learns that its token is
+ *  (a) The refusal is DISTINGUISHABLE. A caller learns that its token is
  *      real and the account behind it is locked (403) rather than that the
  *      token is simply bad (401) — a small oracle for someone holding a stolen
  *      credential. Accepted: they already hold the credential, `/oauth/token`
@@ -864,7 +850,7 @@ export const authenticateApiKey = async (
 
         if (oauthResult.valid) {
           // `users.disabled` gate (migration 0027) — see findDisabledIdentity.
-          // Introspection deliberately stays a pure token-row lookup, so the
+          // validateOAuthToken stays a pure token-row lookup, so the
           // account check has to happen here, at the call site that turns a
           // token into a caller.
           const disabledUserId = await findDisabledIdentityOf([

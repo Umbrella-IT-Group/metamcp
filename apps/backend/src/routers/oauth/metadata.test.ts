@@ -175,6 +175,19 @@ describe("discovery IS served where OAuth is in use", () => {
     },
   );
 
+  it("advertises revocation, and no userinfo or introspection endpoint", async () => {
+    const server = await dispatch(AUTHORIZATION_SERVER);
+    expect(server.body).toHaveProperty("revocation_endpoint");
+    expect(server.body).not.toHaveProperty("userinfo_endpoint");
+    expect(server.body).not.toHaveProperty("introspection_endpoint");
+
+    const resource = await dispatch(PROTECTED_RESOURCE);
+    expect(resource.body).toHaveProperty("resource_server_capabilities", {
+      token_types_supported: ["Bearer"],
+      revocation_endpoint: "https://mcp.example.test/oauth/revoke",
+    });
+  });
+
   it("still advertises the public base URL, not the internal listener", async () => {
     const resource = await dispatch(PROTECTED_RESOURCE);
     expect(resource.body).toMatchObject({
@@ -308,7 +321,6 @@ describe("discovery IS served where OAuth is in use", () => {
           resource: "https://mcp.example.test/metamcp/claude-connector/mcp",
           authorization_servers: ["https://mcp.example.test/"],
           resource_server_capabilities: {
-            introspection_endpoint: "https://mcp.example.test/oauth/introspect",
             revocation_endpoint: "https://mcp.example.test/oauth/revoke",
           },
         });

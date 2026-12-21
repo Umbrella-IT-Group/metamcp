@@ -112,8 +112,6 @@ const ADVERTISED: Array<["GET" | "POST", string]> = [
   ["POST", "/oauth/register"],
   ["GET", "/oauth/register"],
   ["POST", "/oauth/revoke"],
-  ["POST", "/oauth/introspect"],
-  ["GET", "/oauth/userinfo"],
   ["GET", "/.well-known/oauth-authorization-server"],
   ["GET", "/.well-known/oauth-authorization-server/metamcp/example/mcp"],
   ["GET", "/.well-known/oauth-protected-resource"],
@@ -135,9 +133,6 @@ const MIXED_CASE: Array<["GET" | "POST", string]> = [
   ["POST", "/oauth/Register"],
   ["GET", "/OAUTH/register"],
   ["POST", "/oauth/Revoke"],
-  ["POST", "/oauth/Introspect"],
-  ["GET", "/oauth/UserInfo"],
-  ["GET", "/oauth/USERINFO"],
 ];
 
 describe("OAuth routers are case-sensitive", () => {
@@ -151,6 +146,18 @@ describe("OAuth routers are case-sensitive", () => {
   });
 
   it.each(MIXED_CASE)("answers 404 for %s %s", async (method, path) => {
+    const res = await send(method, path);
+    expect(res.status).toBe(404);
+    expect(res.unrouted).toBe(true);
+  });
+
+  // Token introspection and userinfo are not served: they answer exactly as
+  // any other path under /oauth that no route claims.
+  it.each([
+    ["POST", "/oauth/introspect"],
+    ["GET", "/oauth/userinfo"],
+    ["GET", "/oauth/no-such-route"],
+  ] as const)("serves nothing on %s %s", async (method, path) => {
     const res = await send(method, path);
     expect(res.status).toBe(404);
     expect(res.unrouted).toBe(true);

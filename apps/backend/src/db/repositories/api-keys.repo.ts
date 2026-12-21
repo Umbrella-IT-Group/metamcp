@@ -456,8 +456,8 @@ export class ApiKeysRepository {
    *
    * `ipCheck` is the EXPLICIT opt-in to the key's IP policy (migration 0041).
    * The authenticating call sites pass it (both API-key branches of
-   * authenticateApiKey, and /oauth/introspect); the tRPC `apiKeys.validate`
-   * oracle does not, because it authenticates nothing and has no caller
+   * authenticateApiKey); the tRPC `apiKeys.validate` oracle does not, because
+   * it authenticates nothing and has no caller
    * address to judge. Omitted means the policy is not evaluated at all, which
    * is why it is a separate argument rather than a default: a caller that
    * forgets it gets today's behaviour, never a silent refusal.
@@ -505,10 +505,9 @@ export class ApiKeysRepository {
       // itself is no longer in the table. The presented string is hashed
       // EXACTLY as it arrived — no trimming, no case folding — so the set of
       // credentials that authenticate is byte-for-byte the set the old
-      // `WHERE key = $1` accepted. Callers differ on whitespace handling
-      // (the middleware passes the header raw, the OAuth introspection route
-      // trims it) and that asymmetry is theirs to own; normalising it here
-      // would silently change which padded credentials are accepted.
+      // `WHERE key = $1` accepted. Whitespace handling is the caller's to own
+      // (the middleware passes the header raw); normalising it here would
+      // silently change which padded credentials are accepted.
       .where(eq(apiKeysTable.key_hash, hashApiKey(key)));
 
     if (!apiKey) {
@@ -547,9 +546,8 @@ export class ApiKeysRepository {
     // PLANE SEPARATION (migration 0038), enforced HERE so it holds for every
     // data-plane surface that resolves a key through this ONE validator,
     // present and future, rather than at each call site (the MCP bearer and
-    // X-API-Key branches AND the /oauth/introspect credential gate all funnel
-    // through validateApiKey; patching them one by one would miss the next one
-    // added). A control-plane key is not a data-plane credential: reject it as
+    // X-API-Key branches both funnel through validateApiKey; patching call
+    // sites one by one would miss the next one added). A control-plane key is not a data-plane credential: reject it as
     // not-valid so every caller's existing `if (result.valid)` refuses it, and
     // return `admin_plane: true` + the key_uuid so the two MCP branches can
     // emit the distinct `admin_plane_key_on_data_plane` denial. Deliberately

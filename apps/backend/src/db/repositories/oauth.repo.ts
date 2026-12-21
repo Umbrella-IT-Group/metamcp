@@ -579,7 +579,7 @@ export class OAuthRepository {
   // exactly as the old exact-value lookup matched. The returned row's
   // `access_token` is the hash; a caller holding the row (rotation) deletes it
   // through deleteAccessTokenByHash, while a caller holding the plaintext
-  // (introspection, userinfo) deletes through deleteAccessToken.
+  // (revocation) deletes through deleteAccessToken.
   async getAccessToken(
     token: string,
     executor: OAuthDbExecutor = db,
@@ -630,8 +630,8 @@ export class OAuthRepository {
     });
   }
 
-  // Delete by the PLAINTEXT token (introspection revoke, userinfo expiry
-  // cleanup): hashes to match the stored digest, mirroring getAccessToken.
+  // Delete by the PLAINTEXT token (revocation): hashes to match the stored
+  // digest, mirroring getAccessToken.
   //
   // Returns how many rows it removed (0 or 1), so /oauth/revoke can tell a
   // revoked row from one that a concurrent refresh rotated away while the

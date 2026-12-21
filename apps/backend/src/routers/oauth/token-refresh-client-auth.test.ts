@@ -74,13 +74,6 @@ vi.mock("../../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-vi.mock("./introspection-auth", () => ({
-  requireIntrospectionCredential: vi.fn(async () => ({
-    ok: true,
-    userId: null,
-  })),
-}));
-
 const ENV = "OAUTH_REFRESH_CLIENT_AUTH";
 const originalEnv = process.env[ENV];
 // Unset for the import, so the boot line below reports the default.

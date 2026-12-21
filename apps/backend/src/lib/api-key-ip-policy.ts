@@ -47,7 +47,7 @@ export const IP_POLICY_MODES = ["off", "audit", "enforce"] as const;
 export type IpPolicyMode = (typeof IP_POLICY_MODES)[number];
 
 /** Which authentication surface asked, recorded on every audit row. */
-export type ApiKeyIpSurface = "data_plane" | "oauth_introspect" | "admin_plane";
+export type ApiKeyIpSurface = "data_plane" | "admin_plane";
 
 /**
  * The explicit opt-in a validator call passes to have the key's IP policy
@@ -63,7 +63,7 @@ export interface ApiKeyIpCheck {
   surface: ApiKeyIpSurface;
   /** Attribution for the audit row (request id, user agent, actor ip). */
   audit: AuditRequestContext;
-  /** What the request was for (an endpoint, an OAuth route, /trpc). */
+  /** What the request was for (an endpoint, /trpc). */
   target?: { type: string; id: string | null; label?: string | null };
 }
 

@@ -19,7 +19,6 @@ import {
 import metadataRouter from "./metadata";
 import registrationRouter from "./registration";
 import tokenRouter from "./token";
-import userinfoRouter from "./userinfo";
 import {
   isOAuthServedPath,
   jsonParsingMiddleware,
@@ -141,6 +140,5 @@ oauthRouter.use(metadataRouter);
 oauthRouter.use(authorizationRouter);
 oauthRouter.use(tokenRouter);
 oauthRouter.use(registrationRouter);
-oauthRouter.use(userinfoRouter);
 
 export default oauthRouter;
