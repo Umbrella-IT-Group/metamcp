@@ -21,6 +21,7 @@
  * each test states rows (namespaces, servers, mounts, mappings) and every
  * lookup answers from them the way the database would.
  */
+import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -87,6 +88,24 @@ const listNames = async (
     async () => ({ tools: names.map(toolNamed) }),
   )(listRequest, context);
   return tools.map((tool) => tool.name).sort();
+};
+
+/** A listing that judged no tool because a read failed: an error, never []. */
+const expectListingUnreadable = async (names?: string[]) => {
+  const failure = (await listNames(names).catch(
+    (error: unknown) => error,
+  )) as McpError;
+  expect(failure).toBeInstanceOf(McpError);
+  expect(failure.code).toBe(-32603);
+  expect(failure.data).toEqual({
+    code: "backend_unavailable",
+    reason: "tool_policy_lookup_failed",
+    servers: [],
+    retryable: true,
+  });
+  expect(failure.message).toContain("not the same as an empty tool list");
+  // The database's own words stay in the log.
+  expect(failure.message).not.toMatch(/fake db|query failed/i);
 };
 
 const callTool = async (name: string = TOOL_NAME, cacheEnabled = false) => {
@@ -326,10 +345,10 @@ describe("fail closed (operator decision 2026-09-02)", () => {
     );
   });
 
-  it("excludes and denies when the server lookup errors", async () => {
+  it("lists nothing, as an error, and denies when the server lookup errors", async () => {
     curate("allow_all");
     state.failOn = { servers: true };
-    expect(await listNames()).toEqual([]);
+    await expectListingUnreadable();
     const { handler, text } = await callTool();
     expect(handler).not.toHaveBeenCalled();
     expect(text).toBe(
@@ -337,10 +356,10 @@ describe("fail closed (operator decision 2026-09-02)", () => {
     );
   });
 
-  it("excludes and denies when the tool-status query errors", async () => {
+  it("lists nothing, as an error, and denies when the tool-status query errors", async () => {
     curate("allow_all", [{ tool: "mytool", status: "ACTIVE" }]);
     state.failOn = { mappings: true };
-    expect(await listNames()).toEqual([]);
+    await expectListingUnreadable();
     const { handler, text } = await callTool();
     expect(handler).not.toHaveBeenCalled();
     expect(text).toBe(
@@ -348,11 +367,11 @@ describe("fail closed (operator decision 2026-09-02)", () => {
     );
   });
 
-  it("serves nothing and denies when the policy query errors", async () => {
+  it("lists nothing, as an error, and denies when the policy query errors", async () => {
     curate("allow_all", [{ tool: "mytool", status: "ACTIVE" }]);
     state.failOn = { namespaces: true };
     // Even an unprefixed name: without the policy no tool can be judged.
-    expect(await listNames([TOOL_NAME, "bare"])).toEqual([]);
+    await expectListingUnreadable([TOOL_NAME, "bare"]);
     const { handler, text } = await callTool();
     expect(handler).not.toHaveBeenCalled();
     expect(text).toBe(
@@ -360,11 +379,33 @@ describe("fail closed (operator decision 2026-09-02)", () => {
     );
   });
 
-  it("serves nothing and denies when the namespace row does not exist", async () => {
+  it("lists nothing, as an error, and denies when the namespace row does not exist", async () => {
     curate("allow_all", [{ tool: "mytool", status: "ACTIVE" }]);
     state.namespaces = [];
-    expect(await listNames()).toEqual([]);
+    await expectListingUnreadable();
     expect((await callTool()).handler).not.toHaveBeenCalled();
+  });
+
+  it("still lists the tools it could judge when only some reads fail", async () => {
+    curate("allow_all", [
+      { tool: "mytool", status: "ACTIVE" },
+      { tool: "other", status: "ACTIVE" },
+    ]);
+    let failed = false;
+    state.beforeQueryResult = async (query) => {
+      if (query.table === "mappings" && !failed) {
+        failed = true;
+        throw new Error("boom");
+      }
+    };
+    const names = await listNames([TOOL_NAME, "srv__other"]);
+    expect(failed).toBe(true);
+    expect(names).toHaveLength(1);
+  });
+
+  it("answers an empty list, not an error, when every tool was judged and refused", async () => {
+    curate("allowlist", [{ tool: "mytool", status: "INACTIVE" }]);
+    expect(await listNames([TOOL_NAME, "srv__other"])).toEqual([]);
   });
 });
 
