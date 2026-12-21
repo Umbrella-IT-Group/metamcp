@@ -195,8 +195,8 @@ export const GetEndpointAccessResponseSchema = z.object({
  * Every endpoint on the gateway, reduced to what the mapping picker needs.
  *
  * Three columns rather than the endpoint row, because the endpoint row also
- * carries the namespace binding, the rate-limit configuration and the whole
- * auth posture, and a picker needs none of it. Narrower query, narrower
+ * carries the namespace binding and the whole auth posture, and a picker needs
+ * none of it. Narrower query, narrower
  * disclosure — and this one is admin-only for exactly that reason.
  */
 export const ListEndpointOptionsResponseSchema = z.object({

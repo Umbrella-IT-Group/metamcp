@@ -260,8 +260,8 @@ const ACTION_CLASSES: Readonly<
     detail.restricted === true ? "change" : "loosen",
   // An update counts as loosening only when its own evidence says it opened
   // the endpoint: a move to another namespace, or an auth flag moved to its
-  // more permissive value (endpointUpdateLoosensAccess). The rename, the
-  // rate-limit edit and a routine re-save of unchanged values are ordinary
+  // more permissive value (endpointUpdateLoosensAccess). The rename and a
+  // routine re-save of unchanged values are ordinary
   // changes, leaving the operator's loosen allowance for changes that open
   // access. A row with no such evidence reads
   // as an ordinary change, unlike the other detail-keyed entries: the rule is

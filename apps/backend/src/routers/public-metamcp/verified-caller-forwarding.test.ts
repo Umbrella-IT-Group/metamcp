@@ -130,13 +130,6 @@ vi.mock("@/middleware/api-key-oauth.middleware", () => ({
     next();
   },
 }));
-vi.mock("@/middleware/rate-limit.middleware", () => ({
-  rateLimitMiddleware: (
-    _req: express.Request,
-    _res: express.Response,
-    next: express.NextFunction,
-  ) => next(),
-}));
 vi.mock("@/lib/metamcp/consumer-identity-resolver", () => ({
   // The real resolver reads the database; this one answers from the table
   // above, for the effective user the request names, as the real one does.

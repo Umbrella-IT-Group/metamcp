@@ -44,17 +44,6 @@ import { topologyRemovalImplementations } from "./topology-removal.impl";
 
 const apiKeysRepository = new ApiKeysRepository();
 
-// Conservative default per-credential tool-call budget applied when a new
-// endpoint enables rate limiting without specifying numbers. In the token-bucket
-// limiter (lib/rate-limit.ts) `max_rate` is the bucket CAPACITY (burst) and
-// `max_rate_seconds` is the REFILL rate in tokens per second, one token per
-// data-plane request, so this is a 600-request burst refilling at ~60/sec
-// (~3600/min) PER CREDENTIAL PER NAMESPACE. That is far above real
-// interactive/agent usage (single-digit requests/sec); it exists to bound a
-// runaway loop, not to shape normal traffic, and operators tune it per endpoint.
-const DEFAULT_ENDPOINT_MAX_RATE = 600;
-const DEFAULT_ENDPOINT_MAX_RATE_SECONDS = 60;
-
 /**
  * A refusal of the endpoint namespace gate (lib/endpoint-namespace-gate) as
  * the coded error the change helpers answer with, after rolling back and
@@ -155,18 +144,6 @@ export const endpointsImplementations = {
       const restricted = input.restricted ?? false;
       const requireScopedApiKey = input.requireScopedApiKey ?? false;
 
-      // A new endpoint gets a per-credential tool-call ceiling by default. When
-      // the flag is on but no budget was supplied, fall back to a conservative
-      // default so "enabled" always means an actually-enforcing limiter: the
-      // token bucket is inert at max_rate 0.
-      const enableMaxRate = input.enableMaxRate ?? true;
-      const maxRate = enableMaxRate
-        ? (input.maxRate ?? DEFAULT_ENDPOINT_MAX_RATE)
-        : input.maxRate;
-      const maxRateSeconds = enableMaxRate
-        ? (input.maxRateSeconds ?? DEFAULT_ENDPOINT_MAX_RATE_SECONDS)
-        : input.maxRateSeconds;
-
       logger.info(input);
 
       // One transaction for every actor (an admin-plane key's also carries its
@@ -232,14 +209,6 @@ export const endpointsImplementations = {
               enable_api_key_auth: enableApiKeyAuth,
               require_scoped_api_key: requireScopedApiKey,
               restricted,
-              enable_max_rate: enableMaxRate,
-              enable_client_max_rate: input.enableClientMaxRate ?? false,
-              max_rate: maxRate,
-              max_rate_seconds: maxRateSeconds,
-              client_max_rate: input.clientMaxRate,
-              client_max_rate_seconds: input.clientMaxRateSeconds,
-              client_max_rate_strategy: input.clientMaxRateStrategy,
-              client_max_rate_strategy_key: input.clientMaxRateStrategyKey,
               enable_oauth: enableOauth,
               use_query_param_auth: input.useQueryParamAuth ?? false,
               user_id: effectiveUserId,
@@ -721,14 +690,6 @@ export const endpointsImplementations = {
               namespace_uuid: input.namespaceUuid,
               enable_api_key_auth: input.enableApiKeyAuth,
               require_scoped_api_key: requireScopedApiKey,
-              enable_max_rate: input.enableMaxRate ?? false,
-              enable_client_max_rate: input.enableClientMaxRate ?? false,
-              max_rate: input.maxRate,
-              max_rate_seconds: input.maxRateSeconds,
-              client_max_rate: input.clientMaxRate,
-              client_max_rate_seconds: input.clientMaxRateSeconds,
-              client_max_rate_strategy: input.clientMaxRateStrategy,
-              client_max_rate_strategy_key: input.clientMaxRateStrategyKey,
               enable_oauth: input.enableOauth,
               use_query_param_auth: input.useQueryParamAuth,
             },

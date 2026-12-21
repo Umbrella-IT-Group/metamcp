@@ -4,7 +4,7 @@ import {
   EndpointCreateInput,
   EndpointUpdateInput,
 } from "@repo/zod-types";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../index";
 import { endpointsTable, namespacesTable } from "../schema";
@@ -33,14 +33,6 @@ export class EndpointsRepository {
         // marker stays NULL: such a restriction is never one a key may roll
         // back.
         restricted_at: input.restricted ? sql`clock_timestamp()` : null,
-        enable_max_rate: input.enable_max_rate ?? false,
-        enable_client_max_rate: input.enable_client_max_rate ?? false,
-        max_rate: input.max_rate,
-        client_max_rate: input.client_max_rate,
-        max_rate_seconds: input.max_rate_seconds,
-        client_max_rate_seconds: input.client_max_rate_seconds,
-        client_max_rate_strategy: input.client_max_rate_strategy,
-        client_max_rate_strategy_key: input.client_max_rate_strategy_key,
         enable_oauth: input.enable_oauth ?? false,
         use_query_param_auth: input.use_query_param_auth ?? false,
         user_id: input.user_id,
@@ -64,15 +56,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -94,15 +77,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -133,15 +107,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -185,15 +150,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -216,15 +172,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -247,15 +194,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -292,15 +230,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -326,15 +255,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -371,15 +291,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -417,6 +328,24 @@ export class EndpointsRepository {
     return Boolean(row);
   }
 
+  /**
+   * How many endpoints still have a rate limit switched on from before the
+   * gateway stopped enforcing one. Read once at start, to say so in the log.
+   */
+  async countWithStoredRateLimit(): Promise<number> {
+    const [row] = await db
+      .select({ endpoints: count() })
+      .from(endpointsTable)
+      .where(
+        or(
+          eq(endpointsTable.enable_max_rate, true),
+          eq(endpointsTable.enable_client_max_rate, true),
+        ),
+      );
+
+    return row?.endpoints ?? 0;
+  }
+
   // Find endpoint by name within user scope (for uniqueness checks)
   async findByNameAndUserId(
     name: string,
@@ -431,15 +360,6 @@ export class EndpointsRepository {
         enable_api_key_auth: endpointsTable.enable_api_key_auth,
         require_scoped_api_key: endpointsTable.require_scoped_api_key,
         enable_oauth: endpointsTable.enable_oauth,
-        enable_max_rate: endpointsTable.enable_max_rate,
-        enable_client_max_rate: endpointsTable.enable_client_max_rate,
-        max_rate: endpointsTable.max_rate,
-        client_max_rate: endpointsTable.client_max_rate,
-        max_rate_seconds: endpointsTable.max_rate_seconds,
-        client_max_rate_seconds: endpointsTable.client_max_rate_seconds,
-        client_max_rate_strategy: endpointsTable.client_max_rate_strategy,
-        client_max_rate_strategy_key:
-          endpointsTable.client_max_rate_strategy_key,
         use_query_param_auth: endpointsTable.use_query_param_auth,
         restricted: endpointsTable.restricted,
         created_at: endpointsTable.created_at,
@@ -482,14 +402,6 @@ export class EndpointsRepository {
         enable_api_key_auth: input.enable_api_key_auth,
         require_scoped_api_key: input.require_scoped_api_key,
         enable_oauth: input.enable_oauth,
-        enable_max_rate: input.enable_max_rate,
-        enable_client_max_rate: input.enable_client_max_rate,
-        max_rate: input.max_rate,
-        client_max_rate: input.client_max_rate,
-        max_rate_seconds: input.max_rate_seconds,
-        client_max_rate_seconds: input.client_max_rate_seconds,
-        client_max_rate_strategy: input.client_max_rate_strategy,
-        client_max_rate_strategy_key: input.client_max_rate_strategy_key,
         use_query_param_auth: input.use_query_param_auth,
         user_id: input.user_id,
         updated_at: new Date(),

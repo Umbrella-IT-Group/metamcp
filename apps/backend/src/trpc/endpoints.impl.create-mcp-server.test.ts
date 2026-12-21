@@ -119,8 +119,6 @@ function createInput(overrides: Record<string, unknown> = {}) {
     namespaceUuid: NAMESPACE_UUID,
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
-    enableClientMaxRate: false,
-    enableMaxRate: false,
     enableOauth: true,
     useQueryParamAuth: false,
     createMcpServer: true,

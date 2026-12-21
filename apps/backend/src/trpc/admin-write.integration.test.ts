@@ -387,8 +387,6 @@ describeIfDb(
             {
               name: endpointName,
               namespaceUuid,
-              enableClientMaxRate: false,
-              enableMaxRate: false,
             },
             "mutation",
           ),
@@ -420,8 +418,6 @@ describeIfDb(
               name: endpointName,
               namespaceUuid,
               description: "after the update",
-              enableClientMaxRate: false,
-              enableMaxRate: false,
             },
             "mutation",
           ),

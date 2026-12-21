@@ -23,7 +23,6 @@ import {
   authenticateApiKey,
 } from "@/middleware/api-key-oauth.middleware";
 import { lookupEndpoint } from "@/middleware/lookup-endpoint-middleware";
-import { rateLimitMiddleware } from "@/middleware/rate-limit.middleware";
 import logger from "@/utils/logger";
 
 import { isAdminHealthRequest } from "../../lib/health-upstream";
@@ -1417,7 +1416,6 @@ streamableHttpRouter.get(
   "/:endpoint_name/mcp",
   lookupEndpoint,
   authenticateApiKey,
-  rateLimitMiddleware,
   async (req, res, next) => {
     // const authReq = req as ApiKeyAuthenticatedRequest;
     // const { namespaceUuid, endpointName } = authReq;
@@ -1957,7 +1955,6 @@ streamableHttpRouter.post(
   "/:endpoint_name/mcp",
   lookupEndpoint,
   authenticateApiKey,
-  rateLimitMiddleware,
   // Before admission: a declared oversize must not take a ceiling slot, a
   // pooled instance, a registration or a row, nor trigger lazy recovery.
   refuseDeclaredOversize,
@@ -2450,7 +2447,6 @@ streamableHttpRouter.delete(
   "/:endpoint_name/mcp",
   lookupEndpoint,
   authenticateApiKey,
-  rateLimitMiddleware,
   async (req, res, next) => {
     const authReq = req as ApiKeyAuthenticatedRequest;
     const { namespaceUuid, endpointName } = authReq;

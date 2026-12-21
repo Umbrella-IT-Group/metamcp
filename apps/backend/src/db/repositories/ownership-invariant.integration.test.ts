@@ -133,8 +133,6 @@ const endpointInput = (namespaceUuid: string, userId: string | null) => ({
   enable_api_key_auth: true,
   require_scoped_api_key: false,
   restricted: false,
-  enable_max_rate: false,
-  enable_client_max_rate: false,
   enable_oauth: false,
   use_query_param_auth: false,
 });

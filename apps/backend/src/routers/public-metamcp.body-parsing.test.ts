@@ -84,15 +84,6 @@ vi.mock("./public-metamcp/openapi/handlers", () => ({
 vi.mock("./public-metamcp/openapi/tool-execution", () => ({
   executeToolWithMiddleware: h.execute,
 }));
-// The bridge's tool routes take the endpoint rate limit (routes.ts). Its real
-// module reaches the backend pool and the database; this file is about body
-// parsing, so the limiter passes every request through. The limiter on those
-// routes is pinned in openapi/routes.rate-limit.test.ts.
-vi.mock("../middleware/rate-limit.middleware", () => ({
-  rateLimitMiddleware: (_req: unknown, _res: unknown, next: () => void): void =>
-    next(),
-}));
-
 // The controlled first child. It answers only requests carrying the probe
 // header, and reports whether anything ahead of it parsed the body.
 vi.mock("./public-metamcp/streamable-http", async () => {
@@ -137,14 +128,6 @@ const ENDPOINT = {
   namespace_uuid: "33333333-3333-4333-8333-333333333333",
   enable_api_key_auth: true,
   require_scoped_api_key: false,
-  enable_max_rate: false,
-  enable_client_max_rate: false,
-  max_rate_seconds: null,
-  max_rate: null,
-  client_max_rate: null,
-  client_max_rate_seconds: null,
-  client_max_rate_strategy: null,
-  client_max_rate_strategy_key: null,
   enable_oauth: false,
   use_query_param_auth: false,
   restricted: false,

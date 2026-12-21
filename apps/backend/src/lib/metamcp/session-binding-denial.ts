@@ -96,9 +96,8 @@ export function extractPresentedCredential(
  * permanent — and this is a row a REFUSED caller controls the rate of. A
  * connector retrying a session id it no longer owns, or an attacker walking
  * ids, would otherwise write one permanent row per attempt at whatever rate it
- * can open sockets. `rateLimitMiddleware` is not a backstop here: both limiters
- * in `lib/rate-limit` engage only once the endpoint carries `max_rate` /
- * `client_max_rate`, which most do not.
+ * can open sockets. Nothing else bounds that rate: the credential is valid, so
+ * the failed-attempt limiter never counts these refusals.
  *
  * Suppressed attempts are COUNTED and the count rides on the next row written,
  * so "refused once" and "refused 40,000 times in a minute" stay
