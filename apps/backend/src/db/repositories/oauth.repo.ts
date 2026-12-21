@@ -168,6 +168,24 @@ export class OAuthRepository {
     }));
   }
 
+  // The source address of one self-registration, from the same audit row
+  // listClients reads it from, for the consent screen.
+  async getRegistrationIp(clientId: string): Promise<string | null> {
+    const rows = await db
+      .select({ actor_ip: auditLogTable.actor_ip })
+      .from(auditLogTable)
+      .where(
+        and(
+          eq(auditLogTable.action, "oauth.dcr.register"),
+          eq(auditLogTable.outcome, "success"),
+          eq(auditLogTable.target_id, clientId),
+        ),
+      )
+      .orderBy(auditLogTable.occurred_at)
+      .limit(1);
+    return rows[0]?.actor_ip ?? null;
+  }
+
   // ===== Approval decisions (migration 0042) =====
 
   // Approve one PENDING SELF-REGISTERED client. A single conditional UPDATE is

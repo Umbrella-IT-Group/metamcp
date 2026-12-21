@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTranslation, type Translations } from "@/lib/i18n";
 
-import { ConsentDecision } from "./consent-decision";
+import { ConsentDecision, type ConsentInfo } from "./consent-decision";
 
 const LOCALES = ["en"] as const;
 
@@ -31,7 +31,7 @@ const INFO = {
 };
 
 function render(
-  overrides: Partial<typeof INFO> = {},
+  overrides: Partial<ConsentInfo> = {},
   locale: (typeof LOCALES)[number] = "en",
 ) {
   return renderToStaticMarkup(
@@ -100,6 +100,17 @@ describe("consent screen warning", () => {
     );
   });
 
+  it("renders a hostile registration address as text, never as markup", () => {
+    const html = render({
+      registered_seconds_ago: 60,
+      registered_from_ip: `"><img src=x onerror=alert(1)>`,
+      approval: "automatic",
+    });
+
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;");
+  });
+
   it("posts the decision as a plain form with the signed request", () => {
     const html = render();
 
@@ -117,6 +128,11 @@ describe("consent screen warning", () => {
         "auth:consentSuppliedBy",
         "auth:consentActsAsYou",
         "auth:consentNoSharing",
+        "auth:consentErrorPageAddress",
+        "auth:consentRegistered",
+        "auth:consentRegisteredByAdministrator",
+        "auth:consentRegisteredAutomatically",
+        "auth:consentUnknownAddress",
       ]) {
         const text = t(key, { orgName: "Umbrella IT" });
         expect(text).not.toBe(key);
@@ -186,5 +202,96 @@ describe("a client identified by a published metadata document", () => {
   it("leaves the screen exactly as it was for every other client", () => {
     expect(renderWithHost(undefined)).toBe(render());
     expect(render()).not.toContain("Client details published by");
+  });
+});
+
+describe("when and from where a self-registered client registered", () => {
+  const registered = (info: Partial<ConsentInfo>) =>
+    render({
+      registered_seconds_ago: 180,
+      registered_from_ip: "203.0.113.7",
+      approval: "administrator",
+      ...info,
+    });
+
+  /** The registration sentence's own class list and text. */
+  function sentence(html: string) {
+    const match = /<p id="consent-registration" class="([^"]*)">([^<]*)</.exec(
+      html,
+    );
+    return {
+      standsOut: match?.[1]?.includes("bg-destructive/10"),
+      text: match?.[2],
+    };
+  }
+
+  it("says it in one sentence", () => {
+    expect(sentence(registered({ approval: "automatic" })).text).toBe(
+      "Registered 3 minutes ago from 203.0.113.7, approved automatically.",
+    );
+    expect(sentence(registered({})).text).toBe(
+      "Registered 3 minutes ago from 203.0.113.7, approved by an administrator.",
+    );
+    expect(
+      sentence(registered({ approval: null, registered_from_ip: null })).text,
+    ).toBe("Registered 3 minutes ago from an unknown address.");
+  });
+
+  it.each([
+    [0, "0 seconds ago", true],
+    [59, "59 seconds ago", true],
+    [60, "1 minute ago", true],
+    [3599, "59 minutes ago", true],
+    [3600, "1 hour ago", false],
+    [7200, "2 hours ago", false],
+    [86399, "23 hours ago", false],
+    [86400, "1 day ago", false],
+    [3 * 86400 + 5, "3 days ago", false],
+  ])(
+    "at %i seconds reads %s, standing out under one hour",
+    (seconds, age, standsOut) => {
+      const found = sentence(registered({ registered_seconds_ago: seconds }));
+
+      expect(found.text).toContain(`Registered ${age} from`);
+      expect(found.standsOut).toBe(standsOut);
+    },
+  );
+
+  it("stands out however old when no person approved it", () => {
+    const html = registered({
+      registered_seconds_ago: 30 * 86400,
+      approval: "automatic",
+    });
+
+    expect(sentence(html).standsOut).toBe(true);
+  });
+
+  it("is absent for every other client", () => {
+    expect(render()).not.toContain('id="consent-registration"');
+    expect(render()).not.toContain("Registered ");
+  });
+});
+
+describe("a callback on this machine", () => {
+  const NOTE =
+    "Your browser may show an error page afterwards. Never send its address to anyone; paste it only into a sign-in you started yourself.";
+
+  it.each([
+    "http://localhost:53682/callback",
+    "http://127.0.0.1:53682/callback",
+    "http://[::1]:53682/callback",
+  ])("warns about the error page for %s", (redirect_uri) => {
+    const html = render({ redirect_uri });
+
+    const warningAt = html.indexOf('id="consent-warning"');
+    expect(html.slice(warningAt, html.indexOf("<form"))).toContain(NOTE);
+  });
+
+  it.each([
+    "https://claude.ai/api/mcp/auth_callback",
+    "http://localhost.example.com/callback",
+    "not a url",
+  ])("says nothing about it for %s", (redirect_uri) => {
+    expect(render({ redirect_uri })).not.toContain(NOTE);
   });
 });

@@ -1,4 +1,6 @@
-import { isOAuthClientApproved } from "@repo/zod-types";
+import { isIP } from "node:net";
+
+import { isOAuthClientApproved, type OAuthClient } from "@repo/zod-types";
 import { randomBytes } from "crypto";
 import express from "express";
 
@@ -616,6 +618,43 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
 });
 
 /**
+ * When, from where and on whose approval a self-registered client exists: what
+ * lets the person at the consent screen refuse a sign-in they did not start.
+ * Display only, so a failed address lookup shows as unknown, never a refusal.
+ */
+async function selfRegistrationFacts(client: OAuthClient) {
+  // Recorded from a request header, so text that is not an address stays off
+  // the consent screen.
+  const registeredFromIp = await oauthRepository
+    .getRegistrationIp(client.client_id)
+    .then((ip) => (ip && isIP(ip) ? ip : null))
+    .catch((error) => {
+      logger.warn(
+        "[oauth] consent info: registration address unavailable:",
+        describeDbError(error),
+      );
+      return null;
+    });
+  return {
+    // An age, not a timestamp: a wrong browser clock cannot make a new
+    // registration look old.
+    registered_seconds_ago: Math.max(
+      0,
+      Math.floor((Date.now() - client.created_at.getTime()) / 1000),
+    ),
+    registered_from_ip: registeredFromIp,
+    // An approval time with no approver is written only by the registration
+    // endpoint itself (policy, or development-only `open` mode). Neither is
+    // set on rows approved by migration 0042.
+    approval: client.approved_by
+      ? "administrator"
+      : client.approved_at
+        ? "automatic"
+        : null,
+  };
+}
+
+/**
  * Consent screen data source.
  *
  * Returns the few fields the consent page shows, and only to the signed-in user
@@ -734,9 +773,14 @@ authorizationRouter.get("/oauth/consent/info", async (req, res) => {
       // client that it cannot say about a self-registered one, and it is
       // all it says: the existing "approve only if you started this
       // connection" warning, the unverified-name note and the full callback
-      // all stay. Other clients return exactly the keys above.
+      // all stay.
       ...(clientData.registration_source === "cimd"
         ? { client_id_host: cimdClientIdHost(clientData.client_id) }
+        : {}),
+      // Only for a self-registered client. Other clients return exactly the
+      // keys above.
+      ...(clientData.registration_source === "dcr"
+        ? await selfRegistrationFacts(clientData)
         : {}),
     });
   } catch (error) {

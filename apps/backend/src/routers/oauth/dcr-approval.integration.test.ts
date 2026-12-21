@@ -213,6 +213,18 @@ describeIfDb(
       return [];
     }
 
+    /** What the consent screen is told about the request authorize signed. */
+    async function consentInfo(authorizeRes: Response) {
+      const { search } = new URL(
+        authorizeRes.headers.get("location") as string,
+      );
+      const res = await fetch(`${base}/oauth/consent/info${search}`, {
+        headers: { cookie: sessionCookie },
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as Record<string, unknown>;
+    }
+
     /** A client row written straight to the table, as psql or a seed would. */
     async function seedClient(fields: {
       client_id: string;
@@ -474,6 +486,11 @@ describeIfDb(
       // PKCE challenge the client is waiting on unchanged.
       const resumed = await authorize(url);
       expect(resumed.status).toBe(302);
+      expect(await consentInfo(resumed)).toMatchObject({
+        registered_seconds_ago: expect.any(Number),
+        registered_from_ip: REGISTER_IP,
+        approval: "administrator",
+      });
       const areq = new URL(
         resumed.headers.get("location") as string,
       ).searchParams.get("areq");
@@ -1055,6 +1072,10 @@ describeIfDb(
         const consent = await authorize(url);
         expect(consent.status).toBe(302);
         expect(consent.headers.get("location")).toContain("areq=");
+        expect(await consentInfo(consent)).toMatchObject({
+          registered_from_ip: INSIDE_IP,
+          approval: "automatic",
+        });
         expect(await grantCounts(clientId)).toEqual({
           codes: 0,
           tokens: 0,
