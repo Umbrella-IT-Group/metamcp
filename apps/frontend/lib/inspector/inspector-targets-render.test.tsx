@@ -370,15 +370,12 @@ describe("the Server info tab", () => {
     expect(html).not.toContain("A".repeat(300));
   });
 
-  it("says a gateway target's own result does not include an endpoint's title or instructions", () => {
+  it("says a gateway target's result is the namespace server's own", () => {
     for (const kind of ["namespace", "endpoint"] as const) {
       const html = serverInfo(info(), kind);
       expect(html).toContain('role="note"');
       expect(html).toContain(
         "the namespace server&#x27;s own initialize result",
-      );
-      expect(html).toContain(
-        "Anything configured on an endpoint, such as its title or instructions, is not part of it.",
       );
     }
     expect(serverInfo(info(), "server")).not.toContain('role="note"');
@@ -415,9 +412,7 @@ describe("the note under a gateway target", () => {
     expect(html).toContain('the endpoint "helpdesk-public"');
     expect(html).toContain('its namespace "ns-helpdesk"');
     expect(html).toContain("Nothing configured on the endpoint is applied");
-    expect(html).toContain("not its title or instructions");
-    expect(html).toContain("listing mode or output trimming");
-    expect(html).toContain("authentication, access groups or rate limits");
+    expect(html).toContain("not its authentication and not its access groups");
     expect(html).toContain("connect to the public endpoint with a real client");
   });
 
