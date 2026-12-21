@@ -11,43 +11,8 @@ import {
   NONCE_HEADER,
 } from "./lib/security-headers";
 
-const locales = ["en", "zh", "ko"];
+const locales = ["en"];
 const defaultLocale = "en";
-
-// Get the preferred locale from the request
-function getLocale(request: NextRequest): string {
-  // Check if there's a locale in the pathname
-  const pathname = request.nextUrl.pathname;
-  const pathnameHasLocale = locales.some(
-    (locale) => pathname.startsWith(`/${locale}/`) || pathname === `/${locale}`,
-  );
-
-  if (pathnameHasLocale) {
-    return pathname.split("/")[1] || defaultLocale;
-  }
-
-  // Check cookies for saved preference first (user's explicit choice)
-  const savedLocale = request.cookies.get("preferred-language")?.value;
-  if (savedLocale && locales.includes(savedLocale)) {
-    return savedLocale;
-  }
-
-  // Check Accept-Language header as fallback
-  const acceptLanguage = request.headers.get("accept-language");
-  if (acceptLanguage) {
-    // Simple language detection - look for zh in accept-language
-    if (acceptLanguage.includes("zh")) {
-      return "zh";
-    }
-
-    // Look for ko in accept-language
-    if (acceptLanguage.includes("ko")) {
-      return "ko";
-    }
-  }
-
-  return defaultLocale;
-}
 
 /**
  * Where to send an unauthenticated request, preserving the QUERY STRING.
@@ -142,8 +107,7 @@ export async function middleware(request: NextRequest) {
     locale = pathname.split("/")[1] || defaultLocale;
     pathnameWithoutLocale = pathname.slice(locale.length + 1) || "/";
   } else {
-    // Redirect to the appropriate locale
-    locale = getLocale(request);
+    // Every page lives under the locale segment
     const newUrl = new URL(`/${locale}${pathname}`, request.url);
     // Preserve query parameters during redirect
     newUrl.search = request.nextUrl.search;

@@ -9,7 +9,7 @@ import { getTranslation, type Translations } from "@/lib/i18n";
 
 import { ConsentDecision } from "./consent-decision";
 
-const LOCALES = ["en", "ko", "zh"] as const;
+const LOCALES = ["en"] as const;
 
 function translatorFor(locale: (typeof LOCALES)[number]) {
   const auth = JSON.parse(

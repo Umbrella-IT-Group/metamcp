@@ -41,15 +41,10 @@ import { trpc } from "@/lib/trpc";
  * looked different from the tail would make an operator second-guess whether
  * they were reading the same thing.
  *
- * EVERY user-visible string here is a literal, deliberately, and it is a
- * deviation from the rest of the page worth naming rather than leaving to be
- * discovered. The page's headings and buttons resolve through `t("logs:…")`
- * against `public/locales/{en,ko,zh}/logs.json`, but its category filter
- * buttons have always been literal English on the same reasoning the live view
- * states: this is an internal admin surface and the operator works in English.
- * Adding half a namespace — English keys with no zh/ko translations, silently
- * falling back — would look translated without being translated. If this
- * surface is ever localised, all three files get the keys in one pass.
+ * EVERY user-visible string here is a literal, deliberately. The page's headings
+ * and buttons resolve through `t("logs:…")`, but its category filter buttons
+ * have always been literal English on the same reasoning the live view states:
+ * this is an internal admin surface and the operator works in English.
  */
 
 const RANGES = [

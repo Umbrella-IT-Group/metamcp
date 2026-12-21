@@ -7,7 +7,6 @@ import {
   ConsentDecision,
   type ConsentInfo,
 } from "@/components/consent-decision";
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useTranslations } from "@/hooks/useTranslations";
 import { getBranding } from "@/lib/branding";
@@ -120,7 +119,6 @@ export default function ConsentPage() {
     <div className="relative min-h-screen flex items-center justify-center px-4">
       <div className="absolute top-4 right-4 flex items-center gap-2">
         <ThemeToggle />
-        <LanguageSwitcher />
       </div>
       <div className="w-full max-w-sm mx-auto flex flex-col justify-center space-y-6">
         <Suspense fallback={<div>Loading...</div>}>

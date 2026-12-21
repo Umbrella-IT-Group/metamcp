@@ -32,7 +32,6 @@ describe("isConsentDocumentPath", () => {
   it("matches the consent document with or without a locale segment", () => {
     expect(isConsentDocumentPath("/consent")).toBe(true);
     expect(isConsentDocumentPath("/en/consent")).toBe(true);
-    expect(isConsentDocumentPath("/zh/consent")).toBe(true);
   });
 
   it("does not match anything else", () => {
