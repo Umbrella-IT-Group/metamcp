@@ -107,13 +107,11 @@ const UNHEALTHY_POOL = {
 const POOL_CONFIG = { maxConnectionsPerServer: 5, maxTotalConnections: 100 };
 
 /**
- * The exact anonymous bodies for the two snapshots: the five fields in their
- * established order. An Uptime Kuma keyword monitor reads this body.
+ * The exact anonymous bodies for the two snapshots. An Uptime Kuma keyword
+ * monitor reads this body.
  */
-const HEALTHY_BYTES =
-  '{"status":"ok","healthy":true,"total_servers":2,"errored_servers":0,"unreachable_servers":0}';
-const UNHEALTHY_BYTES =
-  '{"status":"ok","healthy":false,"total_servers":4,"errored_servers":1,"unreachable_servers":2}';
+const HEALTHY_BYTES = '{"status":"ok","healthy":true}';
+const UNHEALTHY_BYTES = '{"status":"ok","healthy":false}';
 const ERROR_BYTES = '{"status":"error","healthy":false}';
 
 interface Deferred<T> {

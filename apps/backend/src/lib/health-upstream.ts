@@ -22,21 +22,23 @@ import { describeDbError } from "./db-error-summary";
 /** Fields every caller gets, authenticated or not. */
 export interface UpstreamLiveness {
   healthy: boolean;
-  total_servers: number;
-  errored_servers: number;
-  unreachable_servers: number;
 }
 
 /**
  * Fields only an admin gets.
  *
+ * The three counts say how many backends there are and how many are down; an
+ * uptime monitor needs only `healthy`.
  * `servers` enumerates every backend MCP by UUID and name — a map of the
  * estate's integrations. `pool` publishes live connection counts and the
  * configured caps, which is enough to size a resource-exhaustion attempt
- * against the gateway. Both were previously served to anyone who could reach
- * the URL.
+ * against the gateway. All of it was previously served to anyone who could
+ * reach the URL.
  */
 export interface UpstreamAdminDetail {
+  total_servers: number;
+  errored_servers: number;
+  unreachable_servers: number;
   pool: Record<string, unknown>;
   servers: unknown[];
 }
@@ -56,12 +58,12 @@ export function buildUpstreamHealthBody(
   const body: Record<string, unknown> = {
     status: "ok",
     healthy: liveness.healthy,
-    total_servers: liveness.total_servers,
-    errored_servers: liveness.errored_servers,
-    unreachable_servers: liveness.unreachable_servers,
   };
 
   if (detail) {
+    body.total_servers = detail.total_servers;
+    body.errored_servers = detail.errored_servers;
+    body.unreachable_servers = detail.unreachable_servers;
     body.pool = detail.pool;
     body.servers = detail.servers;
   }

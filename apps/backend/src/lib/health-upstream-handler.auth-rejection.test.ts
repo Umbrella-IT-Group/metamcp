@@ -154,7 +154,7 @@ describe("/health/upstream: backend credentials rejection", () => {
     }
   });
 
-  it("serves the same five anonymous fields with or without a rejection", async () => {
+  it("serves the same anonymous fields with or without a rejection", async () => {
     h.getPoolStatus.mockReturnValue({
       ...POOL,
       backendAuthRejections: {
@@ -164,13 +164,7 @@ describe("/health/upstream: backend credentials rejection", () => {
 
     const anonymous = await invoke(createUpstreamHealthHandler());
 
-    expect(Object.keys(anonymous.body)).toEqual([
-      "status",
-      "healthy",
-      "total_servers",
-      "errored_servers",
-      "unreachable_servers",
-    ]);
+    expect(Object.keys(anonymous.body)).toEqual(["status", "healthy"]);
     expect(anonymous.bytes).not.toContain("auth_rejected");
   });
 });
