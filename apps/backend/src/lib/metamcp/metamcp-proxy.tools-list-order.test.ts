@@ -166,14 +166,15 @@ const toolOf = (name: string): Tool => ({
 
 let delays: Delays = {};
 
-async function mountBackends() {
+/** `reportedNames` overrides what a backend calls itself at initialize. */
+async function mountBackends(reportedNames: Record<string, string> = {}) {
   mounted.current = Object.fromEntries(
     BACKENDS.map((b) => [b.uuid, { name: b.name }]),
   );
   const sessions = new Map<string, ConnectedClient>();
   for (const backend of BACKENDS) {
     const server = new Server(
-      { name: backend.name, version: "1.0.0" },
+      { name: reportedNames[backend.uuid] ?? backend.name, version: "1.0.0" },
       { capabilities: { tools: {} } },
     );
     server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -261,6 +262,18 @@ describe("the client-facing tools/list", () => {
 
     expect(names).toHaveLength(allNames.length);
     expect(new Set(names)).toEqual(new Set(allNames));
+  });
+
+  it("leaves out a mounted backend that reports the proxy's own name", async () => {
+    const [self, ...others] = BACKENDS;
+    await mountBackends({ [self.uuid]: "metamcp-unified-ns-1" });
+    delays = delayRuns()[0];
+
+    const names = (await rawList(await consumer())).map((t) => t.name);
+
+    expect(names).toEqual(
+      others.flatMap((b) => b.tools.map((t) => `${b.name}__${t}`)).sort(),
+    );
   });
 });
 
