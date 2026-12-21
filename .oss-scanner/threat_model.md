@@ -31,7 +31,7 @@ The `umbrella` branch is a hardened downstream of `metatool-ai/metamcp` (`main`)
 
 Everything below is reachable from the network.
 
-1. Routes that answer before any gateway session or MCP credential exists, or that run their own authentication: `GET /health`, `/.well-known/*`, `/oauth/authorize`, `/oauth/consent/*`, `/oauth/authorize/decision`, `/oauth/callback`, `/oauth/token`, `/oauth/introspect`, `/oauth/revoke`, `POST /oauth/register`, `/oauth/userinfo`, `/api/auth/*` (sign-in, callbacks, session reads; relayed to better-auth by `routers/auth-relay.ts`), and `/m365/*` (enrollment and callback). Bodies, headers, query strings and the `Origin` header are all attacker-controlled.
+1. Routes that answer before any gateway session or MCP credential exists, or that run their own authentication: `GET /health`, `/.well-known/*`, `/oauth/authorize`, `/oauth/consent/*`, `/oauth/authorize/decision`, `/oauth/callback`, `/oauth/token`, `/oauth/revoke`, `POST /oauth/register`, `/api/auth/*` (sign-in, callbacks, session reads; relayed to better-auth by `routers/auth-relay.ts`), and `/m365/*` (enrollment and callback). Bodies, headers, query strings and the `Origin` header are all attacker-controlled.
 2. The MCP data plane: `/metamcp/:endpoint_name/mcp` (Streamable HTTP), `/sse` and `/message` (legacy SSE), and `/api/*` (an OpenAPI view of the same tools). The endpoint name in the path, the `Mcp-Session-Id` header, the JSON-RPC body and tool arguments are attacker-controlled before authentication succeeds, and tool arguments stay caller-controlled afterwards.
 3. Authenticated management input: tRPC procedures under `/trpc` (session cookie, or an admin-plane bearer key), and the admin-gated `/mcp-proxy/*` routes, which accept a URL and transport settings for the Inspector. Server definitions an administrator stores (URL, command, arguments, environment, headers, bearer token, OpenAPI document) are later used to open outbound connections or start processes.
 4. Upstream MCP server output: tool lists, tool descriptions and schemas, tool results, errors, notifications, progress messages, the `endpoint` event an SSE upstream advertises, redirects, and OAuth metadata. The gateway parses and forwards all of it.
@@ -69,7 +69,7 @@ These are deliberate properties of the `umbrella` branch. A way around any of th
 
 Rank by how directly an anonymous or low-privilege caller can reach them.
 
-1. `apps/backend/src/routers/oauth/`: the authorization server, token endpoint, registration, consent, client metadata documents, userinfo.
+1. `apps/backend/src/routers/oauth/`: the authorization server, token endpoint, registration, consent, client metadata documents.
 2. `apps/backend/src/middleware/api-key-oauth.middleware.ts`, `lib/endpoint-access-control.ts`, `middleware/lookup-endpoint-middleware.ts`: how a request becomes an identity and an endpoint decision.
 3. `apps/backend/src/routers/public-metamcp/` and `lib/metamcp/`: the data plane, session pool, tool routing, the OpenAPI bridge, caller binding, and the credentials forwarded to upstream servers.
 4. `apps/backend/src/trpc/`, `packages/trpc/src/trpc.ts`, `lib/admin-plane-*.ts`: procedure gates, ownership checks, admin-plane scopes and budgets, redaction in serializers.
