@@ -73,11 +73,14 @@ export interface ContentSecurityPolicyOptions {
    */
   formActionSources?: readonly string[];
   /**
-   * Extra `connect-src` sources beyond `'self'`. Only the Inspector's OAuth
-   * callback document passes any (`https:`): its token exchange is a browser
-   * fetch to the upstream server's own authorization server, which is on
-   * another origin by definition. Script, frame, base and form directives stay
-   * exactly as strict there; every other document keeps `connect-src 'self'`.
+   * Extra `connect-src` sources beyond `'self'`. Only the documents of the
+   * Inspector's browser OAuth flow pass any (`https:`): the OAuth callback (its
+   * token exchange) and the pages that start the flow, `mcp-servers` and
+   * `mcp-inspector` (metadata discovery and client registration, see
+   * lib/inspector-connect-src.ts). Each is a browser fetch to the upstream
+   * server's own authorization server, which is on another origin by
+   * definition. Script, frame, base and form directives stay exactly as strict
+   * there; every other document keeps `connect-src 'self'`.
    */
   connectSources?: readonly string[];
 }

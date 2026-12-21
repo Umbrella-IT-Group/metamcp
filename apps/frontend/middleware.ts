@@ -3,6 +3,10 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { consentFormActionSources } from "./lib/consent-form-action";
 import {
+  INSPECTOR_CONNECT_SOURCES,
+  isInspectorPage,
+} from "./lib/inspector-connect-src";
+import {
   isCspOnlyRoute,
   shouldBypassMiddleware,
 } from "./lib/middleware-bypass";
@@ -100,11 +104,16 @@ export async function middleware(request: NextRequest) {
       pathname,
       request.nextUrl.searchParams.get("areq"),
     ),
-    // The Inspector's OAuth callback exchanges the code with the upstream
-    // server's authorization server from the browser, a cross-origin fetch.
-    // That one document may connect to any https origin; everything else
-    // about its policy is the same as every other page.
-    connectSources: isCspOnlyRoute(pathname) ? ["https:"] : undefined,
+    // The Inspector's browser OAuth flow talks to the upstream server's
+    // authorization server cross-origin: the pages that START it (metadata
+    // discovery and client registration, see ./lib/inspector-connect-src) and
+    // the callback that ENDS it (token exchange). Those documents may connect
+    // to any https origin; everything else about their policy is the same as
+    // every other page.
+    connectSources:
+      isCspOnlyRoute(pathname) || isInspectorPage(pathname, locales)
+        ? [...INSPECTOR_CONNECT_SOURCES]
+        : undefined,
   });
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(NONCE_HEADER, nonce);

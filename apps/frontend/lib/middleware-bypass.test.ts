@@ -217,6 +217,43 @@ describe("the middleware body", () => {
     },
   );
 
+  const connectSrcOf = (csp: string | null) =>
+    (csp ?? "")
+      .split(";")
+      .map((d) => d.trim())
+      .find((d) => d.startsWith("connect-src"));
+
+  it.each([
+    "/en/mcp-servers",
+    "/en/mcp-servers/93e10dc7-5e71-4c55-b198-011c577fd84e",
+    "/en/mcp-inspector",
+  ])(
+    "lets the Inspector page %s reach an upstream authorization server",
+    async (url) => {
+      session.value = { user: { id: "u1" } };
+      const csp = (await run(url, "better-auth.session_token=x")).headers.get(
+        "content-security-policy",
+      );
+
+      expect(connectSrcOf(csp)).toBe("connect-src 'self' https:");
+      // Only connect-src widens; script-src stays nonce-only.
+      expect(csp).toContain("script-src 'self' 'nonce-");
+      expect(csp).toContain("form-action 'self'");
+    },
+  );
+
+  it.each(["/en/namespaces/abc", "/en/settings", "/en/mcp-servers-old"])(
+    "keeps connect-src 'self' on the non-Inspector page %s",
+    async (url) => {
+      session.value = { user: { id: "u1" } };
+      const csp = (await run(url, "better-auth.session_token=x")).headers.get(
+        "content-security-policy",
+      );
+
+      expect(connectSrcOf(csp)).toBe("connect-src 'self'");
+    },
+  );
+
   it("sends a signed-out visitor to a dotted page to login, like any page", async () => {
     const response = await run("/en/mcp-servers/a.b");
     expect(session.calls).toBe(1);
