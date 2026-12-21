@@ -19,8 +19,9 @@
  *  - a row that is not a `cimd` row is never resolved or touched;
  *  - a `cimd` row whose allowlist entry is gone is refused at authorize,
  *    consent info and the decision, and mints no code;
- *  - consent info adds the document host for a `cimd` row only, and every
- *    other client returns exactly today's key set.
+ *  - consent info adds the document host for a `cimd` row only and the
+ *    registration facts for a `dcr` row only; every other client returns
+ *    exactly today's key set.
  */
 import type express from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +37,7 @@ vi.mock("@/utils/logger", () => ({ default: h.logger }));
 
 const oauthRepositoryMock = {
   getClient: vi.fn(),
+  getRegistrationIp: vi.fn(),
   setAuthCode: vi.fn(),
   // One signed request mints one code: true means this call took the marker.
   consumeConsentRequest: vi.fn(),
@@ -277,6 +279,7 @@ function row(clientId: string, overrides: Row = {}): Row {
     redirect_uris: [REDIRECT_URI],
     approval_status: "approved",
     registration_source: "cimd",
+    created_at: new Date(T0),
     updated_at: new Date(T0),
     ...overrides,
   };
@@ -310,6 +313,7 @@ beforeEach(() => {
   oauthRepositoryMock.getClient.mockImplementation(
     async (id: string) => rows.get(id) ?? null,
   );
+  oauthRepositoryMock.getRegistrationIp.mockResolvedValue(null);
   oauthRepositoryMock.countCimdClients.mockResolvedValue(0);
   oauthRepositoryMock.upsertCimdClient.mockImplementation(
     async (draft: Row, at: Date) => {
@@ -589,7 +593,7 @@ describe("GET /oauth/consent/info", () => {
     });
   });
 
-  it.each(["admin", "dcr", null])(
+  it.each(["admin", null])(
     "returns exactly today's keys for a %s client",
     async (source) => {
       rows.set(
@@ -607,4 +611,23 @@ describe("GET /oauth/consent/info", () => {
       ]);
     },
   );
+
+  it("adds only the registration facts for a dcr client", async () => {
+    rows.set(
+      "mcp_client_abc",
+      row("mcp_client_abc", { registration_source: "dcr" }),
+    );
+
+    const res = await consentInfo("mcp_client_abc");
+
+    expect(Object.keys(res.body ?? {}).sort()).toEqual([
+      "approval",
+      "client_id",
+      "client_name",
+      "redirect_uri",
+      "registered_from_ip",
+      "registered_seconds_ago",
+      "scope",
+    ]);
+  });
 });

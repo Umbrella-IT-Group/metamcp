@@ -11,7 +11,46 @@ export interface ConsentInfo {
    * that document was fetched from. Absent for every other client.
    */
   client_id_host?: string;
+  /**
+   * Only for a self-registered client: the age of its registration, the address
+   * it registered from, and who approved it. Absent for every other client.
+   */
+  registered_seconds_ago?: number;
+  registered_from_ip?: string | null;
+  approval?: "administrator" | "automatic" | null;
 }
+
+/** "3 minutes ago": whole units, rounded down. */
+function timeAgo(seconds: number): string {
+  const [unit, size] =
+    seconds >= 86400
+      ? (["day", 86400] as const)
+      : seconds >= 3600
+        ? (["hour", 3600] as const)
+        : seconds >= 60
+          ? (["minute", 60] as const)
+          : (["second", 1] as const);
+  return new Intl.RelativeTimeFormat("en").format(
+    -Math.floor(seconds / size),
+    unit,
+  );
+}
+
+/** The hosts the backend's isLoopbackRedirectUri treats as this machine. */
+function isLoopbackCallback(uri: string): boolean {
+  try {
+    return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(uri).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** The registration sentence for each way a client was approved. */
+const REGISTERED_KEYS = {
+  administrator: "auth:consentRegisteredByAdministrator",
+  automatic: "auth:consentRegisteredAutomatically",
+  unknown: "auth:consentRegistered",
+} as const;
 
 export interface ConsentDecisionProps {
   info: ConsentInfo;
@@ -45,6 +84,12 @@ export function ConsentDecision({
   orgName,
   t,
 }: ConsentDecisionProps) {
+  const age = info.registered_seconds_ago;
+  // A registration this new, or one no administrator looked at, is what a
+  // sign-in somebody else started tends to look like.
+  const standsOut =
+    (age !== undefined && age < 3600) || info.approval === "automatic";
+
   return (
     <>
       <div className="space-y-3 rounded-md border p-4 text-sm">
@@ -66,6 +111,22 @@ export function ConsentDecision({
             <p className="text-xs text-muted-foreground break-all">
               {t("auth:consentClientDetailsPublishedBy", {
                 host: info.client_id_host,
+              })}
+            </p>
+          ) : null}
+          {age !== undefined ? (
+            <p
+              id="consent-registration"
+              className={
+                standsOut
+                  ? "rounded-md border border-destructive/40 bg-destructive/10 p-2 font-medium break-words"
+                  : "text-xs text-muted-foreground break-words"
+              }
+            >
+              {t(REGISTERED_KEYS[info.approval ?? "unknown"], {
+                age: timeAgo(age),
+                address:
+                  info.registered_from_ip || t("auth:consentUnknownAddress"),
               })}
             </p>
           ) : null}
@@ -93,6 +154,9 @@ export function ConsentDecision({
         <p>{t("auth:consentSuppliedBy")}</p>
         <p>{t("auth:consentActsAsYou")}</p>
         <p className="font-medium">{t("auth:consentNoSharing", { orgName })}</p>
+        {isLoopbackCallback(info.redirect_uri) ? (
+          <p className="font-medium">{t("auth:consentErrorPageAddress")}</p>
+        ) : null}
       </div>
 
       <form

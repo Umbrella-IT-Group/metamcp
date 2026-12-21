@@ -90,6 +90,14 @@ browser session, never to an admin-plane (CI) key. Each decision is audited
 `oauth.dcr.register` with outcome `denied`, and blocked authorize attempts as
 `oauth.authorize.client_not_approved`.
 
+For a self-registered client the consent screen says how long ago it registered, from which
+address, and whether an administrator or the gateway itself approved it. A registration under
+an hour old, or one approved automatically, is highlighted. The address comes from the
+registration's audit row: it shows as unknown when there is none, and an ingress that does not
+overwrite `CF-Connecting-IP` lets the caller choose it. For a loopback callback the consent
+screen and the code page also say never to copy or send the address of an error page that
+follows.
+
 `OAUTH_DCR_MODE` controls the registration endpoint (see `example.env`):
 
 | Value             | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |

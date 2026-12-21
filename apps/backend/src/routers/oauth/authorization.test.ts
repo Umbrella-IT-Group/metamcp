@@ -25,7 +25,7 @@
  */
 
 import express from "express";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // No env is read at import time, so this static import is safe ahead of the
 // APP_URL / BETTER_AUTH_SECRET setup below. It ties the page assertions to the
@@ -46,6 +46,8 @@ vi.mock("@/utils/logger", () => ({ default: loggerMock }));
 
 const oauthRepositoryMock = {
   getClient: vi.fn(),
+  // Read for the consent screen, only for a self-registered client.
+  getRegistrationIp: vi.fn(),
   setAuthCode: vi.fn(),
   // One signed request mints one code: true means this call took the marker.
   consumeConsentRequest: vi.fn(),
@@ -1475,6 +1477,99 @@ describe("GET /oauth/consent/info", () => {
   });
 });
 
+describe("GET /oauth/consent/info: who registered a self-registered client", () => {
+  const NOW = new Date("2026-03-10T12:00:00Z");
+  const registeredAgo = (seconds: number) =>
+    new Date(NOW.getTime() - seconds * 1000);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    oauthRepositoryMock.getRegistrationIp.mockResolvedValue("203.0.113.7");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function consentInfo(client: Record<string, unknown>) {
+    oauthRepositoryMock.getClient.mockResolvedValue({
+      ...registeredClient(),
+      created_at: registeredAgo(180),
+      approved_by: null,
+      approved_at: null,
+      ...client,
+    });
+    const { areq } = makeAreq();
+    return dispatch({
+      method: "GET",
+      path: "/oauth/consent/info",
+      query: { areq },
+      cookie: SESSION_COOKIE,
+    });
+  }
+
+  const BASE = {
+    client_id: CLIENT_ID,
+    client_name: CLIENT_NAME,
+    redirect_uri: REDIRECT_URI,
+    scope: "mcp",
+  };
+
+  it.each([
+    [
+      "an administrator",
+      { approved_by: "admin-user-id", approved_at: registeredAgo(60) },
+      "administrator",
+    ],
+    [
+      "the registration endpoint itself",
+      { approved_at: registeredAgo(180) },
+      "automatic",
+    ],
+    ["nobody on record", {}, null],
+  ])("adds age, address and approval by %s", async (_who, row, approval) => {
+    const res = await consentInfo({ registration_source: "dcr", ...row });
+
+    // Exactly these, and never the administrator's id.
+    expect(res.body).toEqual({
+      ...BASE,
+      registered_seconds_ago: 180,
+      registered_from_ip: "203.0.113.7",
+      approval,
+    });
+    expect(oauthRepositoryMock.getRegistrationIp).toHaveBeenCalledWith(
+      CLIENT_ID,
+    );
+  });
+
+  it("still describes the request when the address cannot be read", async () => {
+    oauthRepositoryMock.getRegistrationIp.mockRejectedValue(new Error("down"));
+
+    const res = await consentInfo({ registration_source: "dcr" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({
+      ...BASE,
+      registered_seconds_ago: 180,
+      registered_from_ip: null,
+    });
+    expect(loggerMock.warn).toHaveBeenCalled();
+  });
+
+  it.each(["admin", null])(
+    "returns exactly the old keys for a client of source %s",
+    async (source) => {
+      const res = await consentInfo({
+        registration_source: source,
+        approved_at: registeredAgo(60),
+      });
+
+      expect(res.body).toEqual(BASE);
+      expect(oauthRepositoryMock.getRegistrationIp).not.toHaveBeenCalled();
+    },
+  );
+});
+
 // ---------------------------------------------------------------------------
 // 5. A disabled account cannot reach either code-minting path
 // ---------------------------------------------------------------------------
@@ -1810,6 +1905,23 @@ describe("loopback code page — who supplied what, and who asks for the code", 
       if (previous === undefined) delete process.env[ORG_ENV];
       else process.env[ORG_ENV] = previous;
     }
+  });
+
+  it("warns about the error page that may follow, and still hands over the code by itself", async () => {
+    const res = await approveLoopbackAs(CLIENT_NAME);
+    const html = res.sentBody ?? "";
+
+    const warning = html.slice(
+      html.indexOf('id="code-warning"'),
+      html.indexOf("<code>"),
+    );
+    expect(warning).toContain(
+      "Your browser may show an error page afterwards. Never copy or send its address to anyone.",
+    );
+    // Command line clients rely on the page moving on after this delay.
+    expect(html).toContain(
+      "setTimeout(function () { window.location.assign(target); }, 600);",
+    );
   });
 
   it("escapes a hostile client name rather than rendering it", async () => {
