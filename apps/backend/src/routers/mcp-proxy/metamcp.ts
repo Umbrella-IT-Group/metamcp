@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import express from "express";
@@ -149,6 +148,20 @@ metamcpRouter.get("/:uuid/mcp", async (req, res) => {
       res.status(404).end("Session not found");
       return;
     } else {
+      // The event stream is the session's life on this route: a closed or
+      // crashed tab ends the stream while its DELETE may never leave the
+      // browser, and nothing else expires an Inspector session. Only a stream
+      // the transport accepted counts: a second one is refused with 409.
+      res.on("close", () => {
+        if (
+          res.headersSent &&
+          res.statusCode === 200 &&
+          webAppTransports.get(sessionId) === transport
+        ) {
+          logger.info(`MetaMCP event stream closed for session ${sessionId}`);
+          void cleanupSession(sessionId); // never rejects
+        }
+      });
       await transport.handleRequest(req, res);
     }
   } catch (error) {
@@ -227,12 +240,21 @@ metamcpRouter.post("/:uuid/mcp", refuseDeclaredOversize, async (req, res) => {
             // initialize response: cleanup used to be registered here, so the
             // session was torn down as soon as the initialize answer ended and
             // every follow-up request got 404. The session ends on the DELETE
-            // route below, as it does on the single-server route
-            // (./server.ts) and the public endpoint route.
+            // route below, or when its event stream (the GET route) closes.
           } catch (error) {
             logger.error(
               `Error initializing session ${newSessionId}:`,
               describeDbError(error),
+            );
+            // Closed, so the SDK answers the initialize as an unknown session:
+            // a transport nothing is connected to never replies.
+            forgetInspectorSession(newSessionId);
+            webAppTransports.delete(newSessionId);
+            metamcpServers.delete(newSessionId);
+            await closeSessionResources(
+              newSessionId,
+              webAppTransport,
+              mcpServerInstance,
             );
           }
         },
@@ -305,79 +327,6 @@ metamcpRouter.delete("/:uuid/mcp", async (req, res) => {
     }
   } else {
     res.status(400).end("Missing sessionId");
-  }
-});
-
-metamcpRouter.get("/:uuid/sse", async (req, res) => {
-  const namespaceUuid = req.params.uuid;
-  const includeInactiveServers = req.query.includeInactiveServers === "true";
-
-  try {
-    logger.info(
-      `New MetaMCP SSE connection request for namespace ${namespaceUuid}, includeInactiveServers: ${includeInactiveServers}`,
-    );
-
-    const webAppTransport = new SSEServerTransport(
-      `/mcp-proxy/metamcp/${namespaceUuid}/message`,
-      res,
-    );
-    logger.info("Created MetaMCP SSE transport");
-
-    const sessionId = webAppTransport.sessionId;
-
-    // Create MetaMCP server instance with sessionId and includeInactiveServers flag
-    const mcpServerInstance = await createMetaMcpServer(
-      namespaceUuid,
-      sessionId,
-      includeInactiveServers,
-    );
-    logger.info(`Created MetaMCP server instance for session ${sessionId}`);
-
-    // Registered before the maps are filled and before connect() starts the
-    // transport, which sends the endpoint event that carries the id.
-    if (
-      !bindInspectorSession(sessionId, req, () => cleanupSession(sessionId))
-    ) {
-      await closeSessionResources(sessionId, undefined, mcpServerInstance);
-      res.status(500).json(PROXY_ERROR_BODY);
-      return;
-    }
-
-    webAppTransports.set(sessionId, webAppTransport);
-    metamcpServers.set(sessionId, mcpServerInstance);
-
-    // Handle cleanup when connection closes
-    res.on("close", async () => {
-      logger.info(`MetaMCP SSE connection closed for session ${sessionId}`);
-      await cleanupSession(sessionId);
-    });
-
-    await mcpServerInstance.server.connect(webAppTransport);
-  } catch (error) {
-    logger.error("Error in MetaMCP /sse route:", describeDbError(error));
-    res.status(500).json(PROXY_ERROR_BODY);
-  }
-});
-
-metamcpRouter.post("/:uuid/message", async (req, res) => {
-  // const namespaceUuid = req.params.uuid;
-  try {
-    const sessionId = req.query.sessionId;
-    // logger.info(
-    //   `Received POST message for MetaMCP namespace ${namespaceUuid} sessionId ${sessionId}`,
-    // );
-
-    const transport = ownedTransport(req, sessionId) as SSEServerTransport;
-    if (!transport) {
-      res.status(404).end("Session not found");
-      return;
-    }
-    await runWithCallerContext(inspectorCaller(req), () =>
-      transport.handlePostMessage(req, res),
-    );
-  } catch (error) {
-    logger.error("Error in MetaMCP /message route:", describeDbError(error));
-    res.status(500).json(PROXY_ERROR_BODY);
   }
 });
 

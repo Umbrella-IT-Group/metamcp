@@ -2,7 +2,7 @@
  * The Origin policy on `/metamcp/*`, driven end to end over a real loopback
  * socket: the real public router (so the guard's mount position is under test),
  * the real OAuth router (so the "other mounts are exempt" claim is), and stubs
- * only for the four transport sub-routers below the guard. A stub counts its
+ * only for the three sub-routers below the guard. A stub counts its
  * calls, so "the handler was not reached" is an assertion, and it can answer
  * with a chosen status, write a streaming head, or call `res.writeHead` with
  * custom arguments.
@@ -112,7 +112,7 @@ vi.mock("../lib/health-upstream", () => ({
   isAdminHealthRequest: vi.fn().mockResolvedValue(false),
 }));
 
-// The four transport routers, as the real ones declare their routes: explicit
+// The three sub-routers, as the real ones declare their routes: explicit
 // methods per path (so Express answers an OPTIONS itself, with `Allow`), the
 // exact-path liveness route next to the data-plane ones.
 vi.mock("./public-metamcp/streamable-http", async () => {
@@ -121,12 +121,6 @@ vi.mock("./public-metamcp/streamable-http", async () => {
   router.get("/:endpoint_name/mcp", h.stub("mcp.get"));
   router.post("/:endpoint_name/mcp", h.stub("mcp.post"));
   router.delete("/:endpoint_name/mcp", h.stub("mcp.delete"));
-  return { default: router };
-});
-vi.mock("./public-metamcp/sse", async () => {
-  const router = (await import("express")).Router();
-  router.get("/:endpoint_name/sse", h.stub("sse.get"));
-  router.post("/:endpoint_name/message", h.stub("sse.message"));
   return { default: router };
 });
 vi.mock("./public-metamcp/openapi", async () => {

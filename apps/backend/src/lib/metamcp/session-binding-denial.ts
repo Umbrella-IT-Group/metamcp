@@ -1,21 +1,17 @@
 /**
  * The shared refusal surface for a session reuse the ownership guards reject.
  *
- * Both public-endpoint routers refuse the same class of request — a live
+ * The public-endpoint router refuses one class of request — a live
  * `Mcp-Session-Id` presented on an endpoint it does not belong to, or under a
- * credential that did not create it — across four legs: streamable-http's
- * request lookup, its DELETE guard's resident and not-resident branches, and
- * sse's `/message` leg. Every one of them answers 404. This module holds the
- * three things all four need, so a refusal cannot be recorded one way on one
- * leg and another way on the next:
+ * credential that did not create it — across three legs: streamable-http's
+ * request lookup, and its DELETE guard's resident and not-resident branches.
+ * Every one of them answers 404. This module holds the three things all of them
+ * need, so a refusal cannot be recorded one way on one leg and another way on
+ * the next:
  *
  *  - `extractPresentedCredential` — which raw credential this request carried,
  *  - `recordSessionBindingDenial` — whether this refusal gets written down,
  *  - `emitSessionBindingDenial` — the `mcp.auth.denied` envelope itself.
- *
- * It lives under `lib/metamcp/` rather than in either router because sse.ts
- * importing streamable-http.ts would drag in that module's boot side effects
- * (the sweeper, the hydration contract assertion, its session manager).
  */
 
 import type { DatabaseEndpoint } from "@repo/zod-types";

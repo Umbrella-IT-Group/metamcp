@@ -384,7 +384,7 @@ export const endpointsTable = pgTable(
   (table) => [
     index("endpoints_namespace_uuid_idx").on(table.namespace_uuid),
     index("endpoints_user_id_idx").on(table.user_id),
-    // Endpoints must be globally unique because they're used in URLs like /metamcp/[name]/sse
+    // Endpoints must be globally unique because they're used in URLs like /metamcp/[name]/mcp
     unique("endpoints_name_unique").on(table.name),
     sql`CONSTRAINT endpoints_name_url_compatible_check CHECK (
         name ~ '^[a-zA-Z0-9_-]+$'

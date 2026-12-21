@@ -11,11 +11,10 @@ Endpoints serve as the bridge between your internal namespaces and external MCP 
 
 - **Expose namespaces** as public MCP servers
 - **Handle authentication** via API keys
-- **Support multiple transports** (SSE, Streamable HTTP, OpenAPI)
+- **Support multiple transports** (Streamable HTTP, OpenAPI)
 
 <Card title="Example Endpoint URLs" icon="link">
 ```
-https://your-metamcp.com/metamcp/my-endpoint/sse
 https://your-metamcp.com/metamcp/my-endpoint/mcp
 https://your-metamcp.com/metamcp/my-endpoint/api
 https://your-metamcp.com/metamcp/my-endpoint/api/openapi.json
@@ -37,7 +36,6 @@ From the endpoints dashboard, you can:
 
 Each endpoint provides multiple URL formats:
 
-- **SSE**: `/metamcp/{name}/sse`
 - **Streamable HTTP**: `/metamcp/{name}/mcp`
 - **OpenAPI**: `/metamcp/{name}/api`
 - **OpenAPI Schema**: `/metamcp/{name}/api/openapi.json`

@@ -2,8 +2,9 @@
  * Sessions on the Inspector's namespace routes (`/mcp-proxy/metamcp/:uuid`)
  * belong to the signed-in user who opened them.
  *
- *  - The opener's later requests are served, on a Streamable HTTP session and
- *    on an SSE session.
+ *  - The opener's later requests are served.
+ *  - A session ends with its event stream, as well as with its DELETE: a
+ *    closed tab may never send the DELETE, and nothing else expires a session.
  *  - Any other request naming the session (another user, or no user) gets the
  *    answer a session id that was never issued gets on that route, and reaches
  *    nothing. DELETE keeps its existing answers: 200 for any id, cleaning up
@@ -23,6 +24,8 @@
 import type { Server as HttpServer } from "node:http";
 import { inspect } from "node:util";
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -213,34 +216,19 @@ async function initialize(user: string): Promise<string> {
   return sessionId;
 }
 
-/** GET /:uuid/sse: the open stream and the session id its endpoint names. */
-async function openSse(user: string) {
+/** An accepted event stream, left open until the returned function is called. */
+async function openStream(user: string, sessionId: string) {
   const controller = new AbortController();
-  const response = await fetch(`${baseUrl}${BASE}/sse`, {
-    headers: { accept: "text/event-stream", ...userHeader(user) },
-    signal: controller.signal,
-  });
+  const response = await send(
+    "GET",
+    user,
+    sessionId,
+    undefined,
+    controller.signal,
+  );
   expect(response.status).toBe(200);
-  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  while (!text.includes("event: endpoint")) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    text += decoder.decode(value, { stream: true });
-  }
-  const endpoint = /event: endpoint\ndata: (.+)\n/.exec(text)?.[1] ?? "";
-  const sessionId = new URL(endpoint, baseUrl).searchParams.get("sessionId");
-  expect(sessionId).toBeTruthy();
-  return { controller, sessionId: sessionId as string };
+  return () => controller.abort();
 }
-
-const postMessage = (user: string | null, sessionId: string) =>
-  fetch(`${baseUrl}${BASE}/message?${new URLSearchParams({ sessionId })}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...userHeader(user) },
-    body: rpc("tools/list"),
-  });
 
 /** Let a close or cleanup queued behind a finished response run. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
@@ -290,6 +278,8 @@ describe("namespace Streamable HTTP session: who it answers", () => {
     await listed.text();
     expect(created[0].toolListings).toBe(1);
     expect((await getStream(USER_A, sessionId)).status).toBe(200);
+    // Cutting that stream ends the session: let it finish inside this test.
+    await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalled());
   });
 
   it("answers another user's POST like a never-issued id and reaches nothing", async () => {
@@ -445,32 +435,83 @@ describe("namespace Streamable HTTP session: who it answers", () => {
   });
 });
 
-describe("namespace SSE session: who it answers", () => {
-  it("accepts the opener's messages and answers another user's like a never-issued id", async () => {
-    const { controller, sessionId } = await openSse(USER_A);
-    try {
-      const foreign = await answerOf(
-        await postMessage(USER_B, sessionId),
-        sessionId,
-      );
-      const unknown = await answerOf(
-        await postMessage(USER_B, NEVER_ISSUED),
-        NEVER_ISSUED,
-      );
-      expect(foreign.status).toBe(404);
-      expect(foreign).toEqual(unknown);
-      expect(
-        await answerOf(await postMessage(null, sessionId), sessionId),
-      ).toEqual(unknown);
-      await settle();
-      expect(created[0].toolListings).toBe(0);
+describe("namespace session: its event stream", () => {
+  it("releases the session when the stream closes with no DELETE", async () => {
+    const sessionId = await initialize(USER_A);
+    const close = await openStream(USER_A, sessionId);
+    await settle();
+    expect(created[0].cleanup).not.toHaveBeenCalled();
 
-      const own = await postMessage(USER_A, sessionId);
-      expect(own.status).toBe(202);
-      await own.text();
-      await vi.waitFor(() => expect(created[0].toolListings).toBe(1));
+    close();
+
+    await vi.waitFor(() =>
+      expect(mcpServerPool.cleanupSession).toHaveBeenCalledWith(sessionId),
+    );
+    expect(created[0].cleanup).toHaveBeenCalledTimes(1);
+    expect(
+      inspectorSessionBelongsToCaller(sessionId, {
+        user: { id: USER_A },
+      } as never),
+    ).toBe(false);
+    const after = await listTools(USER_A, sessionId);
+    expect(after.status).toBe(404);
+    await after.text();
+  });
+
+  it("releases the session of an SDK client that closes without ending it", async () => {
+    // What the Inspector page does when its tab closes before the DELETE is
+    // sent: the SDK client opens the stream by itself after initialize.
+    let streamStatus: number | undefined;
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`${baseUrl}${BASE}/mcp`),
+      {
+        requestInit: { headers: userHeader(USER_A) },
+        fetch: async (url, init) => {
+          const response = await fetch(url, init);
+          if (init?.method === "GET") streamStatus = response.status;
+          return response;
+        },
+      },
+    );
+    const client = new Client({ name: "inspector", version: "0.0.0" });
+    await client.connect(transport);
+    await client.listTools();
+    await vi.waitFor(() => expect(streamStatus).toBe(200));
+    expect(created[0].cleanup).not.toHaveBeenCalled();
+
+    await client.close();
+
+    await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalledTimes(1));
+  });
+
+  it("a refused second stream ends nothing", async () => {
+    const sessionId = await initialize(USER_A);
+    const close = await openStream(USER_A, sessionId);
+    try {
+      expect((await getStream(USER_A, sessionId)).status).toBe(409);
+      await settle();
+      expect(created[0].cleanup).not.toHaveBeenCalled();
+      const listed = await listTools(USER_A, sessionId);
+      expect(listed.status).toBe(200);
+      await listed.text();
     } finally {
-      controller.abort();
+      close();
+    }
+    await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalled());
+  });
+
+  it("a DELETE with the stream open cleans up once", async () => {
+    const sessionId = await initialize(USER_A);
+    const close = await openStream(USER_A, sessionId);
+    try {
+      const deleted = await send("DELETE", USER_A, sessionId);
+      expect(deleted.status).toBe(200);
+      await deleted.text();
+      await settle();
+      expect(created[0].cleanup).toHaveBeenCalledTimes(1);
+      expect(mcpServerPool.cleanupSession).toHaveBeenCalledTimes(1);
+    } finally {
+      close();
     }
   });
 });
@@ -624,31 +665,6 @@ describe("a namespace open with no signed-in user", () => {
     expect(response.headers.get("mcp-session-id")).toBeNull();
     expect(response.status).toBe(404);
     await response.text();
-    expect(created).toHaveLength(1);
-    expect(created[0].connects).toBe(0);
-    expect(created[0].cleanup).toHaveBeenCalledTimes(1);
-    expect(mcpServerPool.cleanupSession).toHaveBeenCalledWith(createdFor());
-    expect(
-      inspectorSessionBelongsToCaller(createdFor(), {
-        user: { id: USER_A },
-      } as never),
-    ).toBe(false);
-  });
-
-  it("GET /sse issues no session id, closes what it created and does not connect the server", async () => {
-    const response = await fetch(`${baseUrl}${BASE}/sse`, {
-      headers: { accept: "text/event-stream" },
-    });
-
-    // Status first: a usable SSE session's body never ends.
-    expect(response.status).toBe(500);
-    const body = await response.text();
-    expect(body).not.toContain("event: endpoint");
-    expect(JSON.parse(body)).toEqual({
-      error: "internal_server_error",
-      message: "MCP proxy request failed. Check the gateway logs for details.",
-    });
-    await settle();
     expect(created).toHaveLength(1);
     expect(created[0].connects).toBe(0);
     expect(created[0].cleanup).toHaveBeenCalledTimes(1);

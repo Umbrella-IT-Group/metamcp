@@ -158,7 +158,7 @@ export function resolveCallerContext(req: CallerContextSource): CallerContext {
     // Caller-asserted, never verified: carried only so the pooled client can
     // forward it to the backend on THIS request's calls (`asserted-actor.ts`).
     // Every path that enters the store builds its binding here, so the public
-    // Streamable-HTTP and SSE legs and the Inspector all get it from one place.
+    // Streamable-HTTP legs and the Inspector all get it from one place.
     assertedActor: normalizeAssertedActor(req.headers?.[ASSERTED_ACTOR_HEADER]),
   };
 }

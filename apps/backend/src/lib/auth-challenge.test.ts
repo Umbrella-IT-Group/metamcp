@@ -8,7 +8,7 @@
  * `resource_metadata` sits inside a quoted `WWW-Authenticate` parameter, and
  * Node's HTTP parser passes a raw `"` or `\` in the request target through to
  * Express (pinned below over a real socket), so the path is scoped only when
- * it is exactly `/metamcp/<name>/(mcp|sse|api)` in a closed alphabet, and
+ * it is exactly `/metamcp/<name>/(mcp|api)` in a closed alphabet, and
  * every other path gets the unscoped URL every challenge carried before.
  */
 import http from "node:http";
@@ -100,7 +100,7 @@ function comparable(response: FakeResponse) {
 }
 
 describe("MCP OAuth WWW-Authenticate resource metadata", () => {
-  it.each(["mcp", "sse", "api"])(
+  it.each(["mcp", "api"])(
     "points to the exact scoped discovery document for %s",
     (transport) => {
       process.env.APP_URL = "https://mcp.example.test/";
@@ -171,7 +171,8 @@ describe("a request path is scoped only when it is exactly a public MCP resource
   it.each([
     ["a suffix after the transport", "/gpt-personal/mcp/extra"],
     ["a trailing slash", "/gpt-personal/mcp/"],
-    ["the SSE message leg", "/gpt-personal/message"],
+    ["a removed transport", "/gpt-personal/sse"],
+    ["its message leg", "/gpt-personal/message"],
     ["an OpenAPI tool call", "/gpt-personal/api/some_tool"],
     ["an empty name", "//mcp"],
     ["a raw double quote", '/gpt"personal/mcp'],

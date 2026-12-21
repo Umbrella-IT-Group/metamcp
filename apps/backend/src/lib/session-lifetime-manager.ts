@@ -34,7 +34,7 @@ export interface EndpointBinding {
  * The DB-backed recovery path had guarded exactly this since it shipped
  * (`auth_principal` + `auth_method`); the in-memory fast path, which serves
  * every request after the first, had not. See `resolveBoundSession` in
- * `streamable-http.ts` and the message-leg guard in `sse.ts`.
+ * `streamable-http.ts`.
  */
 export interface SessionBinding extends EndpointBinding {
   identity: SessionIdentity;
@@ -67,9 +67,9 @@ export function bindingMatches(
 /**
  * The predicate every IN-MEMORY session lookup funnels through: the request
  * must target the session's endpoint AND present the identity the session was
- * created under. One function so the check cannot drift between the three
- * legs that need it (streamable-http's request lookup and DELETE guard, sse's
- * message leg), which is the same reason `bindingMatches` was extracted.
+ * created under. One function so the check cannot drift between the legs
+ * that need it (streamable-http's request lookup and DELETE guard), which is
+ * the same reason `bindingMatches` was extracted.
  *
  * Callers treat `false` as "no such session" rather than as a distinct
  * refusal: per the MCP Streamable HTTP session model an unknown session id is
@@ -129,7 +129,7 @@ export interface SessionListing {
   endpointName: string;
 }
 
-export interface SessionLifetimeManager<T> {
+interface SessionLifetimeManager<T> {
   addSession(sessionId: string, session: T, binding?: SessionBinding): void;
   removeSession(sessionId: string): void;
   getSession(sessionId: string): T | undefined;

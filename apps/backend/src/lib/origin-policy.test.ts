@@ -317,8 +317,8 @@ describe("route and request classification", () => {
   it.each([
     ["/ep/mcp", "mcp"],
     ["/ep/MCP", "mcp"],
-    ["/ep/sse", "sse"],
-    ["/ep/message", "message"],
+    ["/ep/sse", "other"],
+    ["/ep/message", "other"],
     ["/ep/api/openapi.json", "api"],
     ["/ep/api/some_tool", "api"],
     ["/ep/admin/reset-errors", "admin"],
@@ -438,7 +438,7 @@ describe("decideOriginReport", () => {
       key("https://a.test", { eventClass: "denied" }),
       key("https://a.test", { method: "GET" }),
       key("https://a.test", { mode: "enforce" }),
-      key("https://a.test", { route: "sse" }),
+      key("https://a.test", { route: "api" }),
     ]) {
       expect(decideOriginReport(other, "other").report, other).toBe(true);
     }

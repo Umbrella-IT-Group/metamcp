@@ -16,7 +16,7 @@ import {
   PUBLIC_MCP_TRANSPORTS,
 } from "./public-mcp-resource";
 
-describe("matchPublicMcpResourcePath accepts exactly /metamcp/<name>/(mcp|sse|api)", () => {
+describe("matchPublicMcpResourcePath accepts exactly /metamcp/<name>/(mcp|api)", () => {
   it.each(PUBLIC_MCP_TRANSPORTS)("matches the %s transport", (transport) => {
     expect(
       matchPublicMcpResourcePath(`/metamcp/claude-connector/${transport}`),
@@ -38,10 +38,10 @@ describe("matchPublicMcpResourcePath accepts exactly /metamcp/<name>/(mcp|sse|ap
     // A strict client compares the advertised `resource` with the URL it
     // used, so the spelling is kept; the endpoint lookup needs the decoded
     // name, the same value `req.params.endpoint_name` carries.
-    expect(matchPublicMcpResourcePath("/metamcp/my%20endpoint/sse")).toEqual({
-      path: "/metamcp/my%20endpoint/sse",
+    expect(matchPublicMcpResourcePath("/metamcp/my%20endpoint/mcp")).toEqual({
+      path: "/metamcp/my%20endpoint/mcp",
       name: "my endpoint",
-      transport: "sse",
+      transport: "mcp",
     });
   });
 
@@ -65,7 +65,8 @@ describe("matchPublicMcpResourcePath refuses everything else", () => {
     ["no leading slash", "metamcp/claude-connector/mcp"],
     ["the empty path", ""],
     // Other routes under the mount that are not OAuth resources.
-    ["the SSE message leg", "/metamcp/claude-connector/message"],
+    ["a removed transport", "/metamcp/claude-connector/sse"],
+    ["its message leg", "/metamcp/claude-connector/message"],
     ["an OpenAPI tool call", "/metamcp/claude-connector/api/some_tool"],
     ["the OpenAPI schema", "/metamcp/claude-connector/api/openapi.json"],
     ["an admin route", "/metamcp/claude-connector/admin/error-status"],
@@ -117,7 +118,6 @@ describe("drift guards: the grammar names routes that exist", () => {
 
   it.each([
     ["mcp", "../routers/public-metamcp/streamable-http.ts"],
-    ["sse", "../routers/public-metamcp/sse.ts"],
     ["api", "../routers/public-metamcp/openapi/routes.ts"],
   ])("still serves a public endpoint on /%s", (transport, file) => {
     expect(PUBLIC_MCP_TRANSPORTS).toContain(transport);
@@ -125,6 +125,6 @@ describe("drift guards: the grammar names routes that exist", () => {
   });
 
   it("lists no transport without a route behind it", () => {
-    expect([...PUBLIC_MCP_TRANSPORTS].sort()).toEqual(["api", "mcp", "sse"]);
+    expect([...PUBLIC_MCP_TRANSPORTS].sort()).toEqual(["api", "mcp"]);
   });
 });

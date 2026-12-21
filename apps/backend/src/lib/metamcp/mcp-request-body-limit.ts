@@ -63,9 +63,6 @@ import logger from "@/utils/logger";
  * No environment override: the other body ceilings
  * (DEFAULT_JSON_BODY_LIMIT_BYTES, AUTH_RELAY_BODY_LIMIT, TRPC_BODY_LIMIT,
  * OAUTH_BODY_LIMIT) are constants too.
- *
- * Not covered: the SSE transports (`/sse` + `/message`) read with the SDK's
- * own fixed 4mb limit, which the SDK does not expose as an option.
  */
 export const MCP_REQUEST_BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 

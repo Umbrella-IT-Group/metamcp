@@ -96,7 +96,7 @@ openApiRouter.get(
 
 // Tool execution runs backend code, so both verbs below take the endpoint's
 // configured rate limits after authentication, exactly as the MCP routes do
-// (streamable-http.ts, sse.ts). The limiter keeps its counters per endpoint
+// (streamable-http.ts). The limiter keeps its counters per endpoint
 // namespace and caller, in one process-wide store, so a caller's bridge calls
 // and MCP requests draw on the same budget. A refused call is answered 429
 // (per-client window) or 503 (endpoint bucket) before the handler runs, so the

@@ -10,7 +10,6 @@ import { isAdminHealthRequest } from "../lib/health-upstream";
 import { originPolicyMiddleware } from "../middleware/origin-policy.middleware";
 import adminRouter from "./public-metamcp/admin";
 import { openApiRouter } from "./public-metamcp/openapi";
-import sseRouter from "./public-metamcp/sse";
 import streamableHttpRouter from "./public-metamcp/streamable-http";
 
 const publicEndpointsRouter = express.Router();
@@ -26,8 +25,8 @@ const publicEndpointsRouter = express.Router();
 //
 // Three choices worth keeping:
 //  - It covers GET and HEAD. A guard that skipped them (the shape some
-//    frameworks ship) would exempt the SSE streams and the standalone GET
-//    stream on these routes, which are exactly where a rebound page reads.
+//    frameworks ship) would exempt the standalone GET stream on these
+//    routes, which is exactly where a rebound page reads.
 //  - It is not the SDK's `enableDnsRebindingProtection`, which compares raw
 //    strings, echoes the header into its error text and runs after session
 //    admission, nor the SDK's `Host` validation, which checks a different
@@ -89,8 +88,21 @@ publicEndpointsRouter.use(
 // Use StreamableHTTP router for /mcp routes
 publicEndpointsRouter.use(streamableHttpRouter);
 
-// Use SSE router for /sse and /message routes
-publicEndpointsRouter.use(sseRouter);
+// Old SSE addresses. A client still configured with one is told where to go,
+// the same way for every name: no endpoint lookup, authentication or rate
+// limit, as for any other path this router does not serve, so the answer says
+// nothing about which endpoints exist. Ahead of the admin router, whose body
+// parser would otherwise answer a bad body first.
+publicEndpointsRouter.all(
+  ["/:endpoint_name/sse", "/:endpoint_name/message"],
+  (_req, res) => {
+    res.status(410).json({
+      error: "gone",
+      message:
+        "The SSE transport has been removed. Connect with Streamable HTTP, using the /mcp address of this endpoint.",
+    });
+  },
+);
 
 // Use OpenAPI router for /api and /openapi.json routes
 publicEndpointsRouter.use(openApiRouter);
@@ -113,7 +125,6 @@ export interface PublicEndpointListing {
   namespace: string;
   endpoints: {
     mcp: string;
-    sse: string;
     api: string;
     openapi: string;
   };
@@ -123,8 +134,8 @@ export interface PublicEndpointListing {
  * Assemble the `GET /metamcp/` body. Pass `null` for `listing` to withhold the
  * estate map.
  *
- * That map — every endpoint's name, description, namespace and all four URL
- * forms — is a directory of the integration estate, and this router is
+ * That map — every endpoint's name, description, namespace and every URL
+ * form — is a directory of the integration estate, and this router is
  * unauthenticated, so it was served to anyone who could reach the host. It is
  * the same topology disclosure `/health/upstream` was gated for (`servers[]`
  * there), reachable through a second door. The banner stays public because
@@ -172,7 +183,6 @@ publicEndpointsRouter.get("/", async (req, res) => {
       namespace: endpoint.namespace.name,
       endpoints: {
         mcp: `/metamcp/${endpoint.name}/mcp`,
-        sse: `/metamcp/${endpoint.name}/sse`,
         api: `/metamcp/${endpoint.name}/api`,
         openapi: `/metamcp/${endpoint.name}/api/openapi.json`,
       },

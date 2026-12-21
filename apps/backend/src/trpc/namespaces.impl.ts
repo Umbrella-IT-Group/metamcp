@@ -1002,7 +1002,7 @@ export const namespacesImplementations = {
       //
       // This costs no member workflow: the only producer of this payload is
       // the namespace page's MetaMCP connection, which rides
-      // `/mcp-proxy/metamcp/:uuid/sse` and has been admin-only since that
+      // `/mcp-proxy/metamcp/:uuid/mcp` and has been admin-only since that
       // router's gate (routers/mcp-proxy.ts).
       if (!namespace.user_id && !isAdmin) {
         return {

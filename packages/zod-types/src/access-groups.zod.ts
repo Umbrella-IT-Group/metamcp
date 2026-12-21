@@ -15,7 +15,7 @@ import { z } from "zod";
  * Group names are FREE TEXT, unlike namespace and endpoint names.
  *
  * Those two carry a `^[a-zA-Z0-9_-]+$` constraint because they appear in URLs
- * (`/metamcp/<endpoint>/sse`). A group name never leaves the admin UI and the
+ * (`/metamcp/<endpoint>/mcp`). A group name never leaves the admin UI and the
  * audit `detail`, so the same constraint would buy nothing and would cost the
  * one thing that makes a group list readable at a glance — "Helpdesk Tier 1"
  * rather than "helpdesk-tier-1".

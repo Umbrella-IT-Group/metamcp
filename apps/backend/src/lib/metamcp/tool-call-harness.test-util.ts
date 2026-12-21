@@ -188,9 +188,9 @@ export class DroppableTransport implements Transport {
     this.sent.push(message);
   }
   async close(): Promise<void> {
-    throw new Error("the legacy stream transport is never closed by the SDK");
+    throw new Error("this transport is never closed by the SDK");
   }
-  /** What SSEServerTransport does when the response stream ends. */
+  /** A dropped stream reported through onclose alone. */
   drop(): void {
     this.onclose?.();
   }

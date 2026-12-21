@@ -15,7 +15,7 @@ description: "MCP Aggregator, Orchestrator, Middleware, Gateway in one docker"
 
 <CardGroup cols={2}>
   <Card title="Group & Host MCP Servers" icon="folder-open">
-    Group MCP servers into namespaces, host them as meta-MCPs, and assign public endpoints (SSE or Streamable HTTP) with authentication.
+    Group MCP servers into namespaces, host them as meta-MCPs, and assign public endpoints (Streamable HTTP) with authentication.
   </Card>
   <Card title="Cherry-pick Tools" icon="pointer">
     Pick only the tools you need when remixing MCP servers. Apply pluggable middleware for observability and security.
@@ -98,7 +98,6 @@ Connect MetaMCP to your favorite tools and platforms:
   </Accordion>
 
   <Accordion icon="network" title="Multiple Transport Options">
-    - **SSE (Server-Sent Events)** for MCP backward compatibility and real-time connections
     - **Streamable HTTP** for Streamable HTTP-based MCP communication (now standard remote MCP connection)
     - **OpenAPI endpoints** compatible with clients like Open WebUI
     - **STDIO compatibility** via proxy for local

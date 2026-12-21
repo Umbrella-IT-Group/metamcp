@@ -67,7 +67,7 @@ function buildAuthenticationRequiredBody(
  * `getBaseUrl`, which returns the normalized `APP_URL` (required at boot by
  * `auth.ts`, so its header-derived fallback is not reached by the running
  * server). The path is `matchPublicMcpResourcePath`'s rebuild of
- * `/metamcp/<name>/(mcp|sse|api)`: a name in the RFC 3986 unreserved alphabet
+ * `/metamcp/<name>/(mcp|api)`: a name in the RFC 3986 unreserved alphabet
  * (or percent-encoded) and a literal transport. Raw request text is never
  * interpolated, because this value lands inside the quoted `resource_metadata`
  * parameter of `WWW-Authenticate`, where a `"` from a request path would end
@@ -77,7 +77,7 @@ function buildAuthenticationRequiredBody(
  * Depends on the request URL only, never on whether that endpoint exists or
  * which auth toggles it has: a guessed name and a real endpoint requested at
  * the same URL get the same value. A path that does not match (a trailing
- * slash, `/message`, `/api/<tool>`, an extra segment) keeps the unscoped URL
+ * slash, `/api/<tool>`, an extra segment) keeps the unscoped URL
  * every challenge advertised before, so those clients see no change.
  */
 function resourceMetadataUrl(req: express.Request): string {

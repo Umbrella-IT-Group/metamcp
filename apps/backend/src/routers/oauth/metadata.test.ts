@@ -211,7 +211,7 @@ describe("discovery IS served where OAuth is in use", () => {
     );
   });
 
-  it.each(["mcp", "sse", "api"])(
+  it.each(["mcp", "api"])(
     "advertises the full endpoint resource for %s",
     async (transport) => {
       const suffix = `/metamcp/${OAUTH_ENDPOINT}/${transport}`;
@@ -510,6 +510,7 @@ describe("a path suffix is never reflected into the served resource", () => {
     `/metamcp/${OAUTH_ENDPOINT}/mcp/`,
     `/metamcp/${OAUTH_ENDPOINT}`,
     `/metamcp/${OAUTH_ENDPOINT}/message`,
+    `/metamcp/${OAUTH_ENDPOINT}/sse`,
     `/metamcp/${OAUTH_ENDPOINT}/api/some_tool`,
     `/metamcp/${OAUTH_ENDPOINT}/admin/error-status`,
     `/metamcp/${OAUTH_ENDPOINT}/MCP`,
@@ -562,12 +563,12 @@ describe("a path suffix is never reflected into the served resource", () => {
     // base, the mount, the name as requested and the transport literal.
     // Nothing after the transport can exist to be kept (previous cases).
     const res = await dispatch(
-      `${PROTECTED_RESOURCE}/metamcp/${OAUTH_ENDPOINT}/sse`,
+      `${PROTECTED_RESOURCE}/metamcp/${OAUTH_ENDPOINT}/api`,
     );
 
     expect(res.statusCode).toBe(200);
     expect((res.body as { resource: string }).resource).toBe(
-      `https://mcp.example.test/metamcp/${OAUTH_ENDPOINT}/sse`,
+      `https://mcp.example.test/metamcp/${OAUTH_ENDPOINT}/api`,
     );
   });
 });

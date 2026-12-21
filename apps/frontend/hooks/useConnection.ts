@@ -548,7 +548,7 @@ export function useConnection({
 
         // Handle MetaMCP connections
         if (isMetaMCP) {
-          // For MetaMCP, we use SSE connection to the metamcp proxy endpoint
+          // The gateway's namespace route speaks Streamable HTTP.
           mcpProxyServerUrl = new URL(url, getAppUrl());
           // Add includeInactiveServers as a query parameter
           if (includeInactiveServers) {
@@ -558,17 +558,10 @@ export function useConnection({
             );
           }
           transportOptions = {
-            eventSourceInit: {
-              fetch: (
-                url: string | URL | globalThis.Request,
-                init?: RequestInit,
-              ) =>
-                fetch(url, {
-                  ...init,
-                  headers,
-                  credentials: "include",
-                }),
-            },
+            // The SDK opens the event stream without `requestInit`, so the
+            // session cookie is asked for here as well.
+            fetch: (url: string | URL, init?: RequestInit) =>
+              fetch(url, { ...init, credentials: "include" }),
             requestInit: {
               headers,
               credentials: "include",
@@ -733,9 +726,8 @@ export function useConnection({
 
         let capabilities;
         try {
-          const created = isMetaMCP
-            ? new SSEClientTransport(mcpProxyServerUrl, transportOptions)
-            : transportType === McpServerTypeEnum.enum.STREAMABLE_HTTP
+          const created =
+            transportType === McpServerTypeEnum.enum.STREAMABLE_HTTP
               ? new StreamableHTTPClientTransport(mcpProxyServerUrl, {
                   sessionId: undefined,
                   ...transportOptions,

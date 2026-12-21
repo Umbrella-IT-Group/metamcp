@@ -302,9 +302,7 @@ const sessionManager =
   );
 
 // Register as a source of live-session counts for the per-credential
-// concurrent-session ceiling. The ceiling sums across every registered manager
-// (this one plus the SSE manager), so a credential's session budget spans both
-// transports rather than being per-transport.
+// concurrent-session ceiling, which sums across every registered counter.
 //
 // Registered through a small adapter rather than the manager itself so it can
 // carry the eviction hook: at the ceiling, the quota module may ask THIS
@@ -431,8 +429,8 @@ export const publicSessionSweeper = PublicSessionSweeper.fromEnv(
 // Let the per-credential ceiling ask this sweeper whether a session is in flight
 // or how long it has been idle. Read-only; used only when a credential is
 // approaching or at its ceiling, to say what is filling it and, at the ceiling,
-// to choose which idle session to evict. SSE sessions are not tracked here: they
-// are reported as untracked and are never eviction candidates.
+// to choose which idle session to evict. A session not tracked here is reported
+// as untracked and is never an eviction candidate.
 registerSessionActivityProbe((sessionId) =>
   publicSessionSweeper.getActivity(sessionId),
 );
@@ -531,10 +529,9 @@ export async function dispatchTracked(
  *     Authorization header) rather than ever acting as someone.
  *
  * DELIBERATE non-goal: this gate exists ONLY on the streamable-http
- * transport. `sse.ts` and the OpenAPI bridge never populate an m365 user
- * context — delegated identity over SSE/OpenAPI stays fail-closed BY
- * DESIGN (pinned by test); do not add an acts-as branch there without a
- * new security review.
+ * transport. The OpenAPI bridge never populates an m365 user context —
+ * delegated identity over OpenAPI stays fail-closed BY DESIGN (pinned by
+ * test); do not add an acts-as branch there without a new security review.
  */
 function handleRequestWithUserContext(
   authReq: ApiKeyAuthenticatedRequest,

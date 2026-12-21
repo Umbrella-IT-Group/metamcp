@@ -969,16 +969,15 @@ describe("selectEvictionCandidate — which session the ceiling may evict", () =
     expect(selectEvictionCandidate(API_KEY_IDENTITY, MIN_IDLE)).toBeUndefined();
   });
 
-  it("never picks a session from a counter without an evictor (the SSE manager)", () => {
-    // Listed and reported idle, but its counter cannot evict: an SSE session
-    // is one open stream, never an idle orphan.
+  it("never picks a session from a counter without an evictor", () => {
+    // Listed and reported idle, but its counter cannot evict.
     registerSessionCounter({
       countSessionsForIdentity: () => 1,
       listSessionsForIdentity: () => [
-        { sessionId: "s-sse", endpointName: "autotask" },
+        { sessionId: "s-fixed", endpointName: "autotask" },
       ],
     });
-    registerSessionActivityProbe(activityTable({ "s-sse": idle(5000) }));
+    registerSessionActivityProbe(activityTable({ "s-fixed": idle(5000) }));
 
     expect(selectEvictionCandidate(API_KEY_IDENTITY, MIN_IDLE)).toBeUndefined();
   });

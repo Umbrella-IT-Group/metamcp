@@ -137,12 +137,39 @@ describe("Inspector proxy error responses", () => {
     },
   );
 
-  it("keeps a namespace setup failure out of the SSE body and log", async () => {
+  it("answers a namespace setup failure without database values in the body or log", async () => {
     vi.mocked(createServer).mockRejectedValue(databaseError());
 
-    await expectSafeFailure(
-      await fetch(`${baseUrl}/metamcp/${NAMESPACE_UUID}/sse`),
-    );
+    const response = await fetch(`${baseUrl}/metamcp/${NAMESPACE_UUID}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "inspector", version: "0.0.0" },
+        },
+      }),
+      signal: AbortSignal.timeout(3_000),
+    });
+
+    // Answered, not left waiting on a transport nothing is connected to.
+    expect(response.status).toBe(404);
+    const body = await response.text();
+    expect(body).not.toContain(SECRET);
+    expect(body).not.toContain(QUERY);
+    const logged = loggerMock.error.mock.calls
+      .map((args) => format(...args))
+      .join("\n");
+    expect(logged).not.toContain(SECRET);
+    expect(logged).not.toContain(QUERY);
+    expect(logged).toContain("DrizzleQueryError");
   });
 
   it("keeps an unexpected namespace POST failure out of the body and log", async () => {

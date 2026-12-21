@@ -1,5 +1,4 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
@@ -119,16 +118,16 @@ const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const SERVER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TARGET_A: Props = {
   mcpServerUuid: SERVER,
-  transportType: "SSE",
+  transportType: "STREAMABLE_HTTP",
   command: "",
   args: "",
-  url: "/mcp-proxy/metamcp/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/sse",
+  url: "/mcp-proxy/metamcp/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/mcp",
   isMetaMCP: true,
   captureTraffic: true,
 };
 const TARGET_B: Props = {
   ...TARGET_A,
-  url: "/mcp-proxy/metamcp/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/sse",
+  url: "/mcp-proxy/metamcp/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/mcp",
 };
 
 // The network, as the hook meets it: the proxy health request (fetch) and the
@@ -177,7 +176,7 @@ function network() {
   ).mockImplementation(async () => {
     order.push("terminateSession");
   });
-  const sent = vi.spyOn(SSEClientTransport.prototype, "send");
+  const sent = vi.spyOn(StreamableHTTPClientTransport.prototype, "send");
   const notified = vi.spyOn(Client.prototype, "notification");
 
   return {

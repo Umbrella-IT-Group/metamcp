@@ -3,7 +3,7 @@ title: "General Stdio Integration using `mcp-proxy` with API Key"
 description: "Configure any stdio-based MCP client to connect to MetaMCP endpoints using mcp-proxy"
 ---
 
-**General Stdio Integration** allows any MCP client that supports stdio servers to connect to MetaMCP's remote endpoints. Since MetaMCP endpoints are remote-only (SSE, Streamable HTTP), you'll need a local proxy to bridge the connection.
+**General Stdio Integration** allows any MCP client that supports stdio servers to connect to MetaMCP's remote endpoints. Since MetaMCP endpoints are remote-only, you'll need a local proxy to bridge the connection.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ Before starting, ensure you have:
 
 ### Using mcp-proxy (Required)
 
-Since MetaMCP endpoints are remote only, you need `mcp-proxy` to convert between stdio and HTTP/SSE protocols.
+Since MetaMCP endpoints are remote only, you need `mcp-proxy` to convert between stdio and Streamable HTTP.
 
 <CodeGroup>
 ```json Streamable HTTP (Recommended)
@@ -32,23 +32,6 @@ Since MetaMCP endpoints are remote only, you need `mcp-proxy` to convert between
         "--transport",
         "streamablehttp",
         "http://localhost:12008/metamcp/your-endpoint-name/mcp"
-      ],
-      "env": {
-        "API_ACCESS_TOKEN": "sk_mt_your_api_key_here"
-      }
-    }
-  }
-}
-```
-
-```json SSE (Alternative)
-{
-  "mcpServers": {
-    "MetaMCP": {
-      "command": "uvx",
-      "args": [
-        "mcp-proxy",
-        "http://localhost:12008/metamcp/your-endpoint-name/sse"
       ],
       "env": {
         "API_ACCESS_TOKEN": "sk_mt_your_api_key_here"
@@ -77,7 +60,9 @@ Since MetaMCP endpoints are remote only, you need `mcp-proxy` to convert between
       "command": "uvx",
       "args": [
         "mcp-proxy",
-        "http://localhost:12008/metamcp/research-tools/sse"
+        "--transport",
+        "streamablehttp",
+        "http://localhost:12008/metamcp/research-tools/mcp"
       ],
       "env": {
         "API_ACCESS_TOKEN": "sk_mt_research_key"
@@ -124,7 +109,9 @@ Since MetaMCP endpoints are remote only, you need `mcp-proxy` to convert between
           "command": "uvx",
           "args": [
             "mcp-proxy",
-            "http://localhost:12008/metamcp/your-endpoint-name/sse"
+            "--transport",
+            "streamablehttp",
+            "http://localhost:12008/metamcp/your-endpoint-name/mcp"
           ]
         }
       }
@@ -169,7 +156,7 @@ Enable debug logging for mcp-proxy:
 
 - **Replace** `your-endpoint-name` with your actual endpoint name
 - **Replace** `sk_mt_your_api_key_here` with your MetaMCP API key
-- **mcp-proxy** handles the protocol conversion between stdio and Streamable HTTP/SSE
+- **mcp-proxy** handles the protocol conversion between stdio and Streamable HTTP
 - **Environment variables** are the secure way to pass API keys
 
 <CardGroup cols={2}>

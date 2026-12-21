@@ -20,7 +20,7 @@ import { SESSION_KEYS } from "./constants";
 import { createAuthProvider } from "./oauth-provider";
 
 const UUID = "11111111-1111-1111-1111-111111111111";
-const SERVER_URL = "/mcp-proxy/metamcp/x/sse";
+const SERVER_URL = "/mcp-proxy/metamcp/x/mcp";
 
 afterEach(() => {
   // Remove any browser globals a test installed so the SSR assertion below

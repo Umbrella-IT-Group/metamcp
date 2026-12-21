@@ -86,8 +86,6 @@ const h = vi.hoisted(() => {
     ["get", "/:uuid/mcp"],
     ["post", "/:uuid/mcp"],
     ["delete", "/:uuid/mcp"],
-    ["get", "/:uuid/sse"],
-    ["post", "/:uuid/message"],
     ["get", "/health"],
     ["get", "/info"],
   ];
@@ -248,8 +246,6 @@ const surface: [string, string][] = [
   ["GET", "/mcp-proxy/metamcp/ns-1/mcp"],
   ["POST", "/mcp-proxy/metamcp/ns-1/mcp"],
   ["DELETE", "/mcp-proxy/metamcp/ns-1/mcp"],
-  ["GET", "/mcp-proxy/metamcp/ns-1/sse"],
-  ["POST", "/mcp-proxy/metamcp/ns-1/message"],
   ["GET", "/mcp-proxy/metamcp/health"],
   ["GET", "/mcp-proxy/metamcp/info"],
 ];
