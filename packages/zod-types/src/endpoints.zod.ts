@@ -18,7 +18,6 @@ export const createEndpointFormSchema = z.object({
   // requireScopedApiKey: the server stores each as submitted.
   restricted: z.boolean(),
   enableOauth: z.boolean(),
-  useQueryParamAuth: z.boolean(),
   createMcpServer: z.boolean(),
   user_id: z.string().nullable().optional(),
 });
@@ -33,7 +32,6 @@ export const editEndpointFormSchema = z.object({
   enableApiKeyAuth: z.boolean().optional(),
   requireScopedApiKey: z.boolean().optional(),
   enableOauth: z.boolean().optional(),
-  useQueryParamAuth: z.boolean().optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -58,7 +56,6 @@ export const CreateEndpointRequestSchema = z.object({
   // submitted. Default false keeps an unspecified create as today's behaviour.
   restricted: z.boolean().default(false),
   enableOauth: z.boolean().default(true),
-  useQueryParamAuth: z.boolean().default(false),
   // Default OFF. When on, the create also builds a loopback MCP server row
   // named `<name>-endpoint` whose url is this endpoint's own public URL, and
   // mints an API key to put in that row as its bearer token. Upstream meant it
@@ -101,7 +98,6 @@ export const EndpointSchema = z.object({
   enableClientMaxRate: z.literal(false),
   enableMaxRate: z.literal(false),
   enable_oauth: z.boolean(),
-  use_query_param_auth: z.boolean(),
   created_at: z.string(),
   updated_at: z.string(),
   user_id: z.string().nullable(),
@@ -149,7 +145,6 @@ export const UpdateEndpointRequestSchema = z.object({
   enableApiKeyAuth: z.boolean().optional(),
   requireScopedApiKey: z.boolean().optional(),
   enableOauth: z.boolean().optional(),
-  useQueryParamAuth: z.boolean().optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -199,7 +194,6 @@ export const EndpointCreateInputSchema = z.object({
   // column default. Independent of require_scoped_api_key.
   restricted: z.boolean().optional().default(false),
   enable_oauth: z.boolean().optional().default(true),
-  use_query_param_auth: z.boolean().optional().default(false),
   user_id: z.string().nullable().optional(),
 });
 
@@ -211,7 +205,6 @@ export const EndpointUpdateInputSchema = z.object({
   enable_api_key_auth: z.boolean().optional(),
   require_scoped_api_key: z.boolean().optional(),
   enable_oauth: z.boolean().optional(),
-  use_query_param_auth: z.boolean().optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -227,7 +220,6 @@ export const DatabaseEndpointSchema = z.object({
   enable_api_key_auth: z.boolean(),
   require_scoped_api_key: z.boolean(),
   enable_oauth: z.boolean(),
-  use_query_param_auth: z.boolean(),
   // REQUIRED, not optional, and that is the point. `middleware/api-key-oauth`
   // reads this off the endpoint row the lookup middleware stamped on the
   // request, and every repository read projects columns explicitly — so an

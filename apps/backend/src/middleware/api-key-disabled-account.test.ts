@@ -89,7 +89,6 @@ const makeEndpoint = (
   enable_api_key_auth: true,
   require_scoped_api_key: false,
   enable_oauth: false,
-  use_query_param_auth: false,
   // Access-group gate off (migration 0033 default), so these fixtures keep
   // asserting pre-0033 behaviour exactly.
   restricted: false,

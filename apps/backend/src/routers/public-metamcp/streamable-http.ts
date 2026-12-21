@@ -273,7 +273,7 @@ export async function resolveDeletableSession(
   ) {
     return { outcome: "not_found" };
   }
-  const rawToken = extractPresentedCredential(authReq, authReq.endpoint);
+  const rawToken = extractPresentedCredential(authReq);
   if (
     !rawToken ||
     stored.auth_method !== authMethodFromRequest(authReq) ||
@@ -798,7 +798,7 @@ async function recoverPersistedSessionOnce(
     return { status: "not_found" };
   }
 
-  const rawToken = extractPresentedCredential(authReq, authReq.endpoint);
+  const rawToken = extractPresentedCredential(authReq);
   if (!rawToken) {
     return { status: "auth_failed" };
   }
@@ -2225,7 +2225,7 @@ streamableHttpRouter.post(
         // recover this consumer's cached sessionId. Best-effort — a DB
         // outage during init shouldn't block the consumer; they'll just
         // lose the post-restart recovery path until the next init.
-        const rawToken = extractPresentedCredential(req, authReq.endpoint);
+        const rawToken = extractPresentedCredential(req);
         if (rawToken) {
           const authMethod = authMethodFromRequest(authReq);
           const principal = hashAuthPrincipal(rawToken, authMethod);

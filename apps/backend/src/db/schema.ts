@@ -334,6 +334,7 @@ export const endpointsTable = pgTable(
     client_max_rate_seconds: integer("client_max_rate_seconds"),
     client_max_rate_strategy: text("client_max_rate_strategy"),
     client_max_rate_strategy_key: text("client_max_rate_strategy_key"),
+    // Not read any more: API keys are taken from headers only. No migration.
     use_query_param_auth: boolean("use_query_param_auth")
       .notNull()
       .default(false),

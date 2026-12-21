@@ -120,7 +120,6 @@ function createInput(overrides: Record<string, unknown> = {}) {
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
     enableOauth: true,
-    useQueryParamAuth: false,
     createMcpServer: true,
     user_id: USER_ID,
     ...overrides,

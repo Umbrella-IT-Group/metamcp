@@ -117,7 +117,6 @@ const endpointRow = (uuid: string, name: string, user_id: string | null) => ({
   enable_api_key_auth: true,
   require_scoped_api_key: false,
   enable_oauth: false,
-  use_query_param_auth: false,
   restricted: false,
   created_at: CREATED,
   updated_at: CREATED,

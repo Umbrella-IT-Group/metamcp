@@ -48,20 +48,13 @@ export type SessionDenialReason =
  * recognizable credential is present — the lazy-recovery path then
  * refuses recovery (a credential-less request can't reclaim a session).
  *
- * THE QUERY BRANCH IS GATED on the same two endpoint flags `extractAuthToken`
- * uses in `api-key-oauth.middleware`, and must stay gated. This function is
- * load-bearing on three guard paths (lazy recovery, the DELETE persisted-row
- * check, and the credential named in a denial row); reading `?api_key=` on an
- * endpoint that does not accept query-param auth would let an anonymous caller
- * on an `ALLOW_UNAUTHENTICATED_ENDPOINTS` endpoint satisfy a persisted-principal
- * comparison the middleware itself would never have accepted the token for.
- * That needs the victim's raw secret, so it grants no new reach — but the two
- * definitions of "which credential did this request present" diverging is
- * exactly the drift these guards cannot afford.
+ * Headers only, like `extractAuthToken` in `api-key-oauth.middleware`. This
+ * function is load-bearing on three guard paths (lazy recovery, the DELETE
+ * persisted-row check, and the credential named in a denial row), so the two
+ * definitions of "which credential did this request present" must not diverge.
  */
 export function extractPresentedCredential(
   req: express.Request,
-  endpoint: DatabaseEndpoint | undefined,
 ): string | null {
   const apiKeyHeader = req.headers["x-api-key"];
   if (typeof apiKeyHeader === "string" && apiKeyHeader.length > 0) {
@@ -74,14 +67,6 @@ export function extractPresentedCredential(
     authHeader.length > 7
   ) {
     return authHeader.substring(7);
-  }
-  if (endpoint?.enable_api_key_auth && endpoint?.use_query_param_auth) {
-    const queryToken =
-      (req.query?.api_key as string | undefined) ||
-      (req.query?.apikey as string | undefined);
-    if (queryToken) {
-      return queryToken;
-    }
   }
   return null;
 }
@@ -252,7 +237,7 @@ export function emitSessionBindingDenial(
         endpoint_name: req.endpointName ?? null,
         session_id: denial.sessionId,
         credential: credentialFingerprint(
-          extractPresentedCredential(req, req.endpoint) ?? undefined,
+          extractPresentedCredential(req) ?? undefined,
         ),
         // Attempts swallowed by the throttle since the last row was written,
         // so volume survives even though per-attempt timestamps do not.

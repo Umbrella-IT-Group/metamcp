@@ -87,7 +87,6 @@ export default function EndpointsPage() {
           requireScopedApiKey: false,
           restricted: false,
           enableOauth: true,
-          useQueryParamAuth: false,
           createMcpServer: false, // Umbrella: default OFF - the loopback <endpoint>-endpoint server row is noise for our expose-to-external-clients pattern
           user_id: undefined, // default PRIVATE (owned by the creating admin); the ownership selector below opts in to public (Everyone)
         });
@@ -126,7 +125,6 @@ export default function EndpointsPage() {
       requireScopedApiKey: false,
       restricted: false,
       enableOauth: true,
-      useQueryParamAuth: false,
       createMcpServer: false, // Umbrella: default OFF - the loopback <endpoint>-endpoint server row is noise for our expose-to-external-clients pattern
       user_id: undefined, // default PRIVATE (owned by the creating admin); the ownership selector below opts in to public (Everyone)
     },
@@ -144,7 +142,6 @@ export default function EndpointsPage() {
         requireScopedApiKey: data.requireScopedApiKey,
         restricted: data.restricted,
         enableOauth: data.enableOauth,
-        useQueryParamAuth: data.useQueryParamAuth,
         createMcpServer: data.createMcpServer,
         user_id: data.user_id,
       };
@@ -183,7 +180,6 @@ export default function EndpointsPage() {
       requireScopedApiKey: false,
       restricted: false,
       enableOauth: true,
-      useQueryParamAuth: false,
       createMcpServer: false, // Umbrella: default OFF - the loopback <endpoint>-endpoint server row is noise for our expose-to-external-clients pattern
       user_id: undefined, // default PRIVATE (owned by the creating admin); the ownership selector below opts in to public (Everyone)
     });
@@ -394,27 +390,6 @@ export default function EndpointsPage() {
                         checked={form.watch("requireScopedApiKey")}
                         onCheckedChange={(checked) =>
                           form.setValue("requireScopedApiKey", checked)
-                        }
-                        disabled={isSubmitting}
-                      />
-                    </div>
-                  )}
-
-                  {/* Query Parameter Auth */}
-                  {form.watch("enableApiKeyAuth") && (
-                    <div className="flex items-center justify-between">
-                      <div className="space-y-0.5">
-                        <label className="text-sm font-medium">
-                          {t("endpoints:useQueryParamAuth")}
-                        </label>
-                        <p className="text-xs text-muted-foreground">
-                          {t("endpoints:queryParamAuthDescription")}
-                        </p>
-                      </div>
-                      <Switch
-                        checked={form.watch("useQueryParamAuth")}
-                        onCheckedChange={(checked) =>
-                          form.setValue("useQueryParamAuth", checked)
                         }
                         disabled={isSubmitting}
                       />

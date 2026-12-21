@@ -318,37 +318,6 @@ export function EndpointsList({ onRefresh }: EndpointsListProps) {
           toast.success(t("endpoints:list.openApiSchemaUrlCopied"));
         };
 
-        // Always a placeholder now. This used to substitute the caller's
-        // first active key from apiKeys.list — which for a member is
-        // whatever PUBLIC key exists — so the "copy URL with API key" items
-        // were a second distribution channel for the gateway-wide secret
-        // the list itself was leaking. `list` returns prefixes only as of
-        // the 2026-08-13 masking fix, and a truncated key in a URL would
-        // just 401, so the URL is copied with the placeholder for the
-        // operator to substitute with a key they hold.
-        const getApiKey = () => "YOUR_API_KEY";
-
-        const copyFullShttpUrlWithApiKey = () => {
-          const apiKey = getApiKey();
-          const baseUrl = `${getAppUrl()}/metamcp/${endpoint.name}/mcp?api_key=${apiKey}`;
-          navigator.clipboard.writeText(baseUrl);
-          toast.success(t("endpoints:list.shttpUrlWithApiKeyCopied"));
-        };
-
-        const copyFullApiUrlWithApiKey = () => {
-          const apiKey = getApiKey();
-          const baseUrl = `${getAppUrl()}/metamcp/${endpoint.name}/api?api_key=${apiKey}`;
-          navigator.clipboard.writeText(baseUrl);
-          toast.success(t("endpoints:list.openApiUrlWithApiKeyCopied"));
-        };
-
-        const copyFullOpenApiSchemaUrlWithApiKey = () => {
-          const apiKey = getApiKey();
-          const baseUrl = `${getAppUrl()}/metamcp/${endpoint.name}/api/openapi.json?api_key=${apiKey}`;
-          navigator.clipboard.writeText(baseUrl);
-          toast.success(t("endpoints:list.openApiSchemaUrlWithApiKeyCopied"));
-        };
-
         return (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -384,24 +353,6 @@ export function EndpointsList({ onRefresh }: EndpointsListProps) {
                 <Link className="mr-2 h-4 w-4" />
                 {t("endpoints:list.copyOpenApiSchemaUrl")}
               </DropdownMenuItem>
-              {endpoint.use_query_param_auth && (
-                <>
-                  <DropdownMenuItem onClick={copyFullShttpUrlWithApiKey}>
-                    <Link className="mr-2 h-4 w-4" />
-                    {t("endpoints:list.copyShttpUrlWithApiKey")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={copyFullApiUrlWithApiKey}>
-                    <Link className="mr-2 h-4 w-4" />
-                    {t("endpoints:list.copyOpenApiUrlWithApiKey")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={copyFullOpenApiSchemaUrlWithApiKey}
-                  >
-                    <Link className="mr-2 h-4 w-4" />
-                    {t("endpoints:list.copyOpenApiSchemaUrlWithApiKey")}
-                  </DropdownMenuItem>
-                </>
-              )}
               <DropdownMenuItem
                 onClick={() =>
                   router.push(`/namespaces/${endpoint.namespace.uuid}`)

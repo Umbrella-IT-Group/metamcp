@@ -157,7 +157,6 @@ const createInput = (over: Record<string, unknown> = {}) =>
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
     enableOauth: false,
-    useQueryParamAuth: false,
     createMcpServer: false,
     user_id: null,
     ...over,
@@ -171,7 +170,6 @@ const updateInput = (over: Record<string, unknown> = {}) =>
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
     enableOauth: false,
-    useQueryParamAuth: false,
     ...over,
   }) as Parameters<typeof endpointsImplementations.update>[0];
 

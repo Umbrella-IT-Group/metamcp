@@ -146,6 +146,7 @@ describe("the update field lists", () => {
       "client_max_rate_seconds",
       "client_max_rate_strategy",
       "client_max_rate_strategy_key",
+      "use_query_param_auth",
     ],
     mcp_servers: ["uuid", "created_at", "error_status"],
     namespaces: ["uuid", "created_at", "updated_at", "tool_policy"],

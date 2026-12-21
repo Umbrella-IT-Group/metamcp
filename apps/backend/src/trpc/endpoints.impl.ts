@@ -210,7 +210,6 @@ export const endpointsImplementations = {
               require_scoped_api_key: requireScopedApiKey,
               restricted,
               enable_oauth: enableOauth,
-              use_query_param_auth: input.useQueryParamAuth ?? false,
               user_id: effectiveUserId,
             },
             tx,
@@ -691,7 +690,6 @@ export const endpointsImplementations = {
               enable_api_key_auth: input.enableApiKeyAuth,
               require_scoped_api_key: requireScopedApiKey,
               enable_oauth: input.enableOauth,
-              use_query_param_auth: input.useQueryParamAuth,
             },
             tx,
           );

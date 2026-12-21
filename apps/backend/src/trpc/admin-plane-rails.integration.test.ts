@@ -764,7 +764,6 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
         description: null,
         namespace_uuid,
         enable_api_key_auth: true,
-        use_query_param_auth: false,
         enable_oauth: false,
         user_id: null,
         updated_at: new Date(),

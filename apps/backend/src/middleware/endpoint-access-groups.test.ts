@@ -116,7 +116,6 @@ const makeEndpoint = (
   enable_api_key_auth: false,
   require_scoped_api_key: false,
   enable_oauth: true,
-  use_query_param_auth: false,
   restricted: false,
   created_at: new Date("2026-07-01T00:00:00Z"),
   updated_at: new Date("2026-07-01T00:00:00Z"),

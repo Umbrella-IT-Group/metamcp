@@ -632,7 +632,7 @@ STDIO-only clients (e.g. Claude Desktop) need a local proxy. `mcp-proxy` works w
 }
 ```
 
-Notes: use the API key in an `Authorization: Bearer <API_KEY>` header (the `?api_key=` query param works for Streamable HTTP and OpenAPI). Replace `<YOUR_ENDPOINT_NAME>` and the key (format `sk_mt_...`).
+Notes: send the API key in an `Authorization: Bearer <API_KEY>` header or in `X-API-Key`; a key in the query string is ignored. Replace `<YOUR_ENDPOINT_NAME>` and the key (format `sk_mt_...`).
 
 ## Authentication
 

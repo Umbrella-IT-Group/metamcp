@@ -413,13 +413,12 @@ describe("audit, the default (MCP_ORIGIN_POLICY unset)", () => {
   });
 
   it.each([
-    ["X-API-Key", { "x-api-key": "SECRET-api-key-0123456789" }, ""],
-    ["Authorization", { authorization: "Bearer SECRET-bearer-0123456789" }, ""],
-    ["api_key query", {}, "?api_key=SECRET-query-0123456789"],
+    ["X-API-Key", { "x-api-key": "SECRET-api-key-0123456789" }],
+    ["Authorization", { authorization: "Bearer SECRET-bearer-0123456789" }],
   ])(
     "records that a credential was present (%s), never its value",
-    async (_label, headers, query) => {
-      await send("POST", `/metamcp/ep/mcp${query}`, {
+    async (_label, headers) => {
+      await send("POST", "/metamcp/ep/mcp", {
         origin: untrusted(7),
         headers,
       });
@@ -432,6 +431,18 @@ describe("audit, the default (MCP_ORIGIN_POLICY unset)", () => {
       ).not.toContain("SECRET");
     },
   );
+
+  it("does not count a query-string key as a credential, and never records it", async () => {
+    await send("POST", "/metamcp/ep/mcp?api_key=SECRET-query-0123456789", {
+      origin: untrusted(7),
+    });
+
+    expect(originEvents()).toHaveLength(1);
+    expect(originEvents()[0].message).toContain("credential absent");
+    expect(
+      JSON.stringify([h.events, h.audits, h.logger.warn.mock.calls]),
+    ).not.toContain("SECRET");
+  });
 });
 
 describe("enforce", () => {

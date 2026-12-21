@@ -19,7 +19,7 @@ The `umbrella` branch is a hardened downstream of `metatool-ai/metamcp` (`main`)
 | Actor | How it authenticates | What it is meant to be able to do |
 |---|---|---|
 | Anonymous internet caller | Nothing | Reach the health check, the OAuth and well-known metadata documents, the sign-in routes, dynamic client registration (held for approval), and the 401 challenge on every protected route. Nothing else. |
-| MCP client with an API key | `Authorization: Bearer` key or `X-API-Key` header, or a query parameter where an endpoint enables it | Use the endpoints its key is scoped to (one endpoint, or gateway-wide for older keys). The key's owner's access groups still apply on restricted endpoints. |
+| MCP client with an API key | `Authorization: Bearer` key or `X-API-Key` header | Use the endpoints its key is scoped to (one endpoint, or gateway-wide for older keys). The key's owner's access groups still apply on restricted endpoints. |
 | MCP client with an OAuth token | Access token from this gateway's authorization server | Use endpoints that enable OAuth, as the signed-in user who consented. Tokens are not bound to one endpoint, so a restricted endpoint checks the user's access groups on every request. |
 | Member | better-auth session | Sign in and use the procedures open to a non-administrator, on the resources visible to them (public ones and their own). Administrative writes, the Inspector proxy and the detailed health routes are refused. |
 | Administrator | better-auth session with role `admin` | Everything: servers, namespaces, endpoints, keys, users, OAuth clients, audit log, the Inspector proxy. |

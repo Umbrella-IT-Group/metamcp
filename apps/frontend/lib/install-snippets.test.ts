@@ -528,8 +528,6 @@ describe("no secret in any snippet", () => {
         apiKey: "sk_mt_live_SECRET123",
         api_key: "sk_mt_live_SECRET456",
         bearerToken: "sk_mt_live_SECRET789",
-        useQueryParamAuth: true,
-        use_query_param_auth: true,
       } as unknown as InstallInput;
       const result = buildInstallSnippets(hostile);
       expect(result.ok).toBe(true);

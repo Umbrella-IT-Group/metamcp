@@ -178,7 +178,7 @@ curl -fsS --retry-connrefused --retry 30 --retry-delay 1 --max-time 5 -o /dev/nu
 note "gateway"
 BOOTSTRAP_API_KEYS="$(jq -cn --arg k "$KEY" '[{name:"conformance",is_public:true,key:$k}]')"
 BOOTSTRAP_NAMESPACES='[{"name":"conformance","is_public":true}]'
-BOOTSTRAP_ENDPOINTS='[{"name":"conformance","namespace":"conformance","enable_auth":true,"enable_auth_query":false,"enable_auth_oauth":false,"is_public":true}]'
+BOOTSTRAP_ENDPOINTS='[{"name":"conformance","namespace":"conformance","enable_auth":true,"enable_auth_oauth":false,"is_public":true}]'
 
 # `env -i` with an allowlist: nothing from the caller's shell (an unauthenticated
 # endpoint switch, stdio servers, the localhost rewrite, a fail-hard flag) can

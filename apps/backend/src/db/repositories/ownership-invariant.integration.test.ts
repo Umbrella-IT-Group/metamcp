@@ -134,7 +134,6 @@ const endpointInput = (namespaceUuid: string, userId: string | null) => ({
   require_scoped_api_key: false,
   restricted: false,
   enable_oauth: false,
-  use_query_param_auth: false,
 });
 
 async function endpoint(namespaceUuid: string, userId: string | null = null) {

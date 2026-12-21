@@ -121,7 +121,6 @@ function createInput(overrides: Record<string, unknown> = {}) {
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
     enableOauth: true,
-    useQueryParamAuth: false,
     // Off by default in these cases so the companion-server path stays out of
     // the way; it has its own dedicated test file.
     createMcpServer: false,
@@ -137,7 +136,6 @@ function updateInput(overrides: Record<string, unknown> = {}) {
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
     enableOauth: true,
-    useQueryParamAuth: false,
     ...overrides,
   } as Parameters<typeof endpointsImplementations.update>[0];
 }

@@ -92,7 +92,8 @@ const UPDATE_DETAIL_KEYS: ReadonlySet<string> = new Set([
   "enable_api_key_auth",
   "require_scoped_api_key",
   "enable_oauth",
-  // Nothing writes the rate keys any more; older rows still carry them.
+  // Nothing writes the rate and query-parameter keys any more; older rows
+  // still carry them.
   "enable_max_rate",
   "enable_client_max_rate",
   "max_rate",

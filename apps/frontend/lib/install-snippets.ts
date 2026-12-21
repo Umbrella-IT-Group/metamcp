@@ -7,11 +7,10 @@
  * into shells, dotfiles and chat, so it must never carry a credential, and the
  * simplest way to be sure is that the builder has nowhere to read one from. It
  * reads only the named fields below (never a spread of the endpoint row), so a
- * key or the endpoint's query-parameter switch on the object cannot reach the
- * output either. Where a client documents an environment-variable reference
- * for a header, the snippet uses it and names the variable; the one literal
- * header is the `claude mcp add` command, which Claude Code documents only in
- * that form, and it carries a placeholder.
+ * key on the object cannot reach the output either. Where a client documents an
+ * environment-variable reference for a header, the snippet uses it and names
+ * the variable; the one literal header is the `claude mcp add` command, which
+ * Claude Code documents only in that form, and it carries a placeholder.
  *
  * The per-client shapes follow each vendor's own documentation, fetched
  * 2026-11-12:

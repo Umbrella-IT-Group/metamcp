@@ -44,7 +44,6 @@ const makeEndpoint = (
     name: "autotask",
     enable_api_key_auth: true,
     enable_oauth: false,
-    use_query_param_auth: false,
     ...overrides,
   }) as unknown as DatabaseEndpoint;
 
@@ -56,12 +55,11 @@ beforeEach(() => {
   __resetSessionDenialThrottleForTesting();
 });
 
-describe("extractPresentedCredential — one gated definition of the presented credential", () => {
+describe("extractPresentedCredential — the credential the request's headers present", () => {
   it("reads the x-api-key header", () => {
     expect(
       extractPresentedCredential(
         makeReq({ headers: { "x-api-key": "sk_live_key" } }),
-        makeEndpoint(),
       ),
     ).toBe("sk_live_key");
   });
@@ -70,85 +68,34 @@ describe("extractPresentedCredential — one gated definition of the presented c
     expect(
       extractPresentedCredential(
         makeReq({ headers: { authorization: "Bearer mcp_token_abc" } }),
-        makeEndpoint(),
       ),
     ).toBe("mcp_token_abc");
   });
 
-  it("headers win over the query parameter, so an appended ?api_key= cannot override one", () => {
-    expect(
-      extractPresentedCredential(
-        makeReq({
-          headers: { "x-api-key": "header-key" },
-          query: { api_key: "query-key" },
-        } as Partial<express.Request>),
-        makeEndpoint({ use_query_param_auth: true }),
-      ),
-    ).toBe("header-key");
-  });
-
-  it("reads ?api_key= ONLY when the endpoint enables api-key auth AND query-param auth", () => {
-    const req = makeReq({
-      query: { api_key: "query-key" },
-    } as Partial<express.Request>);
-    expect(
-      extractPresentedCredential(
-        req,
-        makeEndpoint({ enable_api_key_auth: true, use_query_param_auth: true }),
-      ),
-    ).toBe("query-key");
-    expect(
-      extractPresentedCredential(
-        req,
-        makeEndpoint({
-          enable_api_key_auth: true,
-          use_query_param_auth: false,
-        }),
-      ),
-    ).toBeNull();
-    expect(
-      extractPresentedCredential(
-        req,
-        makeEndpoint({
-          enable_api_key_auth: false,
-          use_query_param_auth: true,
-        }),
-      ),
-    ).toBeNull();
-  });
-
-  it("ignores ?api_key= on an endpoint published WITHOUT auth — the persisted-principal bypass", () => {
-    // A CONDITION-1 endpoint (both auth toggles off, published through
-    // ALLOW_UNAUTHENTICATED_ENDPOINTS) never accepts a query-param token at
-    // the middleware. Honouring one here would let an anonymous caller who
-    // holds a raw key satisfy a persisted-row credential check the middleware
-    // itself would have refused, and drop another consumer's recovery row.
-    expect(
-      extractPresentedCredential(
-        makeReq({
-          query: { apikey: "someone-elses-key" },
-        } as Partial<express.Request>),
-        makeEndpoint({ enable_api_key_auth: false, enable_oauth: false }),
-      ),
-    ).toBeNull();
-  });
-
-  it("returns null with no endpoint and no header, rather than trusting the query", () => {
-    expect(
-      extractPresentedCredential(
-        makeReq({ query: { api_key: "k" } } as Partial<express.Request>),
-        undefined,
-      ),
-    ).toBeNull();
+  it("never reads a key from the query string, with or without a header", () => {
+    for (const query of [{ api_key: "query-key" }, { apikey: "query-key" }]) {
+      expect(
+        extractPresentedCredential(
+          makeReq({ query } as Partial<express.Request>),
+        ),
+      ).toBeNull();
+      expect(
+        extractPresentedCredential(
+          makeReq({
+            headers: { "x-api-key": "header-key" },
+            query,
+          } as Partial<express.Request>),
+        ),
+      ).toBe("header-key");
+    }
   });
 
   it("returns null when nothing recognizable is presented", () => {
-    expect(extractPresentedCredential(makeReq(), makeEndpoint())).toBeNull();
+    expect(extractPresentedCredential(makeReq())).toBeNull();
     // A bare "Bearer " carries no token.
     expect(
       extractPresentedCredential(
         makeReq({ headers: { authorization: "Bearer " } }),
-        makeEndpoint(),
       ),
     ).toBeNull();
   });

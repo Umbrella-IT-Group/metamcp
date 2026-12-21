@@ -119,7 +119,6 @@ export function EditEndpoint({
       enableApiKeyAuth: true,
       requireScopedApiKey: false,
       enableOauth: true,
-      useQueryParamAuth: false,
     },
   });
 
@@ -133,7 +132,6 @@ export function EditEndpoint({
         enableApiKeyAuth: endpoint.enable_api_key_auth ?? true,
         requireScopedApiKey: endpoint.require_scoped_api_key ?? false,
         enableOauth: endpoint.enable_oauth ?? false,
-        useQueryParamAuth: endpoint.use_query_param_auth ?? false,
       });
       setSelectedNamespaceUuid(endpoint.namespace.uuid);
       setSelectedNamespaceName(endpoint.namespace.name);
@@ -166,7 +164,6 @@ export function EditEndpoint({
         enableApiKeyAuth: data.enableApiKeyAuth,
         requireScopedApiKey: data.requireScopedApiKey,
         enableOauth: data.enableOauth,
-        useQueryParamAuth: data.useQueryParamAuth,
       };
       // Use tRPC mutation
       updateEndpointMutation.mutate(apiPayload);
@@ -189,7 +186,6 @@ export function EditEndpoint({
       enableApiKeyAuth: true,
       requireScopedApiKey: false,
       enableOauth: true,
-      useQueryParamAuth: false,
     });
     setSelectedNamespaceUuid("");
     setSelectedNamespaceName("");
@@ -346,27 +342,6 @@ export function EditEndpoint({
                     checked={editForm.watch("requireScopedApiKey")}
                     onCheckedChange={(checked) =>
                       editForm.setValue("requireScopedApiKey", checked)
-                    }
-                    disabled={isUpdating}
-                  />
-                </div>
-              )}
-
-              {/* Query Parameter Auth */}
-              {editForm.watch("enableApiKeyAuth") && (
-                <div className="flex items-center justify-between">
-                  <div className="space-y-0.5">
-                    <label className="text-sm font-medium">
-                      {t("endpoints:edit.useQueryParamAuthLabel")}
-                    </label>
-                    <p className="text-xs text-muted-foreground">
-                      {t("endpoints:edit.useQueryParamAuthDescription")}
-                    </p>
-                  </div>
-                  <Switch
-                    checked={editForm.watch("useQueryParamAuth")}
-                    onCheckedChange={(checked) =>
-                      editForm.setValue("useQueryParamAuth", checked)
                     }
                     disabled={isUpdating}
                   />

@@ -273,8 +273,7 @@ export interface EndpointAccessFacts {
  * type, so it is not loosening; turning it off with OAuth also off is the
  * both-modes-off case above.
  * Anything else, including a stricter auth posture and every field that is not
- * about who is admitted (name, description, the query-parameter transport of
- * a key), is not.
+ * about who is admitted (name, description), is not.
  */
 export function endpointUpdateLoosensAccess(
   before: EndpointAccessFacts,

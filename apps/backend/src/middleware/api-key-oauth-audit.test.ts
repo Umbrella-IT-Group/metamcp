@@ -96,7 +96,6 @@ const makeEndpoint = (
   enable_api_key_auth: true,
   require_scoped_api_key: false,
   enable_oauth: false,
-  use_query_param_auth: false,
   // Access-group gate off (migration 0033 default), so these fixtures keep
   // asserting pre-0033 behaviour exactly.
   restricted: false,
@@ -140,6 +139,7 @@ let ipCounter = 0;
 async function authenticate(options: {
   endpoint?: DatabaseEndpoint;
   headers?: Record<string, string>;
+  query?: Record<string, string>;
   clientIp?: string;
 }): Promise<{ served: boolean; res: FakeRes }> {
   ipCounter += 1;
@@ -151,13 +151,13 @@ async function authenticate(options: {
   const clientIp = options.clientIp ?? `198.51.100.${ipCounter}`;
   const req = {
     method: "POST",
-    url: "/mcp",
+    url: `/mcp?${new URLSearchParams(options.query)}`,
     headers: {
       "user-agent": "claude-mcp/1.0",
       "cf-connecting-ip": clientIp,
       ...(options.headers ?? {}),
     },
-    query: {},
+    query: options.query ?? {},
     protocol: "https",
     get: () => "mcp.example.com",
     // Deliberately NOT varied. This is the single loopback address production
@@ -596,4 +596,43 @@ describe("anonymous refusals are bounded; refusals tied to a resolved actor are 
 
     expect(rows.map((r) => r.actor_type)).toEqual(["anonymous", "api_key"]);
   });
+});
+
+describe("an API key in the query string", () => {
+  it.each(["api_key", "apikey"])(
+    "?%s= is not read, even for a row still flagged for it, and is never written down",
+    async (parameter) => {
+      validateApiKeyMock.mockResolvedValue({
+        valid: true,
+        key_uuid: KEY_UUID,
+        user_id: "user-owner",
+        endpoint_uuid: ENDPOINT_UUID,
+      });
+
+      // The database column that used to switch query-string keys on still
+      // exists; a row carrying it must behave like any other.
+      const flagged = { use_query_param_auth: true };
+      const { served, res } = await authenticate({
+        endpoint: makeEndpoint(flagged as Partial<DatabaseEndpoint>),
+        query: { [parameter]: API_KEY },
+      });
+      await flush();
+
+      expect(served).toBe(false);
+      expect(res.statusCode).toBe(401);
+      expect(validateApiKeyMock).not.toHaveBeenCalled();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].detail).toMatchObject({ reason: "no_credential" });
+      expect(
+        JSON.stringify([
+          rows,
+          res.body,
+          loggerMock.debug.mock.calls,
+          loggerMock.info.mock.calls,
+          loggerMock.warn.mock.calls,
+          loggerMock.error.mock.calls,
+        ]),
+      ).not.toContain(API_KEY);
+    },
+  );
 });

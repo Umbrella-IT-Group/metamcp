@@ -30,7 +30,7 @@ MetaMCP supports four different authentication configurations, each with specifi
 **Configuration**: `enable_api_key_auth: true`, `enable_oauth: false`
 
 **Behavior**:
-- Requires valid API key via `X-API-Key` header or query parameter
+- Requires valid API key via `X-API-Key` header or `Authorization: Bearer`
 - **Critical Issue**: If API key is missing or invalid, some MCP clients (like Inspector) may attempt OAuth flow
 - This can cause infinite refresh loops and 429 rate limit errors
 
@@ -46,8 +46,7 @@ curl -H "X-API-Key: mcp_1234567890abcdef" \
   "error": "authentication_required",
   "error_description": "Authentication required via API key",
   "supported_methods": [
-    "X-API-Key header",
-    "query parameter (api_key or apikey)"
+    "X-API-Key header"
   ],
   "timestamp": "2024-01-01T00:00:00.000Z"
 }
@@ -79,8 +78,7 @@ curl -H "X-API-Key: mcp_1234567890abcdef" \
      "error_description": "Authentication required via OAuth bearer token or API key",
      "supported_methods": [
        "Authorization header (Bearer token)",
-       "X-API-Key header",
-       "query parameter (api_key or apikey)"
+       "X-API-Key header"
      ]
    }
    ```
@@ -220,5 +218,5 @@ curl -H "Authorization: Bearer mcp_token_1234567890abcdef" \
    ```
 
 2. **Use correct authentication method**:
-   - API key: `X-API-Key` header or `api_key` query parameter
+   - API key: `X-API-Key` header
    - OAuth: `Authorization: Bearer` header

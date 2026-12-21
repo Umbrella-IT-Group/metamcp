@@ -128,7 +128,6 @@ export const ENDPOINT_UPDATE_FIELDS: UpdateFields = {
     "enable_api_key_auth",
     "require_scoped_api_key",
     "enable_oauth",
-    "use_query_param_auth",
   ],
   credential: [],
 };
