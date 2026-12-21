@@ -7,8 +7,10 @@ services:
     env_file:
       - .env
     ports:
-      - "12008:12008"
-      - "12009:12009"
+      # Loopback only, as in docker-compose.yml. Reach the stack from another
+      # host through an SSH tunnel.
+      - "127.0.0.1:12008:12008"
+      - "127.0.0.1:12009:12009"
     volumes:
       # Mount source code for hot reloading
       - .:/app
@@ -70,7 +72,7 @@ services:
       # Required, no fallback — see the note in the app service above.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see example.env)}
     ports:
-      - "${POSTGRES_EXTERNAL_PORT:-9433}:5432"
+      - "127.0.0.1:${POSTGRES_EXTERNAL_PORT:-9433}:5432"
     volumes:
       - postgres_data_dev:/var/lib/postgresql/data
     healthcheck:
