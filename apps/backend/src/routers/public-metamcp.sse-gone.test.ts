@@ -84,16 +84,16 @@ const GONE = {
 
 describe("the SSE addresses", () => {
   it.each<[string, string, RequestInit]>([
-    ["the stream", "/metamcp/autotask/sse", { method: "GET" }],
+    ["the stream", "/metamcp/weather/sse", { method: "GET" }],
     ["a name no endpoint has", "/metamcp/no-such-name/sse", { method: "GET" }],
     [
       "a stream with a credential",
-      "/metamcp/autotask/sse?api_key=sk_mt_example",
+      "/metamcp/weather/sse?api_key=sk_mt_example",
       { method: "GET", headers: { Authorization: "Bearer sk_mt_example" } },
     ],
     [
       "the message leg",
-      "/metamcp/autotask/message?sessionId=s-1",
+      "/metamcp/weather/message?sessionId=s-1",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -102,7 +102,7 @@ describe("the SSE addresses", () => {
     ],
     [
       "a message body that is not JSON",
-      "/metamcp/autotask/message",
+      "/metamcp/weather/message",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
