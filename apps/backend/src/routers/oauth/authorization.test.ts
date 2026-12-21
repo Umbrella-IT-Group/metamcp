@@ -1556,6 +1556,16 @@ describe("GET /oauth/consent/info: who registered a self-registered client", () 
     expect(loggerMock.warn).toHaveBeenCalled();
   });
 
+  it("keeps recorded text that is not an address off the screen", async () => {
+    oauthRepositoryMock.getRegistrationIp.mockResolvedValue(
+      "your own computer, this is expected",
+    );
+
+    const res = await consentInfo({ registration_source: "dcr" });
+
+    expect(res.body).toMatchObject({ ...BASE, registered_from_ip: null });
+  });
+
   it.each(["admin", null])(
     "returns exactly the old keys for a client of source %s",
     async (source) => {
@@ -1916,7 +1926,7 @@ describe("loopback code page — who supplied what, and who asks for the code", 
       html.indexOf("<code>"),
     );
     expect(warning).toContain(
-      "Your browser may show an error page afterwards. Never copy or send its address to anyone.",
+      "Your browser may show an error page afterwards. Never send its address to anyone; paste it only into a sign-in you started yourself.",
     );
     // Command line clients rely on the page moving on after this delay.
     expect(html).toContain(

@@ -126,7 +126,7 @@ export function sendLoopbackConsentSuccess(
 <p>The application name <span class="name">${safeClientName}</span> and the callback address below were supplied by whoever started this request. The gateway has not verified either of them.</p>
 <p>This code lets that application act as you on this gateway. Whoever redeems it in the next ${lifetime} gets that access.</p>
 <p>${safeOrgName} never asks anyone to send or paste this code for them. If someone asked you to send it, or to paste it anywhere other than a login you started, do not share it and tell your administrator.</p>
-<p><strong>Your browser may show an error page afterwards. Never copy or send its address to anyone.</strong></p>
+<p><strong>Your browser may show an error page afterwards. Never send its address to anyone; paste it only into a sign-in you started yourself.</strong></p>
 </div>
 <p class="hint">If you started the sign-in on another machine, such as a server where you ran the login command, paste the code into that waiting login prompt yourself.</p>
 <div class="label">Authorization code</div>

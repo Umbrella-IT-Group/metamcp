@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 import { isOAuthClientApproved, type OAuthClient } from "@repo/zod-types";
 import { randomBytes } from "crypto";
 import express from "express";
@@ -621,8 +623,11 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
  * Display only, so a failed address lookup shows as unknown, never a refusal.
  */
 async function selfRegistrationFacts(client: OAuthClient) {
+  // Recorded from a request header, so text that is not an address stays off
+  // the consent screen.
   const registeredFromIp = await oauthRepository
     .getRegistrationIp(client.client_id)
+    .then((ip) => (ip && isIP(ip) ? ip : null))
     .catch((error) => {
       logger.warn(
         "[oauth] consent info: registration address unavailable:",

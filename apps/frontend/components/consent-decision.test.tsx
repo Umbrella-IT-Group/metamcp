@@ -274,7 +274,7 @@ describe("when and from where a self-registered client registered", () => {
 
 describe("a callback on this machine", () => {
   const NOTE =
-    "Your browser may show an error page afterwards. Never copy or send its address to anyone.";
+    "Your browser may show an error page afterwards. Never send its address to anyone; paste it only into a sign-in you started yourself.";
 
   it.each([
     "http://localhost:53682/callback",
