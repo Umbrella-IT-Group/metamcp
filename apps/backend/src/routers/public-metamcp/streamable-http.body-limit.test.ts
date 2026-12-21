@@ -50,6 +50,7 @@ import {
 import express from "express";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -816,6 +817,25 @@ describe("a session-less request that cannot open a session", () => {
     });
   });
 
+  it("normalizes a partial Accept header when MCP_NORMALIZE_ACCEPT_HEADER=true", async () => {
+    const prev = process.env.MCP_NORMALIZE_ACCEPT_HEADER;
+    process.env.MCP_NORMALIZE_ACCEPT_HEADER = "true";
+    try {
+      const response = await postWithout(JSON.stringify(rpc("tools/list")), {
+        accept: "application/json",
+      });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual(NOT_INITIALIZED);
+    } finally {
+      if (prev === undefined) {
+        delete process.env.MCP_NORMALIZE_ACCEPT_HEADER;
+      } else {
+        process.env.MCP_NORMALIZE_ACCEPT_HEADER = prev;
+      }
+    }
+  });
+
   it("logs method names only: no params, no ids, no forged lines", async () => {
     const response = await postWithout(
       JSON.stringify([
@@ -1563,6 +1583,60 @@ describe("a session-less POST gets the SDK transport's own answer", () => {
     );
     expect(route.headers.find(([name]) => name === "content-length")?.[1]).toBe(
       String(Buffer.byteLength(route.body)),
+    );
+  });
+
+  describe("with MCP_NORMALIZE_ACCEPT_HEADER=true", () => {
+    const saved = process.env.MCP_NORMALIZE_ACCEPT_HEADER;
+    beforeEach(() => {
+      process.env.MCP_NORMALIZE_ACCEPT_HEADER = "true";
+    });
+    afterEach(() => {
+      if (saved === undefined) {
+        delete process.env.MCP_NORMALIZE_ACCEPT_HEADER;
+      } else {
+        process.env.MCP_NORMALIZE_ACCEPT_HEADER = saved;
+      }
+    });
+
+    it.each([
+      {
+        label: "an Accept without text/event-stream",
+        body: toolsList,
+        headers: { accept: "application/json" },
+        expectedStatus: 400,
+        expectedBody: NOT_INITIALIZED,
+      },
+      {
+        label:
+          "an Accept without text/event-stream and a body that is not JSON",
+        body: () => "{not json",
+        headers: { accept: "application/json" },
+        expectedStatus: 400,
+        expectedBody: {
+          jsonrpc: "2.0",
+          error: { code: -32700, message: "Parse error: Invalid JSON" },
+          id: null,
+        },
+      },
+      {
+        label: "a server/discover with an Accept without text/event-stream",
+        body: () => JSON.stringify(discoverProbe("discover-partial-accept")),
+        headers: { ...MODERN_PROBE_HEADERS, accept: "application/json" },
+        expectedStatus: 400,
+        expectedBody: discoverNotFound("discover-partial-accept"),
+      },
+    ])(
+      "normalizes $label instead of returning 406",
+      async ({ body, headers, expectedStatus, expectedBody }) => {
+        const route = await answerOf(await postWithout(body(), headers));
+
+        expect(route.status).toBe(expectedStatus);
+        expect(JSON.parse(route.body)).toEqual(expectedBody);
+        expect(route.headers.map(([name]) => name)).not.toContain(
+          "mcp-session-id",
+        );
+      },
     );
   });
 });

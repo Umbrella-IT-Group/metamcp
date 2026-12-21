@@ -502,6 +502,56 @@ export async function dispatchTracked(
   }
 }
 
+const NORMALIZED_ACCEPT_HEADER = "application/json, text/event-stream";
+
+/**
+ * Opt-in compatibility switch for clients (such as Codex) that send a missing
+ * or partial `Accept` header. Off by default so the strict SDK 406 response
+ * stays intact unless an operator sets `MCP_NORMALIZE_ACCEPT_HEADER=true`.
+ */
+function isAcceptHeaderNormalizationEnabled(): boolean {
+  return process.env.MCP_NORMALIZE_ACCEPT_HEADER === "true";
+}
+
+/**
+ * Rewrite a missing or partial `Accept` header to include both
+ * `application/json` and `text/event-stream` when opt-in normalization is
+ * enabled. Updates both `req.headers.accept` and `req.rawHeaders` because
+ * `transportHeaderView` and `@hono/node-server` read `rawHeaders`.
+ */
+export function normalizeStreamableHttpAcceptHeader(
+  req: express.Request,
+): void {
+  if (!isAcceptHeaderNormalizationEnabled() || !req.headers) return;
+  const acceptHeader = req.headers.accept;
+  const acceptsJson =
+    typeof acceptHeader === "string" &&
+    acceptHeader.includes("application/json");
+  const acceptsEventStream =
+    typeof acceptHeader === "string" &&
+    acceptHeader.includes("text/event-stream");
+
+  if (!acceptsJson || !acceptsEventStream) {
+    req.headers.accept = NORMALIZED_ACCEPT_HEADER;
+    if (Array.isArray(req.rawHeaders)) {
+      const nextRawHeaders: string[] = [];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i];
+        const value = req.rawHeaders[i + 1];
+        if (
+          name !== undefined &&
+          value !== undefined &&
+          name.toLowerCase() !== "accept"
+        ) {
+          nextRawHeaders.push(name, value);
+        }
+      }
+      nextRawHeaders.push("Accept", NORMALIZED_ACCEPT_HEADER);
+      req.rawHeaders = nextRawHeaders;
+    }
+  }
+}
+
 /**
  * Dispatch a transport request inside the M365 request-scoped user
  * context (AsyncLocalStorage). The context carries a better-auth user id
@@ -535,6 +585,7 @@ function handleRequestWithUserContext(
   res: express.Response,
   parsedBody?: unknown,
 ): Promise<void> {
+  normalizeStreamableHttpAcceptHeader(req);
   const context =
     authReq.authMethod === "oauth" && authReq.oauthUserId
       ? { userId: authReq.oauthUserId }
@@ -1529,6 +1580,7 @@ async function prereadSessionlessPost(
   res: express.Response,
   endpointName: string,
 ): Promise<SessionlessPostPreread> {
+  normalizeStreamableHttpAcceptHeader(req);
   const headers = transportHeaderView(req);
   const accept = headers?.get("accept");
   if (

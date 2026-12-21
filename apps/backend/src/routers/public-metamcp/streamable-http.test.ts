@@ -158,6 +158,7 @@ import streamableHttpRouter, {
   buildSessionsHealthPayload,
   cleanupSession,
   dispatchTracked,
+  normalizeStreamableHttpAcceptHeader,
   publicSessionSweeper,
   reapIdleSession,
   recoverPersistedSession,
@@ -2615,5 +2616,96 @@ describe("POST /:endpoint/mcp -- a forced 500 answers the constant body, not the
     // The old envelope's literal keys are gone too.
     expect(body).not.toContain("Internal server error");
     expect(body).not.toContain("timestamp");
+  });
+});
+
+describe("normalizeStreamableHttpAcceptHeader", () => {
+  const saved = process.env.MCP_NORMALIZE_ACCEPT_HEADER;
+
+  afterEach(() => {
+    if (saved === undefined) {
+      delete process.env.MCP_NORMALIZE_ACCEPT_HEADER;
+    } else {
+      process.env.MCP_NORMALIZE_ACCEPT_HEADER = saved;
+    }
+  });
+
+  function makeReq(
+    accept: string | undefined,
+    rawHeaders?: string[],
+  ): express.Request {
+    return {
+      headers: accept === undefined ? {} : { accept },
+      rawHeaders:
+        rawHeaders ?? (accept === undefined ? [] : ["Accept", accept]),
+    } as unknown as express.Request;
+  }
+
+  it("leaves partial and missing Accept headers untouched when disabled (default)", () => {
+    delete process.env.MCP_NORMALIZE_ACCEPT_HEADER;
+
+    const missing = makeReq(undefined);
+    normalizeStreamableHttpAcceptHeader(missing);
+    expect(missing.headers.accept).toBeUndefined();
+    expect(missing.rawHeaders).toEqual([]);
+
+    const partial = makeReq("application/json");
+    normalizeStreamableHttpAcceptHeader(partial);
+    expect(partial.headers.accept).toBe("application/json");
+    expect(partial.rawHeaders).toEqual(["Accept", "application/json"]);
+
+    process.env.MCP_NORMALIZE_ACCEPT_HEADER = "false";
+    normalizeStreamableHttpAcceptHeader(partial);
+    expect(partial.headers.accept).toBe("application/json");
+    expect(partial.rawHeaders).toEqual(["Accept", "application/json"]);
+  });
+
+  it.each([
+    ["missing Accept", undefined, []],
+    [
+      "only application/json",
+      "application/json",
+      ["accept", "application/json"],
+    ],
+    [
+      "only text/event-stream",
+      "text/event-stream",
+      ["Accept", "text/event-stream", "accept", "text/plain"],
+    ],
+  ])(
+    "rewrites %s to both media types in headers and rawHeaders when enabled",
+    (_label, accept, rawAcceptPairs) => {
+      process.env.MCP_NORMALIZE_ACCEPT_HEADER = "true";
+      const req = makeReq(accept, ["Host", "example.com", ...rawAcceptPairs]);
+
+      normalizeStreamableHttpAcceptHeader(req);
+
+      expect(req.headers.accept).toBe("application/json, text/event-stream");
+      expect(req.rawHeaders).toEqual([
+        "Host",
+        "example.com",
+        "Accept",
+        "application/json, text/event-stream",
+      ]);
+    },
+  );
+
+  it("leaves Accept untouched when both media types are already present", () => {
+    process.env.MCP_NORMALIZE_ACCEPT_HEADER = "true";
+    const full = "text/event-stream, application/json;q=0.9";
+    const req = makeReq(full, ["Accept", full]);
+
+    normalizeStreamableHttpAcceptHeader(req);
+
+    expect(req.headers.accept).toBe(full);
+    expect(req.rawHeaders).toEqual(["Accept", full]);
+  });
+
+  it("no-ops safely when a test double omits req.headers", () => {
+    process.env.MCP_NORMALIZE_ACCEPT_HEADER = "true";
+    const req = {} as express.Request;
+
+    expect(() => normalizeStreamableHttpAcceptHeader(req)).not.toThrow();
+    expect(req.headers).toBeUndefined();
   });
 });
