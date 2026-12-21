@@ -35,7 +35,6 @@ const ROUTERS = [
   "config",
   "logs",
   "accessGroups",
-  "endpointPresentation",
   "audit",
 ];
 const appRouter = createAppRouter({

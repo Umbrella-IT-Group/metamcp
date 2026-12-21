@@ -1,12 +1,12 @@
 /**
- * Migration 0044: the endpoint_presentation table.
+ * Migration 0044: the endpoint_presentation table. Nothing reads or writes the
+ * table any more; the migration still runs on every install.
  *
  * Layer 1 (always runs): the migration SQL, the drizzle journal entry and the
  * schema.ts mirror are asserted directly. A journal entry whose `when` does not
- * out-rank the previous max is SILENTLY skipped by drizzle, and the gateway's
- * resolver fails open to "no presentation", so a skipped migration would show
- * up as a feature that quietly does nothing: ordering is a test, not a review
- * item.
+ * out-rank the previous max is SILENTLY skipped by drizzle, which would leave
+ * a database without a table schema.ts declares: ordering is a test, not a
+ * review item.
  *
  * Layer 2 (opt-in via TEST_DATABASE_URL): the real Drizzle migrator runs the
  * whole journal on a fresh database, twice; the migration's own statements are
@@ -19,8 +19,7 @@
  * Oracles: the bounds are the design's (title 1 to 80 characters on one line;
  * instructions 1 to 1500 characters with no C0 control other than TAB, LF and
  * CR); `char_length` counts code points, which is why an 80-code-point title of
- * astral characters (160 UTF-16 units) passes the CHECK and the application
- * refuses it, the application being the stricter layer.
+ * astral characters (160 UTF-16 units) passes the CHECK.
  *
  *   cd apps/backend
  *   DATABASE_URL=<url> npx drizzle-kit migrate
@@ -145,7 +144,7 @@ describe("schema.ts mirror: so `drizzle-kit generate` re-adds nothing", () => {
   it("declares the table, its columns and the three CHECKs", () => {
     expect(schema).toContain('"endpoint_presentation"');
     expect(schema).toContain(
-      'tool_listing: text("tool_listing")\n      .$type<ToolListingMode>()\n      .notNull()\n      .default("full")',
+      'tool_listing: text("tool_listing").notNull().default("full")',
     );
     for (const name of [
       "endpoint_presentation_tool_listing_check",
@@ -380,9 +379,8 @@ describeIfDb("migration 0044 against a REAL postgres", () => {
       );
     });
 
-    it("counts code points, so the application, which counts UTF-16 units, is the stricter layer", async () => {
-      // 80 astral characters: 80 code points (accepted here) and 160 UTF-16
-      // units (refused by the application's own 80-unit bound).
+    it("counts code points, not UTF-16 units", async () => {
+      // 80 astral characters: 80 code points and 160 UTF-16 units.
       await accepted({ title: "\u{1F600}".repeat(80) });
       await refused(
         { title: "\u{1F600}".repeat(81) },

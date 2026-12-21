@@ -18,7 +18,6 @@ import type {
   FakeQuery,
   FakeToolMappingState,
 } from "./tool-mapping-db.fixtures";
-import type { ListingOriginsContext } from "./tool-overrides.functional";
 
 const { state, queries } = vi.hoisted(() => ({
   state: {
@@ -137,10 +136,9 @@ describe("the override list middleware", () => {
     }
   });
 
-  it("records the origins of a shared listed name in input order", async () => {
-    // t1 keeps its own name and t2 is renamed to t1's name: one listed name,
-    // two origins. Their order in the sink is read by the lean catalog, so it
-    // must not depend on which lookup finished first.
+  it("keeps two tools that share a listed name in input order", async () => {
+    // t1 keeps its own name and t2 is renamed to t1's name. The description
+    // says which tool is which.
     state.mappings = [
       {
         namespaceUuid: NS,
@@ -153,17 +151,20 @@ describe("the override list middleware", () => {
     for (const delays of runs(["alpha__t1", "alpha__t2"])) {
       clearOverrideCache();
       delayLookups(delays);
-      const sink = new Map<string, string[]>();
-      const callContext: ListingOriginsContext = {
-        ...context,
-        listingOrigins: sink,
-      };
 
-      await createToolOverridesListToolsMiddleware({ cacheEnabled: false })(
-        async () => ({ tools: ["alpha__t1", "alpha__t2"].map(tool) }),
-      )({ method: "tools/list", params: {} }, callContext);
+      const listed = await createToolOverridesListToolsMiddleware({
+        cacheEnabled: false,
+      })(async () => ({
+        tools: ["alpha__t1", "alpha__t2"].map((name) => ({
+          ...tool(name),
+          description: name,
+        })),
+      }))({ method: "tools/list", params: {} }, context);
 
-      expect(sink.get("alpha__t1")).toEqual(["alpha__t1", "alpha__t2"]);
+      expect(listed.tools.map((t) => [t.name, t.description])).toEqual([
+        ["alpha__t1", "alpha__t1"],
+        ["alpha__t1", "alpha__t2"],
+      ]);
     }
   });
 });

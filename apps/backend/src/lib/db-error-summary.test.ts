@@ -9,10 +9,10 @@ describe("database error summary", () => {
   it("does not trust a wrapper message that copies a query error", () => {
     const cause = Object.assign(new Error(SECRET), {
       code: "23514",
-      constraint: "presentation_check",
+      constraint: "tool_description_check",
     });
     const queryError = new DrizzleQueryError(
-      "insert into endpoint_presentation (instructions) values ($1)",
+      "insert into tools (description) values ($1)",
       [SECRET],
       cause,
     );
@@ -25,7 +25,7 @@ describe("database error summary", () => {
     expect(summary).not.toContain("insert into");
     expect(summary).toContain("DrizzleQueryError");
     expect(summary).toContain("code=23514");
-    expect(summary).toContain("constraint=presentation_check");
+    expect(summary).toContain("constraint=tool_description_check");
   });
 
   it("drops unknown messages even when no query marker is present", () => {

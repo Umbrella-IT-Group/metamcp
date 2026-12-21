@@ -9,9 +9,7 @@ import {
   ListPromptsRequestSchema,
   ListResourcesRequestSchema,
   ListResourceTemplatesRequestSchema,
-  ListToolsRequest,
   ListToolsRequestSchema,
-  ListToolsResult,
   ListToolsResultSchema,
   McpError,
   ReadResourceRequestSchema,
@@ -42,16 +40,9 @@ import {
   classifyBackendAuthRejection,
   describeBackendAuthRejection,
 } from "./backend-auth-rejection";
-import { getCallerContext } from "./caller-context-store";
 import { toCallerFacingError } from "./caller-facing-error";
 import { ConnectedClient } from "./client";
 import { resolveColdConnectBrokerFallback } from "./cold-connect-broker-fallback";
-import {
-  buildServerMetadata,
-  effectivePresentation,
-  type SessionPresentation,
-  withoutOutputSchema,
-} from "./endpoint-presentation";
 import {
   getMcpServers,
   getNamespaceListingServers,
@@ -59,26 +50,11 @@ import {
 } from "./fetch-metamcp";
 import { GATEWAY_CAPABILITIES } from "./gateway-capabilities";
 import {
-  LEAN_CATALOG_TTL_MS,
-  LeanCatalog,
-  leanMetaTools,
-} from "./lean-listing";
-import { createLeanPrelude } from "./lean-prelude";
-import {
   RecoverySessionPool,
   requestWithSessionRecovery,
 } from "./list-handler-recovery";
-import { metamcpLogStore } from "./log-store";
 import { mcpServerPool } from "./mcp-server-pool";
 import { createAuditingMiddleware } from "./metamcp-middleware/auditing.functional";
-import {
-  type ClassifiedCallContext,
-  classifiedTargetDecision,
-  type ClassifiedTargetEnvironment,
-  classifiedTargetRefusal,
-  createClassifiedTargetMiddleware,
-  type ReverifyBudget,
-} from "./metamcp-middleware/classified-target.functional";
 import {
   createFilterCallToolMiddleware,
   createFilterListToolsMiddleware,
@@ -95,8 +71,6 @@ import { createTimeoutHintMiddleware } from "./metamcp-middleware/timeout-hint.f
 import {
   createToolOverridesCallToolMiddleware,
   createToolOverridesListToolsMiddleware,
-  type ListingOriginsContext,
-  onOverrideCacheCleared,
 } from "./metamcp-middleware/tool-overrides.functional";
 import { onNamespaceMountChange } from "./namespace-mount-events";
 import {
@@ -173,32 +147,7 @@ export const createServer = async (
   namespaceUuid: string,
   sessionId: string,
   includeInactiveServers: boolean = false,
-  // What this session presents beyond the defaults (title, instructions,
-  // output-schema trim), resolved by the router at initialize from the
-  // endpoint's settings, or restored from the session's pin on lazy recovery.
-  // Omitted for every session that has none, which is then served exactly as
-  // before this parameter existed.
-  presentationInput?: SessionPresentation,
 ) => {
-  // Applied again here although the router already applied it: every path into
-  // this function, the admin Inspector and tests included, is then subject to
-  // the MCP_ENDPOINT_PRESENTATION kill switch. Applying it twice is harmless.
-  const presentation = effectivePresentation(presentationInput);
-  // A lean session lists four meta tools instead of the catalog (lean-
-  // listing.ts). The trim is moot there: lean listings carry no output schemas
-  // and `describe_tool` returns one only on request.
-  const lean = presentation?.toolListing === "lean";
-  const omitOutputSchemas = presentation?.omitOutputSchemas === true && !lean;
-  // Declared up front, before any handler or listener that reads them, so no
-  // later-running closure can reach them before they exist.
-  let leanCatalog: LeanCatalog | undefined;
-  // Stops the lean snapshot hearing of override changes (set once the catalog
-  // exists, cleared when the session closes).
-  let stopOverrideChangeListener: (() => void) | undefined;
-  // How many servers the last client-facing listing could not reach, for the
-  // lean search's `unavailable_server_count`. A count and never names: a
-  // server the policy hides from this caller can fail too.
-  let lastListingUnavailableCount = 0;
   const toolToClient: Record<string, ConnectedClient> = {};
   const toolToServerUuid: Record<string, string> = {};
   // Which server first claimed each fully-qualified tool name, so a second
@@ -221,27 +170,21 @@ export const createServer = async (
     return false;
   };
 
-  // serverInfo and instructions go in through the constructor because it is
-  // the only clean carrier: the SDK reads `instructions` once, there, and
-  // keeps serverInfo as given. For a session with no presentation this is
-  // argument for argument the call this function always made: `name` is the
-  // same string (it never varies, the self-reference checks below compare it)
-  // and neither a `title` key nor `instructions` is present.
-  const metadata = buildServerMetadata(namespaceUuid, presentation);
-  const server = new Server(metadata.serverInfo, {
-    // Capabilities live in `gateway-capabilities.ts` as a single
-    // source of truth — the same object is hashed into
-    // `GATEWAY_CAPABILITY_HASH` (PR #23) and stamped onto every
-    // persisted session row, so lazy-recovery can refuse only when
-    // the advertised set actually changed across a restart. Mutate
-    // the constant, not this declaration. Presentation never touches it:
-    // neither a title nor instructions is a capability, so the hash, and
-    // with it every persisted session's recoverability, is unchanged.
-    capabilities: GATEWAY_CAPABILITIES,
-    ...(metadata.instructions !== undefined
-      ? { instructions: metadata.instructions }
-      : {}),
-  });
+  const server = new Server(
+    {
+      name: `metamcp-unified-${namespaceUuid}`,
+      version: "1.0.0",
+    },
+    {
+      // Capabilities live in `gateway-capabilities.ts` as a single
+      // source of truth — the same object is hashed into
+      // `GATEWAY_CAPABILITY_HASH` (PR #23) and stamped onto every
+      // persisted session row, so lazy-recovery can refuse only when
+      // the advertised set actually changed across a restart. Mutate
+      // the constant, not this declaration.
+      capabilities: GATEWAY_CAPABILITIES,
+    },
+  );
 
   // Subscribers we've registered on backend `ConnectedClient`s for this
   // upstream `Server`. We track them so the `server.onclose` hook below
@@ -295,15 +238,6 @@ export const createServer = async (
     // stale names must not remain verified until the consumer lists again.
     toolSchemaGeneration += 1;
     toolArgSchemas.replace([]);
-    // The next search must see the change, not a snapshot taken before it.
-    leanCatalog?.invalidate();
-    // A lean session's advertised tool list cannot change: it is always the
-    // same four meta tools, so a re-list would return the same four and the
-    // notification would only cost the client a round trip. What changed is
-    // visible to the next search, which re-lists because the snapshot was just
-    // dropped. `tools.listChanged` stays advertised (gateway-capabilities.ts):
-    // it is part of the capability hash that lazy recovery compares.
-    if (lean) return;
     try {
       await server.notification({
         method: "notifications/tools/list_changed",
@@ -403,10 +337,7 @@ export const createServer = async (
         renotifyCapLogged.delete(mcpServerUuid);
       }
     }
-    // Not for a lean session: it would never send the notification, so a watch
-    // would only cost backend probes and make the cap warning claim
-    // notifications that were never sent. Everything above still runs.
-    if (proxyClosed || lean || !toolsListRenotifyEnabled()) return;
+    if (proxyClosed || !toolsListRenotifyEnabled()) return;
     for (const [mcpServerUuid, params] of unreachableServers) {
       if (owedServers.has(mcpServerUuid)) continue;
       const serverName = params.name || mcpServerUuid;
@@ -457,7 +388,6 @@ export const createServer = async (
     registeredSubscriptions.clear();
     stopOwedServerWatches();
     stopMountChangeListener();
-    stopOverrideChangeListener?.();
   };
 
   /**
@@ -993,10 +923,6 @@ export const createServer = async (
             }
             toolToClient[toolName] = activeSession;
             toolToServerUuid[toolName] = mcpServerUuid;
-            (context as ListingOriginsContext).listingServerUuids?.set(
-              toolName,
-              mcpServerUuid,
-            );
             toolsWithSource.push({
               ...tool,
               name: toolName,
@@ -1134,10 +1060,9 @@ export const createServer = async (
             errorGatedUuids.has(mcpServerUuid) ? " (error-gated)" : ""
           }`,
       );
-      const renotify =
-        toolsListRenotifyEnabled() && !lean
-          ? " This session gets notifications/tools/list_changed when the server answers again."
-          : "";
+      const renotify = toolsListRenotifyEnabled()
+        ? " This session gets notifications/tools/list_changed when the server answers again."
+        : "";
       throw new McpError(
         ErrorCode.InternalError,
         `tools/list could not reach ${described.join(", ")}: no tools were listed, which is not the same as an empty tool list. Retry shortly.${renotify}`,
@@ -1149,7 +1074,6 @@ export const createServer = async (
       );
     }
 
-    lastListingUnavailableCount = failedServers.length;
     return { tools: allTools };
   };
 
@@ -1462,75 +1386,7 @@ export const createServer = async (
         if (onprogress) mcpRequestOptions.onprogress = onprogress;
       }
 
-      // The verdict this call is judged by. A revoked verdict that a fresh
-      // listing gives again is replaced here by a NEW context that differs only
-      // in its validity check. The context the chain handed in is per call, but
-      // it is never edited either, and the session's own never holds a verdict.
-      let verdictContext = context;
-      // This check point's one re-verification. It lives out here, not inside
-      // `callOnce`, so the first send and the replay share it: a verdict
-      // revoked a second time during recovery is refused, not looked at again.
-      const reverifyBudget: ReverifyBudget = { used: false };
-      const verdictStands = (): boolean =>
-        classifiedTargetRefusal(request, verdictContext, serverUuid) ===
-        undefined;
-      /**
-       * Gives a verdict that does not stand its one look at a fresh listing
-       * (see `classifiedTargetDecision`): a refusal to return, or `undefined`
-       * to go on with a verdict that stands again. Called only when
-       * `verdictStands()` is false, so a call with no verdict or a verdict that
-       * stands awaits nothing.
-       *
-       * It runs OUTSIDE the recovery `try` below on purpose. That `catch`
-       * decides, from an error's text, whether the backend provably never ran
-       * a request and so may be sent again. A failure of this decision is not a
-       * failure of a backend request: whatever its text says ("Not connected"
-       * included), it must neither start a recovery nor send anything. A
-       * cancel is reported as the call chain reports any other.
-       */
-      const reverifyBeforeSend = async (): Promise<
-        CallToolResult | undefined
-      > => {
-        try {
-          const decision = await classifiedTargetDecision(
-            request,
-            verdictContext,
-            {
-              ...classifiedTargetEnvironment,
-              budget: reverifyBudget,
-              resolvedServerUuid: serverUuid,
-            },
-          );
-          if (decision.refusal) return decision.refusal;
-          verdictContext = decision.context;
-          return undefined;
-        } catch (error) {
-          if (error instanceof ToolCallCancelledError) noteCancelled();
-          throw error;
-        }
-      };
-
       const callOnce = async (session: ConnectedClient) => {
-        // The filter, dynamic routing, timeout config, recovery and a
-        // re-verification all await. This is the last word: it checks a
-        // `call_tool` verdict immediately before each send, with the actual
-        // backend UUID (the prefix may have been reused, or same-target hints
-        // invalidated), in the same synchronous run as the request below, so
-        // nothing can be invalidated between the two. After a re-verification
-        // it is also the router's own check in its own continuation: the
-        // decision's check alone is not enough, because another call can
-        // invalidate the catalog before this one resumes. Nothing else may be
-        // awaited between this check and the send. A refusal sends nothing, so
-        // there is nothing to cancel.
-        const refusal = classifiedTargetRefusal(
-          request,
-          verdictContext,
-          serverUuid,
-        );
-        if (refusal) {
-          classifiedTargetEnvironment.onRefused?.("changed");
-          return refusal;
-        }
         try {
           return await session.client.request(
             {
@@ -1552,10 +1408,6 @@ export const createServer = async (
         }
       };
 
-      if (!verdictStands()) {
-        const refused = await reverifyBeforeSend();
-        if (refused) return refused;
-      }
       try {
         return (await callOnce(clientForTool)) as CallToolResult;
       } catch (error) {
@@ -1659,14 +1511,6 @@ export const createServer = async (
         }
         toolToClient[name] = freshSession;
 
-        // Recovery is what revokes a verdict (the pool's invalidation fires the
-        // list-changed subscribers, which drop the catalog snapshot), so this
-        // is where a read-only call used to be refused for nothing. If this
-        // call already used its attempt, the verdict is refused as it stands.
-        if (!verdictStands()) {
-          const refused = await reverifyBeforeSend();
-          if (refused) return refused;
-        }
         try {
           return (await callOnce(freshSession)) as CallToolResult;
         } catch (retryError) {
@@ -1745,47 +1589,6 @@ export const createServer = async (
     },
   });
 
-  // The lean listing's own log lines. System category (persisted and mirrored
-  // to stdout), never tool_call: a meta call executes nothing, so the tool-call
-  // views stay "who ran which real tool". Counts and durations only, and no
-  // name of a tool or a server.
-  const leanLog = (level: "info" | "warn", message: string): void => {
-    metamcpLogStore.record({
-      category: "system",
-      serverName: "gateway",
-      level,
-      message,
-      sessionId: handlerContext.sessionId,
-      clientName: getCallerContext()?.clientName ?? handlerContext.clientName,
-    });
-  };
-
-  // What the two check points of a `call_tool` verdict report, in the lean
-  // listing's own words. Fixed text only: no argument value, no tool output,
-  // no backend error body and no tool or server name ever goes in a line.
-  const classifiedTargetEnvironment: ClassifiedTargetEnvironment = {
-    onRefused: (cause) =>
-      leanLog(
-        "warn",
-        cause === "unavailable"
-          ? "lean listing: call_tool could not read the catalog to re-verify a revoked verdict"
-          : "lean listing: call_tool refused a tool that changed",
-      ),
-    onReverified: () =>
-      leanLog(
-        "info",
-        "lean listing: call_tool verdict re-verified after a catalog change",
-      ),
-    onTimeoutSettingUnusable: () =>
-      leanLog(
-        "warn",
-        "lean listing: call_tool re-verification used the default wait limit; the configured limit was unusable",
-      ),
-    // MCP_MAX_TOTAL_TIMEOUT also bounds this wait (classified-target
-    // .functional.ts, awaitReverification). Read when a wait starts.
-    maxTotalTimeoutMs: () => configService.getMcpMaxTotalTimeout(),
-  };
-
   const callToolWithMiddleware = compose(
     // Outermost: records every call (incl. denied) to the Live Logs store.
     // A name this proxy holds no schema for is shaped after the call from its
@@ -1810,14 +1613,6 @@ export const createServer = async (
     // so the filter sees exactly the name it saw before; an alias call is
     // refused with the same text its real name gets (it names the real tool).
     createToolOverridesCallToolMiddleware({ cacheEnabled: true }),
-    // Directly after the alias resolution above, before anything that judges or
-    // runs the tool: a `call_tool` call (the lean listing's read-only door) is
-    // refused when the name now leads to another tool than the one its
-    // read-only verdict was given for. A call that carries no verdict passes
-    // untouched. A verdict that a catalog invalidation revoked is given one
-    // look at a fresh listing first. See classified-target.functional.ts; do
-    // not move it.
-    createClassifiedTargetMiddleware(classifiedTargetEnvironment),
     // The mount status is part of this verdict: a public session's call to a
     // server whose mount is INACTIVE is refused here even when the session
     // still holds a route to it from an earlier listing, and the handler then
@@ -1838,19 +1633,12 @@ export const createServer = async (
     // createAuthorizationMiddleware(),
   )(originalCallToolHandler);
 
-  // The real client-facing listing: the whole chain (overrides, policy filter),
-  // the audit snapshot and the routes it registers. A lean session never
-  // serves this to its client as `tools/list`; its search and describe read
-  // it through the catalog below, so they see exactly what a non-lean client
-  // of the same namespace would see.
-  const listForClient = async (
-    request: ListToolsRequest,
-    context: MetaMCPHandlerContext = handlerContext,
-  ): Promise<ListToolsResult> => {
+  // Set up the handlers with middleware
+  server.setRequestHandler(ListToolsRequestSchema, async (request) => {
     const generation = ++toolSchemaGeneration;
     toolArgSchemas.replace([]);
     const recorded = (async () => {
-      const result = await listToolsWithMiddleware(request, context);
+      const result = await listToolsWithMiddleware(request, handlerContext);
       // Use final names after filters and overrides, and discard removed names.
       // Another proxy's listing cannot teach this routing instance a schema.
       // A notification or overlapping listing makes an older response unsafe
@@ -1867,99 +1655,9 @@ export const createServer = async (
     } finally {
       if (clientListing === recorded) clientListing = undefined;
     }
-  };
-
-  if (lean) {
-    const catalog: LeanCatalog = new LeanCatalog({
-      load: async () => {
-        const isCurrent = catalog.captureValidity();
-        // This listing's own sink, on its own clone of the context: the
-        // overrides record into it which backend tool each listed name stands
-        // for, so `call_tool` can tie its read-only verdict to that tool.
-        const origins = new Map<string, string[]>();
-        const serverUuids = new Map<string, string>();
-        const listingContext: ListingOriginsContext = {
-          ...handlerContext,
-          listingOrigins: origins,
-          listingServerUuids: serverUuids,
-        };
-        const listing = await listForClient(
-          { method: "tools/list", params: {} },
-          listingContext,
-        );
-        return {
-          tools: listing.tools,
-          unavailable: lastListingUnavailableCount,
-          origins,
-          serverUuids,
-          isCurrent,
-        };
-      },
-      now: () => Date.now(),
-      ttlMs: LEAN_CATALOG_TTL_MS,
-    });
-    leanCatalog = catalog;
-    // The snapshot holds each tool's name, hints and identity as the overrides
-    // had them, so an override change drops it: a search or describe after the
-    // setter shows the change. Invalidation also revokes verdicts already in
-    // flight: a same-target annotation flip cannot be caught by identity alone.
-    stopOverrideChangeListener = onOverrideCacheCleared(namespaceUuid, () =>
-      catalog.invalidate(),
-    );
-  }
-
-  // Set up the handlers with middleware
-  server.setRequestHandler(ListToolsRequestSchema, async (request) => {
-    // Static: no backend, no database, and no state touched. A lean
-    // `tools/list` must not bump the schema generation or clear the audit
-    // registry, because no real listing was exposed to the client.
-    if (lean) return { tools: [...leanMetaTools()] };
-    const result = await listForClient(request);
-    // The trim applies to what the client receives only. The audit snapshot
-    // was taken from the untrimmed result inside `listForClient`, and
-    // `withoutOutputSchema` copies, so the shared result objects the
-    // middleware caches keep are untouched. A session with no trim gets the
-    // very same object as before.
-    return omitOutputSchemas
-      ? { ...result, tools: result.tools.map(withoutOutputSchema) }
-      : result;
   });
 
-  // Only a lean session has a prelude, so every other session answers
-  // `search_tools`, `call_tool` and the rest exactly as it always did
-  // (`Invalid tool name format`). The prelude answers a search or describe, or
-  // hands back the request the chain should run: the rewritten real-name call
-  // of a call meta tool, or the unchanged call of a direct real-name call.
-  // `callToolWithMiddleware` below stays the only way a tool executes, so a
-  // lean call is audited, redirected, overridden, filtered and timed on the
-  // REAL tool name, like any other.
-  const leanPrelude =
-    lean && leanCatalog
-      ? createLeanPrelude({ catalog: leanCatalog, log: leanLog })
-      : undefined;
-
-  server.setRequestHandler(CallToolRequestSchema, async (incoming, extra) => {
-    const prelude = leanPrelude ? await leanPrelude(incoming) : undefined;
-    if (prelude?.answer) return prelude.answer;
-    const request = prelude?.request ?? incoming;
-    // A `call_tool` call carries the tool its read-only verdict was given for,
-    // on a clone of the instance context made for this call alone (the filter
-    // does the same with its verdict). The instance context is shared by every
-    // concurrent call of the session, so the field never goes on it. The
-    // callback that re-verifies the verdict after a catalog invalidation rides
-    // with it, and the fresh validity check a re-verification returns replaces
-    // the one on a copy of this clone, never on the instance's context or on
-    // another call's.
-    const callContext: ClassifiedCallContext =
-      prelude?.classifiedTarget === undefined
-        ? handlerContext
-        : {
-            ...handlerContext,
-            classifiedTarget: prelude.classifiedTarget,
-            classifiedServerUuid: prelude.classifiedServerUuid,
-            classifiedTargetIsCurrent: prelude.classifiedTargetIsCurrent,
-            reverifyClassifiedTarget: prelude.reverifyClassifiedTarget,
-          };
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     // Progress goes back under the consumer's own token, and only when the
     // consumer sent one (MCP spec, basic/utilities/progress). A token that is
     // neither a string nor a number is not echoed.
@@ -1985,7 +1683,7 @@ export const createServer = async (
           transportClosed: () => server.transport === undefined,
           progress: relay,
         },
-        () => callToolWithMiddleware(request, callContext),
+        () => callToolWithMiddleware(request, handlerContext),
       );
     } catch (error) {
       // WARM path: a mint failure inside the injected fetch on the
@@ -2074,7 +1772,6 @@ export const createServer = async (
     // Idle and OpenAPI instances have no transport to fire server.onclose.
     // Unregister before awaiting backend cleanup, which can also fail.
     stopMountChangeListener();
-    stopOverrideChangeListener?.();
     // Cleanup is now handled by the pool
     await mcpServerPool.cleanupSession(sessionId);
   };

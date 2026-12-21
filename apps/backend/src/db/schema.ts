@@ -9,7 +9,6 @@ import {
   McpServerTypeEnum,
   type NamespaceToolPolicy,
   type OAuthClientRegistrationSource,
-  type ToolListingMode,
 } from "@repo/zod-types";
 import { sql } from "drizzle-orm";
 import {
@@ -1342,19 +1341,7 @@ export const accessGroupEndpointsTable = pgTable(
   ],
 );
 
-/**
- * Per-endpoint presentation (migration 0044): title, instructions, tool
- * listing mode and the output-schema trim, one row per endpoint and only while
- * something is non-default. No row means today's behaviour.
- *
- * A table of its own rather than columns on `endpoints`, for the reasons in the
- * migration header: the endpoint select list stays untouched, and authorship
- * stays human-only because no admin-plane procedure writes this table.
- *
- * Appended at the end of the file on purpose, and `endpointsTable` is not
- * edited: that keeps this change out of the region other work on the endpoint
- * row touches.
- */
+// Migration 0044. No longer read or written; kept because upgrades only add.
 export const endpointPresentationTable = pgTable(
   "endpoint_presentation",
   {
@@ -1363,10 +1350,7 @@ export const endpointPresentationTable = pgTable(
       .references(() => endpointsTable.uuid, { onDelete: "cascade" }),
     title: text("title"),
     instructions: text("instructions"),
-    tool_listing: text("tool_listing")
-      .$type<ToolListingMode>()
-      .notNull()
-      .default("full"),
+    tool_listing: text("tool_listing").notNull().default("full"),
     omit_output_schemas: boolean("omit_output_schemas")
       .notNull()
       .default(false),

@@ -16,8 +16,8 @@
  * listing can carry two) keep the order the caller assembled them in, which the
  * handlers make the mount order (never completion order).
  *
- * Pure and dependency-free, like `lean-listing.ts`, so every suite can import
- * it without mocking a database.
+ * Pure and dependency-free, so every suite can import it without mocking a
+ * database.
  */
 
 export interface NamedTool {
@@ -25,7 +25,7 @@ export interface NamedTool {
 }
 
 /** Byte-wise (UTF-16 code unit) order on the tool name. */
-export function compareToolNames(a: NamedTool, b: NamedTool): number {
+function compareToolNames(a: NamedTool, b: NamedTool): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 

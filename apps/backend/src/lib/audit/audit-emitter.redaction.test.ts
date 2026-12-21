@@ -6,7 +6,7 @@
  * "Failed query: <sql>\nparams: <bound values>" and which also carries the
  * bound values on `.params`. An audit row's bound values are the event: actor
  * labels, user agents, request detail, and administrator-authored text such
- * as endpoint instructions. Logging the raw error therefore copies the event
+ * as a tool description. Logging the raw error therefore copies the event
  * into the container log on exactly the path where the durable copy failed.
  * The report keeps what an operator needs to diagnose the failure (the error
  * class and the database's own error code and constraint) and nothing else.
@@ -35,7 +35,7 @@ const { emit, resetAuditFailureReportingForTesting, setAuditSinkForTesting } =
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const SECRET = "Instructions only an administrator wrote";
+const SECRET = "A description only an administrator wrote";
 
 function postgresCause(): Error {
   // The shape node-postgres gives a server-side error: a message that can
@@ -44,7 +44,7 @@ function postgresCause(): Error {
     new Error(`value too long for type character varying: ${SECRET}`),
     {
       code: "22001",
-      constraint: "endpoint_presentation_instructions_len",
+      constraint: "tools_description_len",
       detail: `Failing row contains (${SECRET}).`,
     },
   );
@@ -72,14 +72,14 @@ describe("audit write failure report", () => {
     setAuditSinkForTesting(async () => {
       throw new DrizzleQueryError(
         'insert into "audit_log" ("action", "detail") values ($1, $2)',
-        ["endpoint.presentation.set", JSON.stringify({ instructions: SECRET })],
+        ["namespace.update", JSON.stringify({ description: SECRET })],
         postgresCause(),
       );
     });
 
     emit({
       actor_type: "user",
-      action: "endpoint.presentation.set",
+      action: "namespace.update",
       outcome: "success",
     });
     await flush();
@@ -102,7 +102,7 @@ describe("audit write failure report", () => {
 
     emit({
       actor_type: "user",
-      action: "endpoint.presentation.set",
+      action: "namespace.update",
       outcome: "success",
     });
     await flush();
@@ -110,7 +110,7 @@ describe("audit write failure report", () => {
     const logged = loggedText();
     expect(logged).toContain("DrizzleQueryError");
     expect(logged).toContain("22001");
-    expect(logged).toContain("endpoint_presentation_instructions_len");
+    expect(logged).toContain("tools_description_len");
     expect(logged).toContain("audit row(s) lost since startup");
   });
 
@@ -124,7 +124,7 @@ describe("audit write failure report", () => {
 
     emit({
       actor_type: "user",
-      action: "endpoint.presentation.set",
+      action: "namespace.update",
       outcome: "success",
     });
     await flush();
@@ -143,7 +143,7 @@ describe("audit write failure report", () => {
 
     emit({
       actor_type: "user",
-      action: "endpoint.presentation.set",
+      action: "namespace.update",
       outcome: "success",
     });
     await flush();
@@ -167,7 +167,7 @@ describe("audit write failure report", () => {
 
     emit({
       actor_type: "user",
-      action: "endpoint.presentation.set",
+      action: "namespace.update",
       outcome: "success",
       detail,
     });

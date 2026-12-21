@@ -52,7 +52,6 @@ export const TopologyRemovalHiddenSchema = z.object({
 /** What the removal takes with it, as the row's own content, counted. */
 export const TopologyRemovalCascadeSchema = z.object({
   kind: z.enum([
-    "endpoint_presentation",
     "namespace_server_mapping",
     "namespace_tool_mapping",
     "tool",

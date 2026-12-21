@@ -60,7 +60,6 @@ const ROUTERS = [
   "config",
   "logs",
   "accessGroups",
-  "endpointPresentation",
   "audit",
 ];
 const appRouter = createAppRouter({
@@ -144,7 +143,8 @@ describe("classification", () => {
     // remove and removalImpact, mcpServers.resetErrors), 89 to 94.
     // TEST-EDIT (SPEC, topology removal): six added (removalImpact and remove
     // of endpoints, namespaces and mcpServers), 94 to 100.
-    expect(ALL).toHaveLength(100);
+    // TEST-EDIT: endpointPresentation.get and set removed, 100 to 98.
+    expect(ALL).toHaveLength(98);
   });
 
   it("lists as operator mutations exactly the operator procedures that are mutations", () => {

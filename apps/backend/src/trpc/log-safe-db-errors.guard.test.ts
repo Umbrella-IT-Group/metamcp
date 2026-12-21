@@ -173,7 +173,7 @@ describe("tRPC implementations never log a caught error as it is", () => {
     const files = implementationFiles();
     expect(files.length).toBeGreaterThan(10);
     expect(files).toContain("mcp-servers.impl.ts");
-    expect(files).toContain("endpoint-presentation.impl.ts");
+    expect(files).toContain("endpoints.impl.ts");
   });
 
   it("finds no logger call that mentions a caught error outside describeDbError", () => {
