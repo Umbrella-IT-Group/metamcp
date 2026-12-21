@@ -2188,6 +2188,8 @@ describe("POST/GET /:endpoint/mcp — a refused session reuse answers 404, not 4
 
   /** The credential the mocked auth chain stamps; mutated per test. */
   let currentKeyUuid = "key-owner-uuid";
+  /** The endpoint the mocked lookup resolves; mutated per test. */
+  let currentEndpoint = "ep-guard";
 
   beforeAll(async () => {
     vi.mocked(lookupEndpoint).mockImplementation(((
@@ -2197,8 +2199,11 @@ describe("POST/GET /:endpoint/mcp — a refused session reuse answers 404, not 4
     ) => {
       Object.assign(req, {
         namespaceUuid: "ns-guard",
-        endpointName: "ep-guard",
-        endpoint: { uuid: "ep-guard-uuid", name: "ep-guard" },
+        endpointName: currentEndpoint,
+        endpoint: {
+          uuid: `${currentEndpoint}-uuid`,
+          name: currentEndpoint,
+        },
         authMethod: "api_key",
         apiKeyUuid: currentKeyUuid,
         auditRequestId: "req-guard",
@@ -2241,6 +2246,7 @@ describe("POST/GET /:endpoint/mcp — a refused session reuse answers 404, not 4
 
   beforeEach(() => {
     currentKeyUuid = "key-owner-uuid";
+    currentEndpoint = "ep-guard";
   });
 
   const post = (sessionId: string) =>
@@ -2374,6 +2380,128 @@ describe("POST/GET /:endpoint/mcp — a refused session reuse answers 404, not 4
     expect(mcpSessionsRepository.findById).not.toHaveBeenCalled();
 
     await cleanupSession(sessionId);
+  });
+
+  // Same key, another endpoint over the same namespace, so only the endpoint
+  // half of the binding can refuse it.
+  it.each(["POST", "GET"])(
+    "%s refuses a session id presented on another endpoint",
+    async (method) => {
+      const sessionId = `sess-route-other-endpoint-${method}`;
+      await seedBoundSession(sessionId, "ns-guard", "ep-guard", {
+        apiKeyUuid: "key-owner-uuid",
+      });
+      (mcpSessionsRepository.findById as ReturnType<typeof vi.fn>).mockClear();
+
+      currentEndpoint = "ep-other";
+      const response = await fetch(`${baseUrl}/metamcp/ep-other/mcp`, {
+        method,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-session-id": sessionId,
+        },
+        ...(method === "POST"
+          ? {
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/list",
+              }),
+            }
+          : {}),
+      });
+
+      expect(response.status).toBe(404);
+      expect(response.headers.get("Mcp-Session-Reinitialize-Required")).toBe(
+        "true",
+      );
+      expect(mcpSessionsRepository.findById).not.toHaveBeenCalled();
+      expect(metaMcpServerPool.getServerInstance).not.toHaveBeenCalled();
+
+      await cleanupSession(sessionId);
+    },
+  );
+
+  it.each([
+    ["another key", "key-sibling-uuid", "ep-guard"],
+    ["another endpoint", "key-owner-uuid", "ep-other"],
+  ])(
+    "DELETE from %s answers 404 and the owner's session survives",
+    async (_from, keyUuid, endpoint) => {
+      const sessionId = `sess-route-delete-${endpoint}-${keyUuid}`;
+      await seedBoundSession(sessionId, "ns-guard", "ep-guard", {
+        apiKeyUuid: "key-owner-uuid",
+      });
+
+      currentKeyUuid = keyUuid;
+      currentEndpoint = endpoint;
+      const response = await fetch(`${baseUrl}/metamcp/${endpoint}/mcp`, {
+        method: "DELETE",
+        headers: { "mcp-session-id": sessionId },
+      });
+
+      expect(response.status).toBe(404);
+      // Neither the live session nor its recovery row was torn down.
+      expect(metaMcpServerPool.cleanupSession).not.toHaveBeenCalled();
+      expect(mcpSessionsRepository.delete).not.toHaveBeenCalled();
+      expect(
+        resolveBoundSession(
+          sessionId,
+          fakeAuthReq({
+            namespaceUuid: "ns-guard",
+            endpointName: "ep-guard",
+            authMethod: "api_key",
+            apiKeyUuid: "key-owner-uuid",
+          }),
+        ).outcome,
+      ).toBe("ok");
+
+      await cleanupSession(sessionId);
+    },
+  );
+
+  it("does not recover an evicted session for a foreign key", async () => {
+    const sessionId = "sess-route-evicted-foreign";
+    await seedBoundSession(sessionId, "ns-guard", "ep-guard", {
+      apiKeyUuid: "key-owner-uuid",
+    });
+    // What eviction leaves behind: nothing resident, the row still there.
+    await reapIdleSession(sessionId);
+    (
+      mcpSessionsRepository.findById as ReturnType<typeof vi.fn>
+    ).mockResolvedValueOnce({
+      session_id: sessionId,
+      namespace_uuid: "ns-guard",
+      endpoint_name: "ep-guard",
+      auth_principal: hashAuthPrincipal("bound-key-value", "api_key"),
+      auth_method: "api_key",
+      init_params: {},
+      created_at: new Date(),
+      last_seen_at: new Date(),
+      gateway_boot_id: GATEWAY_BOOT_ID,
+      capability_hash: GATEWAY_CAPABILITY_HASH,
+    });
+    (metaMcpServerPool.getServer as ReturnType<typeof vi.fn>).mockClear();
+
+    currentKeyUuid = "key-sibling-uuid";
+    const response = await fetch(`${baseUrl}/metamcp/ep-guard/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-session-id": sessionId,
+        "x-api-key": "sibling-key-value",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+    expect(response.status).toBe(401);
+    expect(metaMcpServerPool.getServer).not.toHaveBeenCalled();
+    // Still not resident, for the foreign key or anyone else.
+    expect(resolveBoundSession(sessionId, fakeAuthReq({})).outcome).toBe(
+      "absent",
+    );
   });
 });
 

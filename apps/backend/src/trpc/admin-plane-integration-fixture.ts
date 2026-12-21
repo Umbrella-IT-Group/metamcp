@@ -44,6 +44,7 @@ export interface Fixture {
   otherMemberId: string;
   ownerCookie: string;
   memberCookie: string;
+  otherMemberCookie: string;
   operator: { key: string; uuid: string };
   sync: { key: string; uuid: string };
   publicNamespaceUuid: string;
@@ -728,6 +729,7 @@ export async function createFixture(
     otherMemberId: other.id,
     ownerCookie,
     memberCookie: member.cookie,
+    otherMemberCookie: other.cookie,
     operator: { key: operatorKey.key, uuid: operatorKey.uuid },
     sync: { key: syncKey.key, uuid: syncKey.uuid },
     publicNamespaceUuid: namespace.uuid,
