@@ -183,6 +183,11 @@ const LOCKED_FLOORS: { name: string; floor: string; advisory: string }[] = [
     floor: "2.1.3",
     advisory: "GHSA-rmxm-3fg6-px4f (through @modelcontextprotocol/sdk)",
   },
+  {
+    name: "semver",
+    floor: "6.3.2",
+    advisory: "GHSA-rfgr-cjwv-66j6 (lint tooling through eslint-plugin-react)",
+  },
 ];
 
 /** The root `pnpm.overrides` entries that name one package, as [key, range]. */
