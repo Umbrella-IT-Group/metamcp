@@ -307,18 +307,16 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
       response_type,
       client_id,
       redirect_uri,
-      scope,
       state,
       code_challenge,
       code_challenge_method,
     } = req.query;
 
+    // No scope or state: `state` is the client's own secret-like value.
     logger.info("OAuth authorize request:", {
       response_type,
       client_id,
       redirect_uri,
-      scope,
-      state,
       code_challenge_method,
     });
 
@@ -508,8 +506,7 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
     const oauthParams: OAuthParams = {
       client_id: finalClientId,
       redirect_uri: redirect_uri as string,
-      // Granted scope is server-decided, never taken from req.query — the
-      // requested `scope` above is logged for diagnostics only. See
+      // Granted scope is server-decided, never taken from req.query. See
       // GRANTED_OAUTH_SCOPE in ./utils.
       scope: GRANTED_OAUTH_SCOPE,
       state: state ? (state as string) : undefined,

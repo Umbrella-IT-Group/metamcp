@@ -524,6 +524,20 @@ describe("GET /oauth/authorize — being signed in is not consent", () => {
     expect(lines[0]).toContain(JSON.stringify(hostileId));
   });
 
+  it("logs the authorize request without its scope or state", async () => {
+    await authorize(SESSION_COOKIE);
+
+    const line = loggerMock.info.mock.calls.find(
+      (call) => call[0] === "OAuth authorize request:",
+    );
+    expect(line?.[1]).toEqual({
+      response_type: "code",
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT_URI,
+      code_challenge_method: "S256",
+    });
+  });
+
   it("redirects to the consent page with a signed request bound to the session user", async () => {
     const res = await authorize(SESSION_COOKIE);
 
