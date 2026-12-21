@@ -50,6 +50,40 @@ const metamcpServers: Map<
 > = new Map(); // MetaMCP servers by sessionId
 
 /**
+ * How long a namespace session is kept with no response open to its client.
+ *
+ * Nothing else ends a session whose DELETE never arrives: a closed or crashed
+ * tab, or a client that gave up after its initialize. Ending it the moment its
+ * event stream closes is too early, because a proxy idle cut or a short
+ * network drop closes that stream too, and the SDK client then reopens it, or
+ * goes on without one.
+ */
+export const SESSION_GRACE_MS = 5 * 60_000;
+
+/** Responses open per session, and the timer that runs while there is none. */
+const holds = new Map<string, { open: number; timer?: NodeJS.Timeout }>();
+
+/** Keep the session until `res` closes, and for the grace after the last one. */
+const holdSession = (sessionId: string, res: express.Response): void => {
+  const hold = holds.get(sessionId) ?? { open: 0 };
+  holds.set(sessionId, hold);
+  clearTimeout(hold.timer);
+  hold.open += 1;
+  const release = () => {
+    hold.open -= 1;
+    if (hold.open > 0 || holds.get(sessionId) !== hold) return;
+    hold.timer = setTimeout(() => {
+      logger.info(`Releasing abandoned MetaMCP session ${sessionId}`);
+      void cleanupSession(sessionId); // never rejects
+    }, SESSION_GRACE_MS);
+    hold.timer.unref();
+  };
+  // A client can be gone before its session exists; `close` has fired then.
+  if (res.closed) release();
+  else res.once("close", release);
+};
+
+/**
  * The transport for `sessionId` when the session belongs to the signed-in
  * user on `req` (lib/metamcp/inspector-sessions), else undefined. Every route
  * answers undefined as an unknown session, so another user's session id, or
@@ -123,6 +157,8 @@ const cleanupSession = async (
   sessionId: string,
 ): Promise<CleanupFailure | undefined> => {
   forgetInspectorSession(sessionId);
+  clearTimeout(holds.get(sessionId)?.timer);
+  holds.delete(sessionId);
   const transport = webAppTransports.get(sessionId);
   webAppTransports.delete(sessionId);
   const serverInstance = metamcpServers.get(sessionId);
@@ -148,20 +184,7 @@ metamcpRouter.get("/:uuid/mcp", async (req, res) => {
       res.status(404).end("Session not found");
       return;
     } else {
-      // The event stream is the session's life on this route: a closed or
-      // crashed tab ends the stream while its DELETE may never leave the
-      // browser, and nothing else expires an Inspector session. Only a stream
-      // the transport accepted counts: a second one is refused with 409.
-      res.on("close", () => {
-        if (
-          res.headersSent &&
-          res.statusCode === 200 &&
-          webAppTransports.get(sessionId) === transport
-        ) {
-          logger.info(`MetaMCP event stream closed for session ${sessionId}`);
-          void cleanupSession(sessionId); // never rejects
-        }
-      });
+      holdSession(sessionId, res);
       await transport.handleRequest(req, res);
     }
   } catch (error) {
@@ -235,12 +258,10 @@ metamcpRouter.post("/:uuid/mcp", refuseDeclaredOversize, async (req, res) => {
 
             await mcpServerInstance.server.connect(webAppTransport);
 
-            // No cleanup on this response's `close`. A StreamableHTTP session
-            // outlives the request that opened it, and this `res` is only the
-            // initialize response: cleanup used to be registered here, so the
-            // session was torn down as soon as the initialize answer ended and
-            // every follow-up request got 404. The session ends on the DELETE
-            // route below, or when its event stream (the GET route) closes.
+            // This response ends with the initialize answer, but the session
+            // outlives it: it ends on the DELETE route below, or once it has
+            // had no open response for SESSION_GRACE_MS.
+            holdSession(newSessionId, res);
           } catch (error) {
             logger.error(
               `Error initializing session ${newSessionId}:`,
@@ -286,6 +307,7 @@ metamcpRouter.post("/:uuid/mcp", refuseDeclaredOversize, async (req, res) => {
         // request text in the response (fork issue #301).
         res.status(404).end("Session not found");
       } else {
+        holdSession(sessionId, res);
         await runWithCallerContext(inspectorCaller(req), () =>
           (transport as StreamableHTTPServerTransport).handleRequest(req, res),
         );

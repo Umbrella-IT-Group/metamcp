@@ -3,8 +3,9 @@
  * belong to the signed-in user who opened them.
  *
  *  - The opener's later requests are served.
- *  - A session ends with its event stream, as well as with its DELETE: a
- *    closed tab may never send the DELETE, and nothing else expires a session.
+ *  - A session ends with its DELETE, or once it has had no open response for
+ *    SESSION_GRACE_MS: a closed tab may never send the DELETE, but a dropped
+ *    event stream alone must not end a session its client is still using.
  *  - Any other request naming the session (another user, or no user) gets the
  *    answer a session id that was never issued gets on that route, and reaches
  *    nothing. DELETE keeps its existing answers: 200 for any id, cleaning up
@@ -32,6 +33,7 @@ import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import express from "express";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -123,7 +125,7 @@ import {
   inspectorSessionBelongsToCaller,
 } from "../../lib/metamcp/inspector-sessions";
 import { mcpServerPool } from "../../lib/metamcp/mcp-server-pool";
-import metamcpRouter from "./metamcp";
+import metamcpRouter, { SESSION_GRACE_MS } from "./metamcp";
 
 const PROTOCOL_VERSION = "2025-06-18";
 const NAMESPACE_UUID = "dddddddd-4444-4444-8444-dddddddddddd";
@@ -278,8 +280,6 @@ describe("namespace Streamable HTTP session: who it answers", () => {
     await listed.text();
     expect(created[0].toolListings).toBe(1);
     expect((await getStream(USER_A, sessionId)).status).toBe(200);
-    // Cutting that stream ends the session: let it finish inside this test.
-    await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalled());
   });
 
   it("answers another user's POST like a never-issued id and reaches nothing", async () => {
@@ -435,15 +435,55 @@ describe("namespace Streamable HTTP session: who it answers", () => {
   });
 });
 
-describe("namespace session: its event stream", () => {
-  it("releases the session when the stream closes with no DELETE", async () => {
+describe("namespace session: when its client goes quiet", () => {
+  // Only timeouts are faked, and they also follow the real clock, so sockets
+  // and `settle` work as usual while a test can jump past the grace.
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout"],
+      shouldAdvanceTime: true,
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The Inspector's own SDK client, counting the event streams it was given. */
+  async function connectSdkClient() {
+    const seen = { streams: 0 };
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`${baseUrl}${BASE}/mcp`),
+      {
+        requestInit: { headers: userHeader(USER_A) },
+        fetch: async (url, init) => {
+          const response = await fetch(url, init);
+          if (init?.method === "GET" && response.status === 200) {
+            seen.streams += 1;
+          }
+          return response;
+        },
+      },
+    );
+    const client = new Client({ name: "inspector", version: "0.0.0" });
+    await client.connect(transport);
+    await vi.waitFor(() => expect(seen.streams).toBe(1));
+    return { client, seen };
+  }
+
+  it("keeps the session through the grace after its stream closes, then releases it", async () => {
     const sessionId = await initialize(USER_A);
     const close = await openStream(USER_A, sessionId);
-    await settle();
+    await vi.advanceTimersByTimeAsync(SESSION_GRACE_MS * 2);
     expect(created[0].cleanup).not.toHaveBeenCalled();
 
     close();
+    await settle();
+    const listed = await listTools(USER_A, sessionId);
+    expect(listed.status).toBe(200);
+    await listed.text();
+    await settle();
 
+    await vi.advanceTimersByTimeAsync(SESSION_GRACE_MS);
     await vi.waitFor(() =>
       expect(mcpServerPool.cleanupSession).toHaveBeenCalledWith(sessionId),
     );
@@ -458,28 +498,70 @@ describe("namespace session: its event stream", () => {
     await after.text();
   });
 
+  it("an SDK client whose connection drops reopens its stream on the same session", async () => {
+    const { client, seen } = await connectSdkClient();
+
+    httpServer.closeAllConnections();
+
+    await vi.waitFor(() => expect(seen.streams).toBe(2), { timeout: 5000 });
+    await client.listTools();
+    expect(createServer).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(SESSION_GRACE_MS * 2);
+    expect(created[0].cleanup).not.toHaveBeenCalled();
+    await client.close();
+  });
+
   it("releases the session of an SDK client that closes without ending it", async () => {
     // What the Inspector page does when its tab closes before the DELETE is
     // sent: the SDK client opens the stream by itself after initialize.
-    let streamStatus: number | undefined;
-    const transport = new StreamableHTTPClientTransport(
-      new URL(`${baseUrl}${BASE}/mcp`),
-      {
-        requestInit: { headers: userHeader(USER_A) },
-        fetch: async (url, init) => {
-          const response = await fetch(url, init);
-          if (init?.method === "GET") streamStatus = response.status;
-          return response;
-        },
-      },
-    );
-    const client = new Client({ name: "inspector", version: "0.0.0" });
-    await client.connect(transport);
+    const { client } = await connectSdkClient();
     await client.listTools();
-    await vi.waitFor(() => expect(streamStatus).toBe(200));
     expect(created[0].cleanup).not.toHaveBeenCalled();
 
     await client.close();
+    await settle();
+    await vi.advanceTimersByTimeAsync(SESSION_GRACE_MS);
+
+    await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalledTimes(1));
+  });
+
+  it("releases a session whose client never came back after initialize", async () => {
+    await initialize(USER_A);
+    await settle();
+    expect(created[0].cleanup).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(SESSION_GRACE_MS);
+
+    await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalledTimes(1));
+  });
+
+  it("releases a session whose client left while it was being created", async () => {
+    const build = vi.mocked(createServer).getMockImplementation()!;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(createServer).mockImplementationOnce(async (...args) => {
+      await gate;
+      return build(...args);
+    });
+    const controller = new AbortController();
+    const opening = send(
+      "POST",
+      USER_A,
+      undefined,
+      initializeBody(),
+      controller.signal,
+    );
+    await vi.waitFor(() => expect(createServer).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(opening).rejects.toThrow();
+    await settle();
+    release();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SESSION_GRACE_MS);
 
     await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalledTimes(1));
   });
@@ -490,6 +572,7 @@ describe("namespace session: its event stream", () => {
     try {
       expect((await getStream(USER_A, sessionId)).status).toBe(409);
       await settle();
+      await vi.advanceTimersByTimeAsync(SESSION_GRACE_MS * 2);
       expect(created[0].cleanup).not.toHaveBeenCalled();
       const listed = await listTools(USER_A, sessionId);
       expect(listed.status).toBe(200);
@@ -497,7 +580,6 @@ describe("namespace session: its event stream", () => {
     } finally {
       close();
     }
-    await vi.waitFor(() => expect(created[0].cleanup).toHaveBeenCalled());
   });
 
   it("a DELETE with the stream open cleans up once", async () => {
