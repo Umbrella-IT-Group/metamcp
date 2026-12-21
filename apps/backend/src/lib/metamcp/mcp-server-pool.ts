@@ -82,6 +82,13 @@ export const SHUTDOWN_PENDING_CONNECT_WAIT_MS = 5000;
 // that connect settles later and releases its own.
 type ConnectReservation = { serverUuid: string; held: boolean };
 
+/** How many of these connections each server has. */
+function countByServer(serverUuids: Iterable<string>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const uuid of serverUuids) counts.set(uuid, (counts.get(uuid) ?? 0) + 1);
+  return counts;
+}
+
 export interface McpServerPoolStatus {
   idle: number;
   active: number;
@@ -1169,27 +1176,31 @@ export class McpServerPool {
     const idle = idleClients.size;
     const active = activeClients.size;
 
-    // Calculate per-server breakdown
+    // Per-server breakdown, from one walk of the pool. countConnectionsForServer
+    // rebuilds the whole connection map, and tools/list asks for this status on
+    // every listing, so calling it per server cost a full rebuild per server.
+    const physical = this.physicalClients();
+    const connected = countByServer(physical.values());
+    // /health/upstream uses these counts to decide whether a failed backend
+    // has any route left. A failed close must reserve resources without
+    // masquerading as such a route; global pending still accounts for it.
+    const retiring = countByServer(this.retiringClients.values());
     const perServerCounts: Record<string, number> = {};
     for (const serverUuid of new Set([
       ...Object.keys(this.serverParamsCache),
-      ...this.physicalClients().values(),
+      ...connected.keys(),
       ...Object.keys(this.pendingConnections),
     ])) {
-      // /health/upstream uses this count to decide whether a failed backend
-      // has any route left. A failed close must reserve resources without
-      // masquerading as such a route; global pending still accounts for it.
-      const retiring = Array.from(this.retiringClients.values()).filter(
-        (uuid) => uuid === serverUuid,
-      ).length;
       perServerCounts[serverUuid] =
-        this.countConnectionsForServer(serverUuid) - retiring;
+        (connected.get(serverUuid) ?? 0) +
+        (this.pendingConnections[serverUuid] ?? 0) -
+        (retiring.get(serverUuid) ?? 0);
     }
 
     return {
       idle,
       active,
-      pending: this.getTotalConnectionCount() - idle - active,
+      pending: this.getTotalConnectionCount(physical) - idle - active,
       activeSessionIds: Object.keys(this.activeSessions),
       idleServerUuids: Object.keys(this.idleSessions),
       perServerCounts,
@@ -1241,9 +1252,9 @@ export class McpServerPool {
   /**
    * Get total connection count (idle + active + pending)
    */
-  private getTotalConnectionCount(): number {
+  private getTotalConnectionCount(physical = this.physicalClients()): number {
     return (
-      this.physicalClients().size +
+      physical.size +
       Object.values(this.pendingConnections).reduce(
         (sum, count) => sum + count,
         0,
