@@ -95,7 +95,7 @@ vi.mock("./fetch-metamcp", () => {
     getMcpServers,
     getNamespaceListingServers: vi.fn(async (namespaceUuid: string) => ({
       routable: await getMcpServers(namespaceUuid),
-      errorGated: {},
+      unsupported: {},
     })),
     getNamespaceServerStates: vi.fn(async (namespaceUuid: string) =>
       state.mounts
@@ -104,7 +104,7 @@ vi.mock("./fetch-metamcp", () => {
           uuid: mount.serverUuid,
           name: paramsFor(mount.serverUuid).name,
           mountStatus: "ACTIVE",
-          errorStatus: "NONE",
+          type: "STREAMABLE_HTTP",
         })),
     ),
   };
