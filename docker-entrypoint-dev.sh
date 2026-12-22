@@ -55,8 +55,8 @@ echo "🛠 Running database migrations (dev)..."
 (
     set -e
     cd apps/backend
-    # drizzle-kit reads DATABASE_URL from env (compose provides it)
-    if pnpm exec drizzle-kit migrate; then
+    # Reads DATABASE_URL from env (compose provides it)
+    if pnpm exec tsx src/db/migrate.ts; then
         echo "✅ Migrations applied successfully"
     else
         echo "❌ Migration failed. See logs above."

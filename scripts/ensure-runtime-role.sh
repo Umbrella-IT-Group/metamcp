@@ -4,7 +4,7 @@
 #
 # WHY THIS EXISTS. On the stock compose stack the application connects as the
 # cluster bootstrap role of the `postgres:16-alpine` image, which is a
-# SUPERUSER, and one DATABASE_URL serves both `drizzle-kit migrate` and the
+# SUPERUSER, and one DATABASE_URL serves both the migrations and the
 # running app. Superusers bypass GRANTs outright, and they can disable a
 # trigger for their own session (`SET session_replication_role = 'replica'`)
 # or simply drop it. So the append-only triggers on the audit tables — the
@@ -25,7 +25,7 @@
 #
 # Required environment:
 #   DATABASE_URL                  owner/superuser connection (same one
-#                                 drizzle-kit migrate uses)
+#                                 the migrations use)
 #   METAMCP_RUNTIME_DB_PASSWORD   password to set on the runtime role
 # Optional:
 #   METAMCP_RUNTIME_DB_ROLE       role name (default: metamcp_runtime)
@@ -145,7 +145,7 @@ SELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'r
 \gexec
 
 -- Future migrations create tables as the role running THIS script (the same
--- owner drizzle-kit migrates as), so a default-privilege grant with the
+-- owner the migrations run as), so a default-privilege grant with the
 -- default grantor covers them without another pass here.
 SELECT format(
     'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',

@@ -1,7 +1,8 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  // dist/index.js is the gateway, dist/migrate.js what the entrypoint runs first.
+  entry: { index: "src/index.ts", migrate: "src/db/migrate.ts" },
   format: ["esm"],
   target: "node18",
   outDir: "dist",

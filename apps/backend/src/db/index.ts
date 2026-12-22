@@ -11,9 +11,9 @@ const { POSTGRES_CA_CERT } = process.env;
 
 // The RUNTIME connection, which is DATABASE_URL unless the optional
 // NOSUPERUSER role split is configured — see ./runtime-connection for why the
-// request path and `drizzle-kit migrate` want different privilege levels.
-// `drizzle.config.ts` deliberately keeps reading DATABASE_URL: migrations are
-// the DDL that needs ownership.
+// request path and the migrations want different privilege levels. ./migrate.ts
+// deliberately keeps reading DATABASE_URL: migrations are the DDL that needs
+// ownership.
 export const runtimeConnection = resolveRuntimeConnection();
 
 // Use an explicit pg Pool so we can attach a global error handler.
