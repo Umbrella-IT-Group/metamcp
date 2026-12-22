@@ -54,42 +54,6 @@
   "public": "Public",
   "forMyself": "For myself",
   "forEveryone": "For everyone",
-  "exportServers": "Export Servers",
-  "importServers": "Import Servers",
-  "exportSuccess": "Servers exported successfully",
-  "importSuccess": "Servers imported successfully",
-  "importError": "Failed to import servers",
-  "selectFile": "Select a file to import",
-  "fileFormat": "File format: JSON",
-  "export": {
-    "title": "Export MCP Servers",
-    "description": "Export your MCP server configurations as JSON. You can download the file or copy it to clipboard.",
-    "preview": "Preview:",
-    "copyToClipboard": "Copy to Clipboard",
-    "downloadJson": "Download JSON",
-    "exportJson": "Export JSON",
-    "downloaded": "Export Downloaded",
-    "downloadedDescription": "MCP servers configuration has been downloaded",
-    "copiedToClipboard": "Copied to Clipboard",
-    "copiedDescription": "MCP servers configuration has been copied to clipboard"
-  },
-  "import": {
-    "title": "Import MCP Servers",
-    "description": "Import multiple MCP server configurations from JSON. This will incrementally add MCP servers without overwriting what you have here. The JSON should follow the format:",
-    "jsonContent": "JSON Content:",
-    "placeholder": "Paste your JSON here",
-    "importing": "Importing...",
-    "importJson": "Import JSON",
-    "imported": "MCP Servers Imported",
-    "importedDescription": "Successfully imported {{count}} server{{plural}}",
-    "importedWithWarnings": "Import Completed with Warnings",
-    "importedWithWarningsDescription": "{{count}} server{{plural}} failed to import",
-    "importFailed": "Import Failed",
-    "importFailedDescription": "Failed to import servers",
-    "invalidJson": "Invalid JSON format",
-    "invalidStructure": "JSON must contain a \"mcpServers\" object",
-    "checkConsole": "Failed to import servers. Check the console for details."
-  },
   "list": {
     "searchPlaceholder": "Search servers by name...",
     "ownership": "Ownership",
@@ -111,7 +75,6 @@
     "deleteServerError": "Failed to delete server",
     "copyServerUuid": "Copy server UUID",
     "copyServerJson": "Copy server JSON",
-    "inspect": "Inspect",
     "viewDetails": "View details",
     "url": "URL: {{url}}",
     "errorStatus": "Error Status",
@@ -203,7 +166,6 @@
   "unsupportedType": {
     "badge": "Not supported",
     "detail": "This server is stored with a connection type the gateway no longer supports. It is never connected and its tools are not served. Edit it to switch it to Streamable HTTP, or delete it.",
-    "editNotice": "This server is stored as {{type}}, which the gateway no longer supports. Enter its Streamable HTTP URL and save to switch it over, or delete the server.",
-    "exportLeftOut": "Left out because their connection type is no longer supported: {{names}}"
+    "editNotice": "This server is stored as {{type}}, which the gateway no longer supports. Enter its Streamable HTTP URL and save to switch it over, or delete the server."
   }
 }

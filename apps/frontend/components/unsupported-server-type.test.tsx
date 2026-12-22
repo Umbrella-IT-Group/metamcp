@@ -154,7 +154,6 @@ describe("a server of an unsupported connection type", () => {
       expect(html).toContain("mcp-servers:detail.editServer");
       expect(html).toContain("mcp-servers:detail.deleteServer");
       expect(html).not.toContain("mcp-servers:detail.mcpConnection");
-      expect(html).not.toContain("mcp-servers:list.inspect");
       expect(useConnection).toHaveBeenCalledWith(
         expect.objectContaining({ enabled: false }),
       );

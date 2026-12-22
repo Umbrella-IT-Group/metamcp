@@ -134,8 +134,6 @@ const ALLOWED: Record<string, string> = {
     "reads the in-memory log ring buffer; no repository call",
   "mcp-servers.impl.ts | Error ensuring idle session for newly created server ":
     "detached .catch on the pool's idle-session connect, which swallows its own repository errors",
-  "mcp-servers.impl.ts | Error ensuring idle session for bulk imported server ":
-    "detached .catch on the pool's idle-session connect, which swallows its own repository errors",
   "mcp-servers.impl.ts | Error invalidating idle MetaMCP servers after deleting server ":
     "detached .catch on pool invalidation (transport close and in-memory rebuild)",
   "mcp-servers.impl.ts | Error invalidating OpenAPI sessions after deleting server ":

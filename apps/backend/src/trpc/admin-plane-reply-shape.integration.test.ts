@@ -919,8 +919,8 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         await holder.connect();
         let pending: Promise<Reply>;
         try {
-          // bulkCreate inserts without the advisory name lock. Its uncommitted
-          // row is invisible to the name preflight, but the database's unique
+          // This insert skips the advisory name lock. Its uncommitted row
+          // is invisible to the name preflight, but the database's unique
           // index makes the competing write wait for its commit.
           await holder.query("BEGIN");
           const inserted = await holder.query(

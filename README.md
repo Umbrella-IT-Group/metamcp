@@ -121,7 +121,7 @@ This fork treats the gateway as an internet-facing, multi-user service and harde
 accordingly. Beyond the reliability work above, the `umbrella` branch adds defense-in-depth
 across the management and OAuth surfaces:
 
-- **Role-based access control** on the management API and the Inspector/proxy routes — admin
+- **Role-based access control** on the management API and the admin proxy routes: admin
   actions and diagnostics require an admin session, not merely an authenticated one.
 - **Secret redaction** in API responses — API-key values, per-server credentials, and OAuth
   tokens are never returned in list/get/update payloads.
@@ -460,7 +460,7 @@ Lazy recovery takes part in the ceiling under the rule "evict, never refuse" (ru
 
 `tool_call_audit.success` and `error_code` describe the outcome of a proxied `tools/call`. The classifier only reads the result; it never changes what the client receives (the middleware returns the same object).
 
-The Inspector's direct-to-one-server page (`/mcp-proxy/server/*`) relays JSON-RPC between the admin's browser and one server without going through that middleware. It writes one row per `tools/call` all the same, from the answer that crosses the relay (paired with its call by JSON-RPC id within the session), with the same classifier and row shape: `server_name` is the server the page is connected to (its registered name, or `url:<origin>` for a URL no server row matches), `tool_name` is the tool's own name with no `<server>__` prefix, and the caller binding is the signed-in admin (`auth_method='session'`, `user_id`, the request's address and id), as for the namespace Inspector. Arguments are never stored: the row holds their sha256 and the count-only `args_shape`. A caller's `notifications/cancelled` records `cancelled`; a call still open when the session ends records `connection_closed`. If forwarding the call fails without a JSON-RPC answer, the relay records its own error code (`-32001`) and adds `error_detail='outcome_unknown'` when the backend may have run the tool.
+The server page's direct connection (`/mcp-proxy/server/*`) relays JSON-RPC between the admin's browser and one server without going through that middleware. It writes one row per `tools/call` all the same, from the answer that crosses the relay (paired with its call by JSON-RPC id within the session), with the same classifier and row shape: `server_name` is the server the page is connected to (its registered name, or `url:<origin>` for a URL no server row matches), `tool_name` is the tool's own name with no `<server>__` prefix, and the caller binding is the signed-in admin (`auth_method='session'`, `user_id`, the request's address and id), as for the namespace route. Arguments are never stored: the row holds their sha256 and the count-only `args_shape`. A caller's `notifications/cancelled` records `cancelled`; a call still open when the session ends records `connection_closed`. If forwarding the call fails without a JSON-RPC answer, the relay records its own error code (`-32001`) and adds `error_detail='outcome_unknown'` when the backend may have run the tool.
 
 | `error_code` | Meaning |
 |---|---|
@@ -471,7 +471,7 @@ The Inspector's direct-to-one-server page (`/mcp-proxy/server/*`) relays JSON-RP
 | `tool_retired` | The retired-tool redirect answered (see [Retired-tool redirect](#retired-tool-redirect)). |
 | `backend_unavailable` | The call named a tool on a server mounted in the namespace, but the gateway could not use that server for it: a connection type this gateway no longer supports, no session after the bounded warm-up, no answer to its tool lookup, or the namespace's servers could not be read (including a read that came back without a server that is mounted under the prefix, active and of the supported type). The tool was not run, and the caller can retry. Over the OpenAPI bridge it answers HTTP 404 (the status a routing miss has always had) with `error: "Backend unavailable"` and `retryable: true`. |
 | `cancelled` | The consumer cancelled the call (`notifications/cancelled`). `error_detail` is `outcome_unknown`: the backend may have finished before the cancel landed, so a security review treats the row as possibly executed. `success=false`. Failure-rate queries must exclude this class. |
-| `connection_closed` | A call made through the Inspector's direct-to-one-server page (`/mcp-proxy/server/*`) had no answer when its session ended. With `error_detail='outcome_unknown'` the call was sent and the server may have run it, so a security review treats the row as possibly executed; without it the call arrived after the server side had closed and was never sent. `success=false`. Failure-rate queries must exclude this class, as they exclude `cancelled`. |
+| `connection_closed` | A call made through the direct-to-one-server route (`/mcp-proxy/server/*`) had no answer when its session ended. With `error_detail='outcome_unknown'` the call was sent and the server may have run it, so a security review treats the row as possibly executed; without it the call arrived after the server side had closed and was never sent. `success=false`. Failure-rate queries must exclude this class, as they exclude `cancelled`. |
 | anything else | A thrown protocol error: its numeric code (for example `-32001` for a timeout) or its class name. |
 
 The in-band rule inspects the TOP LEVEL only. `error` absent, `null`, `false`, an empty string, a number or an empty collection is a success (a tool may return `error: null` on every success). Nested keys are never read, so a section that degraded inside a good result, a write's failed read-back object and per-item failures inside a list do not mark the call failed. A refusal carried only by `ok: false`, `warning` or `note` is a known false negative.
@@ -529,7 +529,6 @@ The core model is unchanged from upstream.
 - **Namespace** — a group of MCP servers. Enable/disable servers or individual tools and apply middleware per namespace.
 - **Endpoint** — a public surface bound to a namespace, hosted over **Streamable HTTP** or **OpenAPI**, with **API-key** or **OAuth** auth. Multiple servers in the namespace are aggregated into one endpoint.
 - **Middleware** — intercepts and transforms MCP requests/responses at the namespace level (e.g. "filter inactive tools"). This fork adds a tool-call **auditing** middleware.
-- **Inspector** — the MCP inspector with saved server configs, for debugging your endpoints in place. Administrators can also point it at a namespace, or at an endpoint, which previews that endpoint's namespace through the admin session: the endpoint's own authentication and access groups are not applied, and tool calls are real and audited as admin session calls. A JSON-RPC traffic panel shows the messages on the current connection. It lives in the browser tab only (the server does not save it), and its download leaves params and results out unless you turn that off.
 
 ## Connect a client
 

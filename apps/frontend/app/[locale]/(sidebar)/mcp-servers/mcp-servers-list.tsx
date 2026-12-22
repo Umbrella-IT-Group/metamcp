@@ -18,7 +18,6 @@ import {
   FileText,
   MoreHorizontal,
   Search,
-  SearchCode,
   Server,
   Trash2,
 } from "lucide-react";
@@ -324,12 +323,6 @@ export function McpServersList({ onRefresh }: McpServersListProps) {
           navigator.clipboard.writeText(serverJson);
         };
 
-        const handleInspect = () => {
-          router.push(
-            `/mcp-inspector?server=${encodeURIComponent(server.uuid)}`,
-          );
-        };
-
         const handleViewDetails = () => {
           router.push(`/mcp-servers/${server.uuid}`);
         };
@@ -360,16 +353,10 @@ export function McpServersList({ onRefresh }: McpServersListProps) {
                 {t("mcp-servers:list.copyServerUuid")}
               </DropdownMenuItem>
               {isSupportedMcpServerType(server.type) && (
-                <>
-                  <DropdownMenuItem onClick={copyServerJson}>
-                    <FileText className="mr-2 h-4 w-4" />
-                    {t("mcp-servers:list.copyServerJson")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={handleInspect}>
-                    <SearchCode className="mr-2 h-4 w-4" />
-                    {t("mcp-servers:list.inspect")}
-                  </DropdownMenuItem>
-                </>
+                <DropdownMenuItem onClick={copyServerJson}>
+                  <FileText className="mr-2 h-4 w-4" />
+                  {t("mcp-servers:list.copyServerJson")}
+                </DropdownMenuItem>
               )}
               <DropdownMenuItem onClick={handleViewDetails}>
                 <Eye className="mr-2 h-4 w-4" />

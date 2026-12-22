@@ -1,6 +1,4 @@
 import {
-  BulkImportMcpServersRequestSchema,
-  BulkImportMcpServersResponseSchema,
   CreateMcpServerRequestSchema,
   CreateMcpServerResponseSchema,
   DeleteMcpServerResponseSchema,
@@ -54,11 +52,6 @@ export const createMcpServersRouter = (
       userId: string,
       detail: ServerDetailLevel,
     ) => Promise<z.infer<typeof ListMcpServersResponseSchema>>;
-    bulkImport: (
-      input: z.infer<typeof BulkImportMcpServersRequestSchema>,
-      userId: string,
-      actor: AuditActor,
-    ) => Promise<z.infer<typeof BulkImportMcpServersResponseSchema>>;
     get: (
       input: {
         uuid: string;
@@ -142,21 +135,6 @@ export const createMcpServersRouter = (
       .output(CreateMcpServerResponseSchema)
       .mutation(async ({ input, ctx }) => {
         return await implementations.create(
-          input,
-          ctx.user.id,
-          auditActor(ctx),
-        );
-      }),
-
-    // Admin only: Bulk import MCP servers. Gated even though the brief names
-    // "create/update/delete" — bulkImport is a create path, so leaving it on
-    // protectedProcedure would let a member mint servers and bypass the
-    // create gate entirely, defeating the control.
-    bulkImport: adminProcedure
-      .input(BulkImportMcpServersRequestSchema)
-      .output(BulkImportMcpServersResponseSchema)
-      .mutation(async ({ input, ctx }) => {
-        return await implementations.bulkImport(
           input,
           ctx.user.id,
           auditActor(ctx),

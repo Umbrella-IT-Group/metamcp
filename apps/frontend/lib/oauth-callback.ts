@@ -6,7 +6,7 @@ import { vanillaTrpcClient } from "./trpc";
 
 /**
  * The /fe-oauth/callback flow: exchange the authorization code, then persist
- * the OAuth session the Inspector started for an upstream MCP server.
+ * the OAuth session a server page started for an upstream MCP server.
  *
  * It lives here rather than in components/OAuthCallback so a test can drive
  * the real code. `auth()` here talks to an authorization server from the

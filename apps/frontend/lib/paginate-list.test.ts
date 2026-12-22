@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { collectAllPages, MAX_LIST_PAGES, type Page } from "./paginate-list";
@@ -129,6 +132,33 @@ describe("collectAllPages", () => {
     });
     await expect(collectAllPages(list.fetchPage)).rejects.toThrow(
       "backend unavailable",
+    );
+  });
+});
+
+// The server page's tool refresh saves what it listed, and the save deletes
+// saved tools that are not in the list it is given. A listing cut short by a
+// repeated cursor or the page cap is not the whole list, so it must be shown
+// but never saved (the tests above cover when a walk is cut short).
+describe("the server page's tool refresh", () => {
+  const source = readFileSync(
+    path.join(
+      __dirname,
+      "..",
+      "app/[locale]/(sidebar)/mcp-servers/[uuid]/components/tool-management.tsx",
+    ),
+    "utf8",
+  );
+
+  it("walks the list with the guarded helper", () => {
+    expect(source).toContain("collectAllPages");
+    expect(source).not.toMatch(/while \(hasMore\)/);
+  });
+
+  it("saves the catalog only when the listing is complete", () => {
+    expect(source.match(/saveToolsMutation\.mutate\(/g)).toHaveLength(1);
+    expect(source).toMatch(
+      /if \(collected\.truncated === null\) \{\s*const toolsToSave[\s\S]*?saveToolsMutation\.mutate\(/,
     );
   });
 });

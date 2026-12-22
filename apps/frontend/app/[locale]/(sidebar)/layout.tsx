@@ -6,7 +6,6 @@ import {
   KeyRound,
   Link as LinkIcon,
   Package,
-  SearchCode,
   Server,
   Settings,
   ShieldCheck,
@@ -56,11 +55,6 @@ const getMenuItems = (t: (key: string) => string, locale: SupportedLocale) => [
     title: t("navigation:metamcpEndpoints"),
     url: getLocalizedPath("/endpoints", locale),
     icon: LinkIcon,
-  },
-  {
-    title: t("navigation:mcpInspector"),
-    url: getLocalizedPath("/mcp-inspector", locale),
-    icon: SearchCode,
   },
   {
     title: t("navigation:apiKeys"),
