@@ -520,12 +520,13 @@ export function useConnection({
     };
 
     window.addEventListener("beforeunload", handleDisconnect);
-    window.addEventListener("unload", handleDisconnect);
+    // Not `unload`: browsers are removing it, and report a policy violation.
+    window.addEventListener("pagehide", handleDisconnect);
 
     return () => {
       mountedRef.current = false;
       window.removeEventListener("beforeunload", handleDisconnect);
-      window.removeEventListener("unload", handleDisconnect);
+      window.removeEventListener("pagehide", handleDisconnect);
       handleDisconnect();
     };
   }, [disconnect]);
