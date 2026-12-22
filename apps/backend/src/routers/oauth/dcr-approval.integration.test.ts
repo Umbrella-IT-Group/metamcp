@@ -894,15 +894,15 @@ describeIfDb(
         expect(loser.reason).toMatchObject({ code: "CONFLICT" });
         const winner = approve.status === "fulfilled" ? "approved" : "rejected";
         expect((await clientRow(clientId))?.approval_status).toBe(winner);
-        // One success audit row, for the winner only.
+        // One success audit row, for the winner only. It is written after the
+        // answer, so wait for it, then give a wrong one the time to follow.
+        const [won, lost] =
+          winner === "approved"
+            ? ["oauthclient.approve", "oauthclient.reject"]
+            : ["oauthclient.reject", "oauthclient.approve"];
+        expect(await auditRows(won, clientId)).toHaveLength(1);
         await new Promise((r) => setTimeout(r, 150));
-        const approvedRows = await auditRows(
-          "oauthclient.approve",
-          clientId,
-          0,
-        );
-        const rejectedRows = await auditRows("oauthclient.reject", clientId, 0);
-        expect(approvedRows.length + rejectedRows.length).toBe(1);
+        expect(await auditRows(lost, clientId, 0)).toEqual([]);
       }
     });
 
