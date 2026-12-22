@@ -161,7 +161,12 @@ cd /app/apps/frontend
 # Next's own handler first waits for every open request, and a client's stream
 # passed through to the backend stays open after the backend has exited, so
 # the stop would run until Docker killed the container.
-PORT=12008 NEXT_MANUAL_SIG_HANDLE=true node_modules/.bin/next start &
+#
+# KEEP_ALIVE_TIMEOUT keeps idle connections longer than a proxy in front reuses
+# them (see apps/backend/src/lib/idle-connections.ts). A standalone Next server
+# reads the variable; `next start` only takes the flag.
+export KEEP_ALIVE_TIMEOUT=120000
+PORT=12008 NEXT_MANUAL_SIG_HANDLE=true node_modules/.bin/next start --keepAliveTimeout "$KEEP_ALIVE_TIMEOUT" &
 FRONTEND_PID=$!
 
 # Wait a moment for frontend to start
