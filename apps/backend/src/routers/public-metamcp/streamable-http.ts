@@ -1407,8 +1407,6 @@ streamableHttpRouter.get(
     // );
 
     try {
-      logger.info(`Looking up existing session: ${sessionId}`);
-
       const authReq = req as ApiKeyAuthenticatedRequest;
       // Endpoint- and credential-bound lookup. A session id presented on
       // another endpoint, or under a credential that did not create it, is
@@ -1451,7 +1449,6 @@ streamableHttpRouter.get(
           return;
         }
       }
-      logger.info(`Handling GET for session ${sessionId}`);
       // No consumer resolved for the standalone GET stream: it carries only
       // server-initiated notifications, never a tools/call, so nothing on this
       // leg reaches the auditing middleware or sends a backend request that
@@ -1944,10 +1941,9 @@ streamableHttpRouter.post(
     const { namespaceUuid, endpointName } = authReq;
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
 
-    // Log authentication information for debugging
+    // Operators search for this line, so keep its wording. It is the only line
+    // this route writes for a normal request on a live session.
     logger.info(`POST /mcp request for endpoint: ${endpointName}`);
-    logger.info(`Authentication method: ${authReq.authMethod || "none"}`);
-    logger.info(`Session ID: ${sessionId || "new session"}`);
 
     // Resolve the calling consumer once (api-key name / OAuth user email) so
     // the audit middleware + client-connect event can show WHO. Registered
@@ -2275,12 +2271,7 @@ streamableHttpRouter.post(
       // logger.info(
       //   `Received POST message for public endpoint ${endpointName} -> namespace ${namespaceUuid} sessionId ${sessionId}`,
       // );
-      // Count only — session-id lists never belong in request-path logs
-      // (see the round-1 payload/DELETE-log sweep this completes).
-      logger.debug(`Active sessions: ${sessionManager.getSessionCount()}`);
       try {
-        logger.info(`Looking up existing session: ${sessionId}`);
-
         let transport: StreamableHTTPServerTransport | undefined;
         const resolved = resolveBoundSession(sessionId, authReq);
         if (resolved.outcome === "ok") {
@@ -2378,7 +2369,6 @@ streamableHttpRouter.post(
           );
         }
 
-        logger.info(`Handling POST for session ${sessionId}`);
         await dispatchTracked(
           authReq,
           transport,
