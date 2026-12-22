@@ -165,15 +165,11 @@ describe("docker-entrypoint.sh server start", () => {
     }
   });
 
-  it("migrates with the config the Dockerfile compiles", () => {
-    // drizzle-kit would need a native binary the image leaves out to read the
-    // TypeScript original.
-    expect(commands.join("\n")).toContain(
-      "node_modules/.bin/drizzle-kit migrate --config=dist/drizzle.config.cjs",
-    );
-    expect(readFileSync(path.join(REPO_ROOT, "Dockerfile"), "utf8")).toMatch(
-      /^RUN pnpm -C apps\/backend exec tsup drizzle\.config\.ts .*--format cjs --out-dir dist$/m,
-    );
+  it("migrates with the script the backend build produces", () => {
+    expect(commands.join("\n")).toContain("if node dist/migrate.js; then");
+    expect(
+      readFileSync(path.join(REPO_ROOT, "apps/backend/tsup.config.ts"), "utf8"),
+    ).toContain('migrate: "src/db/migrate.ts"');
   });
 
   it("starts both servers with node, the web server on every address", () => {

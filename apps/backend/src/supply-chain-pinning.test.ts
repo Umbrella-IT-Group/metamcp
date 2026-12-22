@@ -552,7 +552,7 @@ describe("supply-chain pinning", () => {
         "packages/zod-types/package.json",
       ]);
       // --no-optional leaves out better-auth's optional peers (vitest, next).
-      // --ignore-scripts stops esbuild fetching its binary past the lockfile.
+      // --ignore-scripts: an install script could fetch past the lockfile.
       expect(instructions.filter((l) => l.startsWith("RUN "))).toEqual([
         "RUN pnpm install --prod --frozen-lockfile --no-optional --ignore-scripts",
       ]);
@@ -580,7 +580,10 @@ describe("supply-chain pinning", () => {
         "rollup",
         "sharp",
         "'@img/*'",
+        "esbuild",
         "'@esbuild/*'",
+        "tsx",
+        "drizzle-kit",
         "'@next/swc-*'",
       ]) {
         expect(check?.split(/[ ;]+/), `leak check skips ${name}`).toContain(
@@ -617,11 +620,7 @@ describe("supply-chain pinning", () => {
         }
       }
       expect(development).toContain("vitest");
-      // tsx is a declared dependency of drizzle-kit, which applies the
-      // migrations at start.
-      expect([...production].filter((n) => development.has(n))).toEqual([
-        "tsx",
-      ]);
+      expect([...production].filter((n) => development.has(n))).toEqual([]);
     });
   });
 

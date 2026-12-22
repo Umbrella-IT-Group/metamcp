@@ -5,7 +5,7 @@
  * to the database ONCE, then runs only journal entries whose `when` is above
  * it. An entry whose `when` is not above its predecessor's is not an error:
  * on a database that already ran the predecessor it is silently skipped, so
- * the container starts, `drizzle-kit migrate` reports success, and the table or
+ * the container starts, the migrator reports success, and the table or
  * constraint the code depends on does not exist. Two branches that each pick
  * "the next number" produce exactly that when they merge in the other order, and
  * a mechanical rename of a migration file (see UMBRELLA_FORK.md's

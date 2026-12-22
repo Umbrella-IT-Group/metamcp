@@ -298,6 +298,12 @@ describe("a failure from sending a tools/call", () => {
     expect(toCallerFacingError(closed)).toBe(closed);
   });
 
+  it("leaves a tool server's own error with that code as it is", () => {
+    const own = new McpError(ErrorCode.ConnectionClosed, "Printer offline");
+    noteToolCallSendFailure(own);
+    expect(toCallerFacingError(own)).toBe(own);
+  });
+
   it("keeps the code and data of a connection closed under the call", () => {
     const closed = new McpError(
       ErrorCode.ConnectionClosed,

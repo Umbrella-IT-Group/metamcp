@@ -19,6 +19,9 @@ import {
  */
 export const DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS = 600_000;
 
+/** MCP_TIMEOUT when nothing is stored: how long one request may stay silent. */
+export const DEFAULT_MCP_TIMEOUT_MS = 60_000;
+
 export const configService = {
   // Closed unless the stored value is exactly "false". A missing row (an
   // install that never ran bootstrap and never touched the setting) and an
@@ -94,7 +97,7 @@ export const configService = {
 
   async getMcpTimeout(): Promise<number> {
     const config = await configRepo.getConfig(ConfigKeyEnum.enum.MCP_TIMEOUT);
-    return config?.value ? parseInt(config.value, 10) : 60000;
+    return config?.value ? parseInt(config.value, 10) : DEFAULT_MCP_TIMEOUT_MS;
   },
 
   async setMcpTimeout(timeout: number): Promise<void> {

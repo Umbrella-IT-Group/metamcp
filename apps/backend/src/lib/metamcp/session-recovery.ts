@@ -70,11 +70,10 @@ export interface RecoverFailedSessionOptions {
  * moment. Each used to invalidate the server and then acquire a new session on
  * its own. `invalidateServerConnection` retires EVERY client of the server, in
  * every session, so the second caller's invalidation retired the connection
- * the first had just built (and cut any call already running on it, which the
- * caller then sees as a dropped connection), and each acquisition opened its
- * own connection against the per-server cap, so the last ones could get no
- * session at all. Concurrent callers on the same failed client now share one
- * recovery: one invalidation, one acquisition, one replacement for all.
+ * the first had just built, and each acquisition opened its own connection
+ * against the per-server cap, so the last ones could get no session at all.
+ * Concurrent callers on the same failed client now share one recovery: one
+ * invalidation, one acquisition, one replacement for all.
  *
  * The invalidation is also skipped when some other recovery (another session,
  * or this one moments ago) already retired the failed client: see
