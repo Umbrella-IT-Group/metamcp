@@ -134,27 +134,3 @@ export const RevokeUserAccessResponseSchema = z.object({
   // revoked identity could still be exercised against Microsoft 365.
   m365_tokens_revoked: z.number().int(),
 });
-
-export type UserListItem = z.infer<typeof UserListItemSchema>;
-export type ListUsersResponse = z.infer<typeof ListUsersResponseSchema>;
-export type DeleteUserRequest = z.infer<typeof DeleteUserRequestSchema>;
-export type DeleteUserResponse = z.infer<typeof DeleteUserResponseSchema>;
-export type DeleteUserImpact = z.infer<typeof DeleteUserImpactSchema>;
-export type PreviewDeleteUserRequest = z.infer<
-  typeof PreviewDeleteUserRequestSchema
->;
-export type PreviewDeleteUserResponse = z.infer<
-  typeof PreviewDeleteUserResponseSchema
->;
-export type SetUserDisabledRequest = z.infer<
-  typeof SetUserDisabledRequestSchema
->;
-export type SetUserDisabledResponse = z.infer<
-  typeof SetUserDisabledResponseSchema
->;
-export type RevokeUserAccessRequest = z.infer<
-  typeof RevokeUserAccessRequestSchema
->;
-export type RevokeUserAccessResponse = z.infer<
-  typeof RevokeUserAccessResponseSchema
->;

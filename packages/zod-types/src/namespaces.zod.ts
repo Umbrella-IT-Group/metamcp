@@ -111,10 +111,6 @@ export const UpdateNamespaceResponseSchema = z.object({
   message: z.string().optional(),
 });
 
-export const DeleteNamespaceRequestSchema = z.object({
-  uuid: z.string().uuid(),
-});
-
 export const DeleteNamespaceResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
@@ -187,48 +183,8 @@ export type Namespace = z.infer<typeof NamespaceSchema>;
 export type NamespaceServer = z.infer<typeof NamespaceServerSchema>;
 export type NamespaceTool = z.infer<typeof NamespaceToolSchema>;
 export type NamespaceWithServers = z.infer<typeof NamespaceWithServersSchema>;
-export type CreateNamespaceResponse = z.infer<
-  typeof CreateNamespaceResponseSchema
->;
-export type ListNamespacesResponse = z.infer<
-  typeof ListNamespacesResponseSchema
->;
-export type GetNamespaceResponse = z.infer<typeof GetNamespaceResponseSchema>;
-export type GetNamespaceToolsRequest = z.infer<
-  typeof GetNamespaceToolsRequestSchema
->;
-export type GetNamespaceToolsResponse = z.infer<
-  typeof GetNamespaceToolsResponseSchema
->;
 export type UpdateNamespaceRequest = z.infer<
   typeof UpdateNamespaceRequestSchema
->;
-export type UpdateNamespaceResponse = z.infer<
-  typeof UpdateNamespaceResponseSchema
->;
-export type DeleteNamespaceRequest = z.infer<
-  typeof DeleteNamespaceRequestSchema
->;
-export type DeleteNamespaceResponse = z.infer<
-  typeof DeleteNamespaceResponseSchema
->;
-export type UpdateNamespaceServerStatusRequest = z.infer<
-  typeof UpdateNamespaceServerStatusRequestSchema
->;
-export type UpdateNamespaceServerStatusResponse = z.infer<
-  typeof UpdateNamespaceServerStatusResponseSchema
->;
-export type UpdateNamespaceToolStatusRequest = z.infer<
-  typeof UpdateNamespaceToolStatusRequestSchema
->;
-export type UpdateNamespaceToolStatusResponse = z.infer<
-  typeof UpdateNamespaceToolStatusResponseSchema
->;
-export type SetNamespaceToolPolicyRequest = z.infer<
-  typeof SetNamespaceToolPolicyRequestSchema
->;
-export type SetNamespaceToolPolicyResponse = z.infer<
-  typeof SetNamespaceToolPolicyResponseSchema
 >;
 
 // Repository-specific schemas

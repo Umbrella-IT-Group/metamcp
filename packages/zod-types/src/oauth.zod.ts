@@ -319,9 +319,6 @@ export type OAuthClientCreateInput = z.infer<
 export type OAuthClientRegistrationSource = z.infer<
   typeof OAuthClientRegistrationSourceEnum
 >;
-export type OAuthClientApprovalStatus = z.infer<
-  typeof OAuthClientApprovalStatusEnum
->;
 /**
  * A minted client row that does not yet know which door it came through.
  *
@@ -482,35 +479,6 @@ export const CreateOAuthClientFormSchema = z.object({
   scope: z.string().min(1, "Scope is required"),
 });
 
-export type OAuthGrantType = z.infer<typeof OAuthGrantTypeEnum>;
-export type OAuthResponseType = z.infer<typeof OAuthResponseTypeEnum>;
-export type OAuthTokenEndpointAuthMethod = z.infer<
-  typeof OAuthTokenEndpointAuthMethodEnum
->;
-export type CreateOAuthClientRequest = z.infer<
-  typeof CreateOAuthClientRequestSchema
->;
-export type CreateOAuthClientResponse = z.infer<
-  typeof CreateOAuthClientResponseSchema
->;
-export type CreateOAuthClientForm = z.infer<typeof CreateOAuthClientFormSchema>;
-export type OAuthClientListItem = z.infer<typeof OAuthClientListItemSchema>;
-export type ListOAuthClientsResponse = z.infer<
-  typeof ListOAuthClientsResponseSchema
->;
-export type DeleteOAuthClientRequest = z.infer<
-  typeof DeleteOAuthClientRequestSchema
->;
-export type DeleteOAuthClientResponse = z.infer<
-  typeof DeleteOAuthClientResponseSchema
->;
-export type DecideOAuthClientRequest = z.infer<
-  typeof DecideOAuthClientRequestSchema
->;
-export type DecideOAuthClientResponse = z.infer<
-  typeof DecideOAuthClientResponseSchema
->;
-
 // ===== Active access-token administration (Access dashboard) =====
 //
 // "Who is connected via OAuth right now" had no answer in the GUI: tokens
@@ -549,8 +517,3 @@ export const ActiveOAuthTokenItemSchema = z.object({
 export const ListActiveOAuthTokensResponseSchema = z.object({
   tokens: z.array(ActiveOAuthTokenItemSchema),
 });
-
-export type ActiveOAuthTokenItem = z.infer<typeof ActiveOAuthTokenItemSchema>;
-export type ListActiveOAuthTokensResponse = z.infer<
-  typeof ListActiveOAuthTokensResponseSchema
->;
