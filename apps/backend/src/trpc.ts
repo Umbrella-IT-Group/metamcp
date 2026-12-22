@@ -15,6 +15,7 @@ import {
   trpcAdminKeyRateLimiter,
 } from "./lib/auth-rate-limiter";
 import { describeDbError } from "./lib/db-error-summary";
+import { INTERNAL_REQUEST_BASE } from "./lib/front-door";
 import {
   ADMIN_KEY_RATE_LIMIT_MESSAGE,
   ADMIN_KEY_RATE_LIMIT_WINDOW_MS,
@@ -92,7 +93,7 @@ export const createContext = async ({
       // Create a proper Request object for better-auth
       const sessionUrl = new URL(
         "/api/auth/get-session",
-        `http://${req.headers.host}`,
+        INTERNAL_REQUEST_BASE,
       );
 
       const headers = new Headers();
