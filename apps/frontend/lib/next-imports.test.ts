@@ -16,7 +16,7 @@ const MAY_IMPORT_NEXT = [
   "lib/runtime-config.ts",
 ];
 
-const sources = ["app", "components", "hooks", "lib"]
+const sources = ["app", "components", "hooks", "lib", "src"]
   .flatMap((dir) =>
     readdirSync(path.join(FRONTEND, dir), {
       recursive: true,

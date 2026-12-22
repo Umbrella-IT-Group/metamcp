@@ -282,6 +282,9 @@ importers:
       typescript:
         specifier: 5.8.2
         version: 5.8.2
+      vite:
+        specifier: ^7.3.8
+        version: 7.3.8(@types/node@22.15.3)(jiti@2.7.0)(lightningcss@1.30.2)(tsx@4.23.0)
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@22.15.3)(@vitest/coverage-v8@4.1.12)(vite@7.3.8(@types/node@22.15.3)(jiti@2.7.0)(lightningcss@1.30.2)(tsx@4.23.0))
