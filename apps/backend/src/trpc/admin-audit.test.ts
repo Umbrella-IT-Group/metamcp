@@ -153,7 +153,6 @@ const mcpServersRepositoryMock = {
   updateReportingChange: vi.fn(),
   findByUuid: vi.fn(),
   deleteByUuid: vi.fn(),
-  bulkCreate: vi.fn(),
 };
 
 const namespaceMappingsRepositoryMock = {
@@ -187,7 +186,7 @@ vi.mock("../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-// `mcp-servers.impl.ts` reaches the connection pools and the override cache on
+// `mcp-servers.impl.ts` reaches the connection pools on
 // its success paths; none of that is under test here and all of it would drag
 // real infrastructure into the graph.
 vi.mock("../lib/metamcp/mcp-server-pool", () => ({
@@ -203,9 +202,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
     invalidateIdleServers: vi.fn().mockResolvedValue(undefined),
     invalidateOpenApiSessions: vi.fn().mockResolvedValue(undefined),
   },
-}));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
 }));
 vi.mock("../lib/metamcp/utils", () => ({
   convertDbServerToParams: vi.fn().mockResolvedValue(null),
@@ -1083,34 +1079,6 @@ describe("mcpserver.create / .update — vendor credentials must never land", ()
     expect(rows[0].detail).toMatchObject({
       changed_fields: ["bearer_token", "headers"],
     });
-  });
-
-  it("bulk_import writes NOTHING when every entry was rejected", async () => {
-    // Guarded on the write having happened, like every other emit here: an
-    // invalid server name never reaches `bulkCreate`, so a row would claim an
-    // import that did not occur. A Streamable HTTP entry, so the rejection is
-    // the name check's: an entry of another type is refused before that
-    // (mcp-servers.unsupported-type.test.ts).
-    await mcpServersImplementations.bulkImport(
-      {
-        mcpServers: {
-          "bad name with spaces": {
-            type: "STREAMABLE_HTTP",
-            url: "https://vendor.example.invalid/mcp",
-          },
-        },
-      } as never,
-      "admin-1",
-      {
-        actor_id: "admin-1",
-        actor_label: "admin@example.invalid",
-        ...AUDIT,
-      },
-    );
-    await flush();
-
-    expect(mcpServersRepositoryMock.bulkCreate).not.toHaveBeenCalled();
-    expect(rows).toEqual([]);
   });
 });
 

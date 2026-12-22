@@ -65,7 +65,7 @@ export async function middleware(request: NextRequest) {
       pathname,
       request.nextUrl.searchParams.get("areq"),
     ),
-    // The Inspector's OAuth callback exchanges the code with the upstream
+    // The tool server OAuth callback exchanges the code with the upstream
     // server's authorization server from the browser, a cross-origin fetch.
     // That one document may connect to any https origin; everything else
     // about its policy is the same as every other page.
@@ -87,7 +87,7 @@ export async function middleware(request: NextRequest) {
     return response;
   };
 
-  // Pages with no locale and no sign-in gate (the Inspector's OAuth callback):
+  // Pages with no locale and no sign-in gate (the tool server OAuth callback):
   // the document gets the nonce and the policy and nothing else. They must not
   // be locale-redirected (the authorization server holds this exact URL) or
   // sent to login (the page reads its state from this tab's sessionStorage).
@@ -176,6 +176,6 @@ export const config = {
     // ./lib/middleware-bypass. Next requires config.matcher to be a
     // statically-analyzable literal, so it cannot import those lists;
     // middleware-bypass.test.ts cross-checks the two.
-    "/((?!_next(?:/|$)|api/|trpc(?:/|$)|mcp-proxy(?:/|$)|metamcp(?:/|$)|oauth(?:/|$)|\\.well-known(?:/|$)|health(?:/|$)|m365(?:/|$)|(?:locales|branding)(?:/|$)|(?:favicon\\.ico|icon\\.png|file-text\\.svg|globe\\.svg|next\\.svg|turborepo-dark\\.svg|turborepo-light\\.svg|umbrella-bug\\.png|umbrella-logo-full\\.png|umbrella-wordmark\\.png|vercel\\.svg|window\\.svg)$).*)",
+    "/((?!_next(?:/|$)|api/|trpc(?:/|$)|mcp-proxy(?:/|$)|metamcp(?:/|$)|oauth(?:/|$)|\\.well-known(?:/|$)|health(?:/|$)|m365(?:/|$)|(?:locales|branding)(?:/|$)|(?:favicon\\.ico|icon\\.png|umbrella-bug\\.png|umbrella-logo-full\\.png|umbrella-wordmark\\.png)$).*)",
   ],
 };

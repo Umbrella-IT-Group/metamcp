@@ -443,6 +443,8 @@ export const namespaceToolMappingsTable = pgTable(
     status: mcpServerStatusEnum("status")
       .notNull()
       .default(McpServerStatusEnum.enum.ACTIVE),
+    // Unused since the per-namespace tool overrides were removed. Kept so that
+    // no migration is needed and an older image still starts on this database.
     override_name: text("override_name"),
     override_title: text("override_title"),
     override_description: text("override_description"),

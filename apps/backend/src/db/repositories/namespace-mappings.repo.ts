@@ -1,6 +1,5 @@
 import {
   NamespaceServerStatusUpdate,
-  NamespaceToolOverridesUpdate,
   NamespaceToolPolicy,
   NamespaceToolStatusUpdate,
 } from "@repo/zod-types";
@@ -73,27 +72,6 @@ export class NamespaceMappingsRepository {
         ? { mapping, previousStatus: previous.status as string }
         : undefined;
     });
-  }
-
-  async updateToolOverrides(input: NamespaceToolOverridesUpdate) {
-    const [updatedMapping] = await db
-      .update(namespaceToolMappingsTable)
-      .set({
-        override_name: input.overrideName,
-        override_title: input.overrideTitle,
-        override_description: input.overrideDescription,
-        override_annotations: input.overrideAnnotations,
-      })
-      .where(
-        and(
-          eq(namespaceToolMappingsTable.namespace_uuid, input.namespaceUuid),
-          eq(namespaceToolMappingsTable.tool_uuid, input.toolUuid),
-          eq(namespaceToolMappingsTable.mcp_server_uuid, input.serverUuid),
-        ),
-      )
-      .returning();
-
-    return updatedMapping;
   }
 
   async findServerMapping(namespaceUuid: string, serverUuid: string) {

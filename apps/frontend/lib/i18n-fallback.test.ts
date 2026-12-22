@@ -3,32 +3,26 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { getTranslation, loadTranslations } from "@/lib/i18n";
+import { getTranslation, loadTranslations } from "./i18n";
 
-const FRONTEND = path.join(__dirname, "..", "..");
-const INSPECTOR_DIR = "app/[locale]/(sidebar)/mcp-inspector/components";
+const FRONTEND = path.join(__dirname, "..");
 
-// The files this change owns that look up translation keys.
+// The files whose translation keys are checked.
 const FILES = [
-  `${INSPECTOR_DIR}/inspector/inspector-tools.tsx`,
-  `${INSPECTOR_DIR}/inspector/tools/tool-list.tsx`,
-  `${INSPECTOR_DIR}/inspector/tools/tool-argument-form.tsx`,
-  `${INSPECTOR_DIR}/inspector/tools/tool-result-view.tsx`,
   "app/[locale]/(sidebar)/mcp-servers/[uuid]/components/tool-management.tsx",
 ];
 
-const KEY_LITERAL =
-  /["'`]((?:inspector|mcp-servers|settings):[A-Za-z0-9_.-]+)["'`]/g;
+const KEY_LITERAL = /["'`]((?:mcp-servers|settings):[A-Za-z0-9_.-]+)["'`]/g;
 
 const keysUsed = FILES.flatMap((file) => {
   const source = readFileSync(path.join(FRONTEND, file), "utf8");
   return [...source.matchAll(KEY_LITERAL)].map((match) => match[1] as string);
 });
 
-describe("translation keys used by the inspector tools", () => {
+describe("translation keys used by the server page's tool list", () => {
   it("finds the keys it is meant to check", () => {
-    expect(keysUsed.length).toBeGreaterThan(40);
-    expect(keysUsed).toContain("inspector:inspectorResult.stopWaiting");
+    expect(keysUsed.length).toBeGreaterThan(15);
+    expect(keysUsed).toContain("mcp-servers:tools.refreshTools");
     expect(keysUsed).toContain("mcp-servers:toolListTruncated.pageCap");
   });
 

@@ -49,9 +49,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
     invalidateOpenApiSessions: vi.fn(async () => undefined),
   },
 }));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-}));
 vi.mock("../lib/metamcp/utils", () => ({
   convertDbServerToParams: vi.fn(async () => undefined),
 }));

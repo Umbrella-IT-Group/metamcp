@@ -1,18 +1,11 @@
 /**
- * The OpenAPI bridge judges a tools/call made by an override name as the tool
- * it runs, through the REAL filter and override middlewares in the order
- * `createMiddlewareEnabledHandlers` composes them.
+ * The OpenAPI bridge judges a tools/call and a tools/list through the REAL tool
+ * filter, composed where `createMiddlewareEnabledHandlers` composes it: an
+ * INACTIVE tool and, under the `allowlist` tool policy (migration 0040), a tool
+ * with no row are refused, and routing may use only the servers the filter
+ * judged.
  *
- * Fork #208 moved the override middleware outside the filter on the
- * Streamable-HTTP chain (metamcp-proxy.ts) but this chain kept the old order,
- * so the filter judged the alias, which has no mapping row of its own:
- *   - under `allow_all`, "no row" read as allowed, so a tool curated INACTIVE
- *     stayed callable through the bridge by its alias;
- *   - under the `allowlist` tool policy (migration 0040), "no row" reads as
- *     refused, so every alias of an allowlisted tool would be refused.
- * Each case below fails against the old order.
- *
- * Both middlewares read one in-memory stand-in for their tables (see
+ * The filter reads an in-memory stand-in for its tables (see
  * metamcp-middleware/tool-mapping-db.fixtures); the backend is a stub client
  * that records which tool it was asked to run.
  */
@@ -106,7 +99,6 @@ import { getMcpServers } from "../../../lib/metamcp/fetch-metamcp";
 import { mcpServerPool } from "../../../lib/metamcp/mcp-server-pool";
 import { setAuditRecorderForTesting } from "../../../lib/metamcp/metamcp-middleware/auditing.functional";
 import { clearFilterCache } from "../../../lib/metamcp/metamcp-middleware/filter-tools.functional";
-import { clearOverrideCache } from "../../../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { acquireSessionWithBoundedWarmup } from "../../../lib/metamcp/tool-call-warmup";
 import { createMiddlewareEnabledHandlers } from "./handlers";
 
@@ -115,7 +107,7 @@ const SERVER = { uuid: "server-ninja", name: "ninja" };
 
 const INACTIVE = "Tool has been marked as inactive in this namespace";
 
-/** `list_things` (alias `things`) ACTIVE; `delete_things` (alias `purge`) INACTIVE. */
+/** `list_things` ACTIVE; `delete_things` INACTIVE. */
 const curate = (policy: "allow_all" | "allowlist") => {
   state.servers = [SERVER];
   state.mounts = [{ namespaceUuid: NS, serverUuid: SERVER.uuid }];
@@ -126,14 +118,12 @@ const curate = (policy: "allow_all" | "allowlist") => {
       serverUuid: SERVER.uuid,
       toolName: "list_things",
       status: "ACTIVE",
-      overrideName: "things",
     },
     {
       namespaceUuid: NS,
       serverUuid: SERVER.uuid,
       toolName: "delete_things",
       status: "INACTIVE",
-      overrideName: "purge",
     },
   ];
 };
@@ -158,7 +148,6 @@ const ran = () =>
 
 beforeEach(() => {
   clearFilterCache();
-  clearOverrideCache();
   queries.length = 0;
   state.beforeQueryResult = undefined;
   vi.mocked(getMcpServers).mockResolvedValue({
@@ -189,10 +178,9 @@ beforeEach(() => {
 afterEach(() => {
   setAuditRecorderForTesting(undefined);
   clearFilterCache();
-  clearOverrideCache();
 });
 
-describe("OpenAPI bridge: an alias is judged as the tool it runs", () => {
+describe("OpenAPI bridge: the tool filter", () => {
   it.each(["live", "reconnect"])(
     "%s routing cannot pick a replacement the filter did not judge",
     async (mode) => {
@@ -267,10 +255,10 @@ describe("OpenAPI bridge: an alias is judged as the tool it runs", () => {
     expect(tools).toEqual([]);
   });
 
-  it("allow_all: refuses an INACTIVE tool called by its alias", async () => {
+  it("allow_all: refuses an INACTIVE tool", async () => {
     curate("allow_all");
 
-    const result = await call("ninja__purge");
+    const result = await call("ninja__delete_things");
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
@@ -279,19 +267,19 @@ describe("OpenAPI bridge: an alias is judged as the tool it runs", () => {
     expect(ran()).toEqual([]);
   });
 
-  it("allowlist: runs an allowlisted tool called by its alias", async () => {
+  it("allowlist: runs an allowlisted tool", async () => {
     curate("allowlist");
 
-    const result = await call("ninja__things");
+    const result = await call("ninja__list_things");
 
     expect(textOf(result)).toBe("ran list_things");
     expect(ran()).toEqual(["list_things"]);
   });
 
-  it("allowlist: refuses an INACTIVE tool called by its alias", async () => {
+  it("allowlist: refuses an INACTIVE tool", async () => {
     curate("allowlist");
 
-    const result = await call("ninja__purge");
+    const result = await call("ninja__delete_things");
 
     expect(textOf(result)).toBe(
       `Access denied to tool "ninja__delete_things": ${INACTIVE}`,

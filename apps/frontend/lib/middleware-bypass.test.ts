@@ -47,7 +47,7 @@ const TABLE: ReadonlyArray<readonly [string, boolean]> = [
   ["/oauth", true],
   ["/oauth/authorize", true],
   ["/oauth/token", true],
-  // The Inspector's OAuth callback is a page: it runs the middleware (which
+  // The tool server OAuth callback is a page: it runs the middleware (which
   // gives it the CSP) but is neither locale-redirected nor sign-in gated, see
   // the middleware body tests below.
   ["/fe-oauth/callback", false],
@@ -76,7 +76,7 @@ const TABLE: ReadonlyArray<readonly [string, boolean]> = [
   ["/favicon.ico", true],
   ["/icon.png", true],
   ["/umbrella-bug.png", true],
-  ["/globe.svg", true],
+  ["/umbrella-wordmark.png", true],
   ["/locales/en/common.json", true],
   ["/branding/logo.png", true],
   // The defect: a PAGE whose last segment contains a dot is not a static file,

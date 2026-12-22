@@ -1,14 +1,12 @@
 /**
- * An in-memory stand-in for the tables the tool-status filter and the
- * tool-override middleware read (`namespaces`, `mcp_servers`,
- * `namespace_server_mappings`, `tools`, `namespace_tool_mappings`), for tests
- * that need both middlewares REAL.
+ * An in-memory stand-in for the tables the tool-status filter and the title
+ * step read (`namespaces`, `mcp_servers`, `namespace_server_mappings`,
+ * `tools`, `namespace_tool_mappings`), for tests that need them REAL.
  *
  * The stand-in evaluates the queries rather than routing by call shape, so a
  * test can hold one set of rows and let every lookup (the namespace's tool
  * policy, a server prefix among the namespace's mounted servers, tool status,
- * overrides, the override-name reverse lookup) answer from it the way the
- * database would. It works by replacing three seams, which a test wires with
+ * the mapped tools) answer from it the way the database would. It works by replacing three seams, which a test wires with
  * `vi.mock`:
  *   - the schema module, with tables whose columns are plain ids
  *     (`"ntm.status"`, `"servers.name"`, ...);
@@ -48,7 +46,6 @@ export interface FakeMappingRow {
   serverUuid: string;
   toolName: string;
   status: "ACTIVE" | "INACTIVE";
-  overrideName?: string | null;
 }
 
 export interface FakeToolMappingState {
@@ -84,10 +81,6 @@ export const toolMappingSchemaStub = {
     tool_uuid: "ntm.tool_uuid",
     mcp_server_uuid: "ntm.mcp_server_uuid",
     status: "ntm.status",
-    override_name: "ntm.override_name",
-    override_title: "ntm.override_title",
-    override_description: "ntm.override_description",
-    override_annotations: "ntm.override_annotations",
   },
 };
 
@@ -154,10 +147,6 @@ const rowsFor = (
       "ntm.namespace_uuid": mapping.namespaceUuid,
       "ntm.mcp_server_uuid": mapping.serverUuid,
       "ntm.status": mapping.status,
-      "ntm.override_name": mapping.overrideName ?? null,
-      "ntm.override_title": null,
-      "ntm.override_description": null,
-      "ntm.override_annotations": null,
       "tools.name": mapping.toolName,
       "servers.uuid": server?.uuid,
       "servers.name": server?.name,

@@ -76,7 +76,6 @@ const buildMcpServersRouter = () => {
     create: okImpl({ success: true } as never),
     list: okImpl({ success: true, data: [] } as never),
     listAll: okImpl({ success: true, data: [] } as never),
-    bulkImport: okImpl({ success: true } as never),
     get: okImpl({ success: true } as never),
     delete: okImpl({ success: true } as never),
     update: okImpl({ success: true } as never),
@@ -109,7 +108,6 @@ const buildNamespacesRouter = () => {
     update: okImpl({ success: true } as never),
     updateServerStatus: okImpl({ success: true }),
     updateToolStatus: okImpl({ success: true, message: "updated" }),
-    updateToolOverrides: okImpl({ success: true, message: "updated" }),
     setToolPolicy: okImpl({ success: true, message: "set" }),
     refreshTools: okImpl({ success: true, message: "refreshed" }),
     // TEST-EDIT (REFACTOR, topology removal): the router's new leaf-only

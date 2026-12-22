@@ -43,7 +43,7 @@ export const NONCE_HEADER = "x-nonce";
  * strict. A nonce next to `'unsafe-inline'` in style-src makes browsers ignore
  * `'unsafe-inline'`, so the two must not be combined.
  *
- * connect-src is `'self'`: every fetch, tRPC call and MCP inspector transport
+ * connect-src is `'self'`: every fetch, tRPC call and MCP proxy transport
  * goes to this same origin (the MCP proxy is reached at the app's own URL, not
  * the backend host directly). frame-ancestors and frame-src are `'none'`: the
  * app frames nothing and must not be framed. base-uri is `'self'`, object-src
@@ -73,7 +73,7 @@ export interface ContentSecurityPolicyOptions {
    */
   formActionSources?: readonly string[];
   /**
-   * Extra `connect-src` sources beyond `'self'`. Only the Inspector's OAuth
+   * Extra `connect-src` sources beyond `'self'`. Only the tool server OAuth
    * callback document passes any (`https:`): its token exchange is a browser
    * fetch to the upstream server's own authorization server, which is on
    * another origin by definition. Script, frame, base and form directives stay

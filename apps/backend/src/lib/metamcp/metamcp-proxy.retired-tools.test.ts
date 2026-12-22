@@ -8,7 +8,7 @@
  * middleware and the retired-tool and timeout-hint middleware are the REAL
  * ones; only the filter (which needs the database) is replaced by a small fake
  * that reproduces its fail-closed denial for an unresolvable server prefix, and
- * the override middleware is pass-through.
+ * the title step is pass-through.
  *
  * What it pins:
  *   - a retired name gets the redirect and the backend executes nothing;
@@ -48,10 +48,6 @@ import {
 } from "vitest";
 
 import type { ConnectedClient } from "./client";
-import type {
-  CallToolHandler,
-  ListToolsHandler,
-} from "./metamcp-middleware/functional-middleware";
 
 const {
   getSessionMock,
@@ -64,7 +60,7 @@ const {
   invalidateServerConnectionMock: vi.fn(),
   findServersMock: vi.fn(),
   auditRepoImports: { count: 0 },
-  config: { mcpTimeoutMs: 5_000, listedAlias: undefined as string | undefined },
+  config: { mcpTimeoutMs: 5_000 },
 }));
 
 vi.mock("@/utils/logger", () => ({
@@ -164,39 +160,8 @@ vi.mock("./metamcp-middleware/filter-tools.functional", () => ({
     },
   createFilterListToolsMiddleware: () => (next: unknown) => next,
 }));
-vi.mock("./metamcp-middleware/tool-overrides.functional", () => ({
-  createToolOverridesCallToolMiddleware:
-    () =>
-    (next: CallToolHandler) =>
-    async (
-      request: Parameters<CallToolHandler>[0],
-      context: Parameters<CallToolHandler>[1],
-    ) =>
-      next(
-        config.listedAlias && request.params.name === config.listedAlias
-          ? {
-              ...request,
-              params: { ...request.params, name: "ninja__list_things" },
-            }
-          : request,
-        context,
-      ),
-  createToolOverridesListToolsMiddleware:
-    () =>
-    (next: ListToolsHandler) =>
-    async (
-      request: Parameters<ListToolsHandler>[0],
-      context: Parameters<ListToolsHandler>[1],
-    ) => {
-      const result = await next(request, context);
-      return {
-        ...result,
-        tools: result.tools.map((tool) =>
-          config.listedAlias ? { ...tool, name: config.listedAlias } : tool,
-        ),
-      };
-    },
-  mapOverrideNameToOriginal: vi.fn(async (name: string) => name),
+vi.mock("./metamcp-middleware/strip-titles.functional", () => ({
+  createStripTitlesListToolsMiddleware: () => (next: unknown) => next,
 }));
 vi.mock("./cold-connect-broker-fallback", () => ({
   resolveColdConnectBrokerFallback: () => undefined,
@@ -410,7 +375,6 @@ beforeEach(() => {
   findServersMock.mockResolvedValue([]);
   warmSessions.clear();
   config.mcpTimeoutMs = 5_000;
-  config.listedAlias = undefined;
   installMap();
 });
 
@@ -570,15 +534,17 @@ describe("argument schemas through real SDK transports", () => {
     return recorder.mock.calls[n - 1][0].args_shape;
   };
 
-  it("an override uses the final exposed name's schema and preserves call arguments", async () => {
-    config.listedAlias = "ninja__alias";
+  it("a listed name's schema shapes its audit row and the call arguments pass through", async () => {
     const recorder = vi.fn().mockResolvedValue(undefined);
     setAuditRecorderForTesting(recorder);
     const target = await backend();
     getSessionMock.mockResolvedValue(target.session);
     const consumer = await connectConsumer();
-    expect((await list(consumer)).tools[0].name).toBe("ninja__alias");
-    await call(consumer, "ninja__alias", { mode: "list", Alice_Smith: 1 });
+    expect((await list(consumer)).tools[0].name).toBe("ninja__list_things");
+    await call(consumer, "ninja__list_things", {
+      mode: "list",
+      Alice_Smith: 1,
+    });
     expect(await shapeOfRow(recorder, 1)).toEqual({
       keys: ["mode"],
       sel: { mode: "list" },

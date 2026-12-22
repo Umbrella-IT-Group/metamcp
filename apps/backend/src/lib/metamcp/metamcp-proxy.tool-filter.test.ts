@@ -1,32 +1,22 @@
 /**
- * The tool-status filter judges the tool a call will actually run, including a
- * call made by the tool's override name, driven end to end through
- * `createServer`.
+ * The tool-status filter, driven end to end through `createServer`.
  *
  * A real SDK consumer `Client` talks to the gateway's own `Server`; the
  * backend is an SDK `Server` over `InMemoryTransport` that counts what it ran.
- * The filter and the override middleware are the REAL ones, composed in the
- * order `createServer` composes them, and both read one in-memory stand-in for
- * their tables (see metamcp-middleware/tool-mapping-db.fixtures).
- *
- * The defect this pins: the call filter used to run OUTSIDE the override
- * middleware, so a call by an alias reached the filter as the alias, found no
- * mapping row for it, was allowed, and was then routed to the original tool.
- * A tool curated INACTIVE in a namespace stayed callable by its alias.
+ * The filter is the REAL one, composed where `createServer` composes it, and
+ * reads an in-memory stand-in for its tables (see
+ * metamcp-middleware/tool-mapping-db.fixtures).
  *
  * What it pins:
- *   - an INACTIVE tool called by its alias is refused exactly as by its real
- *     name, and the backend runs nothing;
- *   - an ACTIVE tool runs by its alias and by its real name;
- *   - a name that is not an override gets the same answer as before, and the
- *     filter judges the very name the caller sent;
- *   - tools/list is unchanged.
+ *   - an INACTIVE tool is refused and the backend runs nothing;
+ *   - an ACTIVE tool runs, and the filter judges the very name the caller sent;
+ *   - tools/list omits INACTIVE tools.
  *
  * And, for the per-namespace `allowlist` tool policy (migration 0040), through
  * the same real chain:
- *   - tools/list serves only ACTIVE rows, under their override names;
- *   - an alias of an allowlisted (ACTIVE) tool runs, an alias of an INACTIVE
- *     tool and a tool with no row are refused, and the backend runs nothing;
+ *   - tools/list serves only ACTIVE rows;
+ *   - an allowlisted (ACTIVE) tool runs, an INACTIVE tool and a tool with no
+ *     row are refused, and the backend runs nothing;
  *   - the tools/call reconnect-window fallback is never reached for a tool the
  *     policy refuses, and still recovers an allowlisted one.
  */
@@ -136,16 +126,14 @@ vi.mock("./tool-call-warmup", () => ({
 import { getMcpServers } from "./fetch-metamcp";
 import { setAuditRecorderForTesting } from "./metamcp-middleware/auditing.functional";
 import { clearFilterCache } from "./metamcp-middleware/filter-tools.functional";
-import { clearOverrideCache } from "./metamcp-middleware/tool-overrides.functional";
 import { createServer } from "./metamcp-proxy";
 
 const NS = "ns-1";
 const SERVER = { uuid: "server-ninja", name: "ninja" };
 
 /**
- * The namespace's curation. Two tools carry an override name (one ACTIVE, one
- * INACTIVE), two do not (one ACTIVE, one INACTIVE), and one has no mapping row
- * at all (active by default).
+ * The namespace's curation. Two tools are ACTIVE, two INACTIVE, and one has no
+ * mapping row at all (active by default).
  */
 const CURATION: FakeToolMappingState = {
   servers: [SERVER],
@@ -157,14 +145,12 @@ const CURATION: FakeToolMappingState = {
       serverUuid: SERVER.uuid,
       toolName: "list_things",
       status: "ACTIVE",
-      overrideName: "things",
     },
     {
       namespaceUuid: NS,
       serverUuid: SERVER.uuid,
       toolName: "delete_things",
       status: "INACTIVE",
-      overrideName: "purge",
     },
     {
       namespaceUuid: NS,
@@ -268,7 +254,6 @@ const usePolicy = (policy: "allow_all" | "allowlist") => {
 
 beforeEach(async () => {
   clearFilterCache();
-  clearOverrideCache();
   state.servers = CURATION.servers;
   state.mappings = CURATION.mappings;
   state.mounts = CURATION.mounts;
@@ -290,7 +275,6 @@ beforeEach(async () => {
 afterEach(async () => {
   setAuditRecorderForTesting(undefined);
   clearFilterCache();
-  clearOverrideCache();
   while (cleanups.length > 0) {
     await cleanups
       .pop()?.()
@@ -298,46 +282,7 @@ afterEach(async () => {
   }
 });
 
-describe("tools/call by override name: judged as the tool it runs", () => {
-  it("refuses an INACTIVE tool called by its alias, exactly as by its real name", async () => {
-    const consumer = await connectConsumer();
-
-    const byAlias = await call(consumer, "ninja__purge");
-    const byName = await call(consumer, "ninja__delete_things");
-
-    expect(byAlias.isError).toBe(true);
-    expect(textOf(byAlias)).toBe(
-      `Access denied to tool "ninja__delete_things": ${INACTIVE}`,
-    );
-    expect(byAlias.content).toEqual(byName.content);
-    // Neither call reached the backend.
-    expect(ran).toEqual([]);
-  });
-
-  it("asks the status of the ORIGINAL tool, never of the alias", async () => {
-    await call(await connectConsumer(), "ninja__purge");
-
-    expect(statusLookups()).toEqual(["delete_things"]);
-  });
-
-  it("runs an ACTIVE tool called by its alias", async () => {
-    const result = await call(await connectConsumer(), "ninja__things");
-
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe("ran list_things");
-    expect(ran).toEqual(["list_things"]);
-  });
-
-  it("runs an ACTIVE overridden tool called by its real name", async () => {
-    const result = await call(await connectConsumer(), "ninja__list_things");
-
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe("ran list_things");
-    expect(ran).toEqual(["list_things"]);
-  });
-});
-
-describe("tools/call by a name that is not an override: unchanged", () => {
+describe("tools/call: judged by the name the caller sent", () => {
   it("runs an ACTIVE tool, and the filter judged the name as sent", async () => {
     const result = await call(await connectConsumer(), "ninja__plain_read");
 
@@ -374,8 +319,8 @@ describe("tools/call by a name that is not an override: unchanged", () => {
   });
 });
 
-describe("tools/list: unchanged", () => {
-  it("lists ACTIVE tools under their override names and omits INACTIVE ones", async () => {
+describe("tools/list", () => {
+  it("lists ACTIVE tools and omits INACTIVE ones", async () => {
     const consumer = await connectConsumer();
 
     const { tools } = await consumer.request(
@@ -384,14 +329,14 @@ describe("tools/list: unchanged", () => {
     );
 
     expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "ninja__list_things",
       "ninja__plain_read",
-      "ninja__things",
       "ninja__unmapped",
     ]);
   });
 });
 
-describe("allowlist policy: only ACTIVE rows are served, by any name", () => {
+describe("allowlist policy: only ACTIVE rows are served", () => {
   beforeEach(() => usePolicy("allowlist"));
 
   it("does not list an unreviewed tool under another server's allowed name", async () => {
@@ -446,7 +391,6 @@ describe("allowlist policy: only ACTIVE rows are served, by any name", () => {
         serverUuid: replacement.uuid,
       }));
       clearFilterCache(NS);
-      clearOverrideCache(NS);
       vi.mocked(getMcpServers).mockResolvedValue({
         [replacement.uuid]: { name: replacement.name },
       } as never);
@@ -462,8 +406,8 @@ describe("allowlist policy: only ACTIVE rows are served, by any name", () => {
           ListToolsResultSchema,
         );
         expect(tools.map((tool) => tool.name).sort()).toEqual([
+          "ninja__list_things",
           "ninja__plain_read",
-          "ninja__things",
         ]);
         expect(ran).toEqual([]);
       }
@@ -476,7 +420,7 @@ describe("allowlist policy: only ACTIVE rows are served, by any name", () => {
     },
   );
 
-  it("tools/list serves only ACTIVE rows, under their override names", async () => {
+  it("tools/list serves only ACTIVE rows", async () => {
     const consumer = await connectConsumer();
 
     const { tools } = await consumer.request(
@@ -486,34 +430,25 @@ describe("allowlist policy: only ACTIVE rows are served, by any name", () => {
 
     // `unmapped` has no row, so the allowlist hides it.
     expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "ninja__list_things",
       "ninja__plain_read",
-      "ninja__things",
     ]);
   });
 
-  it("runs an allowlisted tool by its alias and by its real name", async () => {
-    const consumer = await connectConsumer();
+  it("runs an allowlisted tool", async () => {
+    const result = await call(await connectConsumer(), "ninja__list_things");
 
-    const byAlias = await call(consumer, "ninja__things");
-    const byName = await call(consumer, "ninja__list_things");
-
-    expect(textOf(byAlias)).toBe("ran list_things");
-    expect(textOf(byName)).toBe("ran list_things");
-    expect(ran).toEqual(["list_things", "list_things"]);
-    // The alias was judged as the tool it runs, never as the alias.
-    expect(statusLookups()).not.toContain("things");
+    expect(textOf(result)).toBe("ran list_things");
+    expect(ran).toEqual(["list_things"]);
   });
 
-  it("refuses an INACTIVE tool by its alias exactly as by its real name", async () => {
-    const consumer = await connectConsumer();
+  it("refuses an INACTIVE tool", async () => {
+    const result = await call(await connectConsumer(), "ninja__delete_things");
 
-    const byAlias = await call(consumer, "ninja__purge");
-    const byName = await call(consumer, "ninja__delete_things");
-
-    expect(textOf(byAlias)).toBe(
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
       `Access denied to tool "ninja__delete_things": ${INACTIVE}`,
     );
-    expect(byAlias.content).toEqual(byName.content);
     expect(ran).toEqual([]);
   });
 
@@ -574,14 +509,14 @@ describe("tools/call reconnect-window fallback under the allowlist policy", () =
     expect(ran).toEqual([]);
   });
 
-  it("still recovers an allowlisted tool called by its alias", async () => {
+  it("still recovers an allowlisted tool", async () => {
     const consumer = await connectConsumer();
     await inReconnectWindow();
 
-    const result = await call(consumer, "ninja__things");
+    const result = await call(consumer, "ninja__list_things");
 
     expect(textOf(result)).toBe("ran list_things");
-    // The fallback looked up the ORIGINAL tool name in this namespace.
+    // The fallback looked up the tool name in this namespace.
     expect(findServersMock).toHaveBeenCalledWith(NS, "list_things");
     expect(warmupMock).toHaveBeenCalledTimes(1);
   });

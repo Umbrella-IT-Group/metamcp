@@ -562,12 +562,8 @@ export function createFilterListToolsMiddleware(
 /**
  * Creates a Call Tool middleware that blocks calls to inactive tools.
  *
- * It judges the name it is handed, and an override name has no mapping row of
- * its own (it reads as "no mapping": allowed under `allow_all`, refused under
- * `allowlist`, wrong either way), so it must be composed INSIDE
- * `createToolOverridesCallToolMiddleware`, which resolves an override name to
- * the original tool first. See the call chains in `metamcp-proxy.ts` and
- * `routers/public-metamcp/openapi/handlers.ts`.
+ * It judges the name it is handed against the mapping rows, so anything that
+ * rewrites a tool name must be composed OUTSIDE it.
  */
 export function createFilterCallToolMiddleware(
   config: FilterToolsConfig = {},

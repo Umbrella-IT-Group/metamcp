@@ -186,7 +186,6 @@ import {
 import { GATEWAY_CAPABILITIES } from "./gateway-capabilities";
 import { setAuditRecorderForTesting } from "./metamcp-middleware/auditing.functional";
 import { clearFilterCache } from "./metamcp-middleware/filter-tools.functional";
-import { clearOverrideCache } from "./metamcp-middleware/tool-overrides.functional";
 import { createServer, GATEWAY_SERVES_TOOLS_ONLY } from "./metamcp-proxy";
 
 const NS = "ns-surfaces";
@@ -304,7 +303,6 @@ const ALL_FIVE = [
 
 beforeEach(async () => {
   clearFilterCache();
-  clearOverrideCache();
   state.servers = [RICH];
   state.mounts = [
     { namespaceUuid: NS, serverUuid: RICH.uuid, status: "ACTIVE" },
@@ -334,7 +332,6 @@ beforeEach(async () => {
 afterEach(async () => {
   setAuditRecorderForTesting(undefined);
   clearFilterCache();
-  clearOverrideCache();
   while (cleanups.length > 0) {
     await cleanups
       .pop()?.()

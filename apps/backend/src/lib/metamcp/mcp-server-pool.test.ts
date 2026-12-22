@@ -863,6 +863,158 @@ describe("McpServerPool.checkActiveSessionHealth — zombie active-connection sw
     expect(internals.activeSessions["session-A"]["server-ok"]).toBe(healthy);
   });
 
+  it("closes only the connection that stayed silent, and tells only its sessions", async () => {
+    const silent = makePingableClient(false);
+    const healthy = makePingableClient(true);
+    const told = { silent: vi.fn(), healthy: vi.fn() };
+    silent.listChangedSubscribers.add(told.silent);
+    healthy.listChangedSubscribers.add(told.healthy);
+    // Two sessions hold the silent one, a third holds the healthy one.
+    for (const sid of ["session-A", "session-B"]) {
+      internals.activeSessions[sid] = { "server-1": silent };
+      internals.sessionToServers[sid] = new Set(["server-1"]);
+    }
+    internals.activeSessions["session-C"] = { "server-1": healthy };
+    internals.sessionToServers["session-C"] = new Set(["server-1"]);
+
+    await internals.checkActiveSessionHealth();
+    expect(silent.cleanup).not.toHaveBeenCalled();
+    await internals.checkActiveSessionHealth();
+
+    expect(silent.cleanup).toHaveBeenCalledTimes(1);
+    expect(told.silent).toHaveBeenCalledTimes(1);
+    for (const sid of ["session-A", "session-B"]) {
+      expect(internals.activeSessions[sid]["server-1"]).toBeUndefined();
+      expect(internals.sessionToServers[sid].has("server-1")).toBe(false);
+    }
+    // Closing this one would cut the calls running on it.
+    expect(healthy.cleanup).not.toHaveBeenCalled();
+    expect(told.healthy).not.toHaveBeenCalled();
+    expect(internals.activeSessions["session-C"]["server-1"]).toBe(healthy);
+    expect(internals.activePingFailures["server-1"]).toBeUndefined();
+  });
+
+  it("counts silence per connection: two different ones missing one check each close nothing", async () => {
+    const first = makePingableClient(false);
+    const second = makePingableClient(true);
+    internals.activeSessions["session-A"] = { "server-1": first };
+    internals.activeSessions["session-B"] = { "server-1": second };
+
+    await internals.checkActiveSessionHealth();
+    first.client.ping = vi.fn().mockResolvedValue({});
+    second.client.ping = vi.fn().mockRejectedValue(new Error("timed out"));
+    await internals.checkActiveSessionHealth();
+
+    expect(first.cleanup).not.toHaveBeenCalled();
+    expect(second.cleanup).not.toHaveBeenCalled();
+    expect(internals.activePingFailures["server-1"]).toBe(1);
+  });
+
+  it.each([
+    ["an answer", () => vi.fn().mockResolvedValue({})],
+    [
+      "an answered -32601",
+      () =>
+        vi
+          .fn()
+          .mockRejectedValue(
+            new McpError(ErrorCode.MethodNotFound, "Method not found"),
+          ),
+    ],
+  ])(
+    "forgets a strike once the connection gives %s as the idle spare",
+    async (_what, answering) => {
+      const connection = makePingableClient(false);
+      internals.activeSessions["session-A"] = { "server-1": connection };
+      await internals.checkActiveSessionHealth(); // strike 1
+
+      // Its session leaves, it is kept as the spare, and there it answers.
+      delete internals.activeSessions["session-A"];
+      internals.idleSessions["server-1"] = connection;
+      connection.client.ping = answering();
+      await (
+        pool as never as { checkIdleSessionHealth: () => Promise<void> }
+      ).checkIdleSessionHealth();
+
+      // A new session takes it, and its first miss is a first miss.
+      delete internals.idleSessions["server-1"];
+      internals.activeSessions["session-B"] = { "server-1": connection };
+      connection.client.ping = vi.fn().mockRejectedValue(new Error("silent"));
+      await internals.checkActiveSessionHealth();
+
+      expect(connection.cleanup).not.toHaveBeenCalled();
+      expect(internals.activePingFailures["server-1"]).toBe(1);
+    },
+  );
+
+  it("closes every silent connection together when none answers, also one opened since the first check", async () => {
+    const old = makePingableClient(false);
+    const recent = makePingableClient(false);
+    internals.activeSessions["session-A"] = { "server-1": old };
+    await internals.checkActiveSessionHealth();
+    internals.activeSessions["session-B"] = { "server-1": recent };
+
+    await internals.checkActiveSessionHealth();
+
+    expect(old.cleanup).toHaveBeenCalledTimes(1);
+    expect(recent.cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks a silent connection once more before counting it, so a gateway that was held up counts nothing", async () => {
+    const late = makePingableClient(true);
+    late.client.ping = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("timed out"))
+      .mockResolvedValue({});
+    internals.activeSessions["session-A"] = { "server-1": late };
+
+    await internals.checkActiveSessionHealth();
+
+    expect(late.client.ping).toHaveBeenCalledTimes(2);
+    expect(internals.activePingFailures["server-1"]).toBeUndefined();
+  });
+
+  it("does not close a connection another path replaced while the pings ran", async () => {
+    const old = makePingableClient(false);
+    const replacement = makePingableClient(true);
+    internals.activeSessions["session-A"] = { "server-1": old };
+    await internals.checkActiveSessionHealth();
+    old.client.ping = vi.fn().mockImplementation(async () => {
+      internals.activeSessions["session-A"]["server-1"] = replacement;
+      throw new Error("Not connected");
+    });
+
+    await internals.checkActiveSessionHealth();
+
+    expect(old.cleanup).not.toHaveBeenCalled();
+    expect(replacement.cleanup).not.toHaveBeenCalled();
+    expect(internals.activeSessions["session-A"]["server-1"]).toBe(replacement);
+  });
+
+  it("does not start a check while the previous one still waits", async () => {
+    vi.useFakeTimers();
+    try {
+      const timed = new PoolConstructor() as never as {
+        checkIdleSessionHealth: () => Promise<void>;
+        cleanupAll: () => Promise<void>;
+      };
+      let release!: () => void;
+      const check = vi
+        .spyOn(timed, "checkIdleSessionHealth")
+        .mockImplementation(() => new Promise((done) => (release = done)));
+
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(check).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(check).toHaveBeenCalledTimes(2);
+      release();
+      await timed.cleanupAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("MCP_ACTIVE_HEALTH_CHECK=false disables the sweep from the timer path", async () => {
     const prev = process.env.MCP_ACTIVE_HEALTH_CHECK;
     process.env.MCP_ACTIVE_HEALTH_CHECK = "false";
@@ -1067,6 +1219,7 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     toolsSweepInProgress: boolean;
     toolsSweepLastHash: Record<string, string>;
     sweepToolDefinitions: () => Promise<void>;
+    announceToolsChanged: (serverUuid: string) => number;
   };
 
   beforeEach(() => {
@@ -1084,50 +1237,107 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     void pool.cleanupAll();
   });
 
-  it("seeds silently on first observation — no invalidate fires from the seed tick", async () => {
+  it("seeds silently on first observation — nothing is announced from the seed tick", async () => {
     // No toolsSyncCache entry either — proves the sweep no longer gates on
     // (or needs) the shared cache to decide whether to re-list a server.
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi.spyOn(pool, "invalidateServerConnection");
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions();
 
     expect(client.client.request).toHaveBeenCalledTimes(1);
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
     expect(internals.toolsSweepLastHash["server-1"]).toBeDefined();
   });
 
   it("fires on the tick where the listed tools actually change, not the seed tick", async () => {
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // seed, no fire
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
 
     client.client.request = vi
       .fn()
       .mockResolvedValue({ tools: drifted, nextCursor: undefined });
     await internals.sweepToolDefinitions(); // real change → fire
 
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith("<tools-sweep>", "server-1");
+    expect(announce).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledWith("server-1");
+  });
+
+  it("tells every session about a change once and closes none of their connections", async () => {
+    const first = makeRequestableClient(baseline);
+    const second = makeRequestableClient(baseline);
+    const other = makeRequestableClient(baseline);
+    const told = { a: vi.fn(), b: vi.fn(), c: vi.fn(), other: vi.fn() };
+    // Two sessions share the first connection, a third holds its own, and a
+    // fourth is on another server.
+    first.listChangedSubscribers.add(told.a).add(told.b);
+    second.listChangedSubscribers.add(told.c);
+    other.listChangedSubscribers.add(told.other);
+    internals.activeSessions["session-A"] = { "server-1": first };
+    internals.activeSessions["session-B"] = { "server-1": first };
+    internals.activeSessions["session-C"] = { "server-1": second };
+    internals.activeSessions["session-D"] = { "server-2": other };
+
+    await internals.sweepToolDefinitions(); // seed
+
+    first.client.request = vi
+      .fn()
+      .mockResolvedValue({ tools: drifted, nextCursor: undefined });
+    await internals.sweepToolDefinitions();
+    await internals.sweepToolDefinitions(); // unchanged since: quiet
+
+    expect(told.a).toHaveBeenCalledTimes(1);
+    expect(told.b).toHaveBeenCalledTimes(1);
+    expect(told.c).toHaveBeenCalledTimes(1);
+    expect(told.other).not.toHaveBeenCalled();
+    // A closed connection would cut the calls running on it.
+    expect(first.cleanup).not.toHaveBeenCalled();
+    expect(second.cleanup).not.toHaveBeenCalled();
+    expect(internals.activeSessions["session-C"]["server-1"]).toBe(second);
+    // Still subscribed, so the next change reaches them too.
+    first.client.request = vi
+      .fn()
+      .mockResolvedValue({ tools: baseline, nextCursor: undefined });
+    await internals.sweepToolDefinitions();
+    expect(told.c).toHaveBeenCalledTimes(2);
+  });
+
+  it("a subscriber that throws or rejects does not keep the others from hearing", async () => {
+    const client = makeRequestableClient(baseline);
+    const heard = vi.fn();
+    client.listChangedSubscribers
+      .add(() => {
+        throw new Error("sync");
+      })
+      .add(() => Promise.reject(new Error("async")))
+      .add(heard);
+    internals.activeSessions["session-A"] = { "server-1": client };
+    await internals.sweepToolDefinitions();
+    client.client.request = vi
+      .fn()
+      .mockResolvedValue({ tools: drifted, nextCursor: undefined });
+
+    await internals.sweepToolDefinitions();
+
+    expect(heard).toHaveBeenCalledTimes(1);
   });
 
   it("is a no-op across ticks when tools are unchanged", async () => {
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi.spyOn(pool, "invalidateServerConnection");
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions();
     await internals.sweepToolDefinitions();
     await internals.sweepToolDefinitions();
 
     expect(client.client.request).toHaveBeenCalledTimes(3);
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
   });
 
   it("isolates a per-server tools/list failure and still fires for its neighbor's real change", async () => {
@@ -1137,9 +1347,7 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
       "server-bad": bad,
       "server-good": good,
     };
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // both seed
 
@@ -1150,8 +1358,8 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
 
     await expect(internals.sweepToolDefinitions()).resolves.not.toThrow();
 
-    expect(invalidate).toHaveBeenCalledWith("<tools-sweep>", "server-good");
-    expect(invalidate).not.toHaveBeenCalledWith("<tools-sweep>", "server-bad");
+    expect(announce).toHaveBeenCalledWith("server-good");
+    expect(announce).not.toHaveBeenCalledWith("server-bad");
     // The failed server's baseline is untouched (never re-hashed), not
     // corrupted by the failed attempt.
     expect(internals.toolsSweepLastHash["server-bad"]).toBe(
@@ -1185,12 +1393,10 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
   it("uses an idle connection when the server has no active slot", async () => {
     const idle = makeRequestableClient(baseline);
     internals.idleSessions["server-1"] = idle;
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // seed
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
 
     idle.client.request = vi
       .fn()
@@ -1198,14 +1404,14 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     await internals.sweepToolDefinitions(); // real change → fire
 
     expect(idle.client.request).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith("<tools-sweep>", "server-1");
+    expect(announce).toHaveBeenCalledWith("server-1");
   });
 
   // -----------------------------------------------------------------
   // Review-requested regression coverage (2026-07-14)
   // -----------------------------------------------------------------
 
-  it("(a) multi-tick idle-only, zero subscribers: one real change produces exactly ONE invalidate, quiet after", async () => {
+  it("(a) multi-tick idle-only, zero subscribers: one real change produces exactly ONE announcement, quiet after", async () => {
     // Idle-only: no active session, and makeFakeClient()'s
     // listChangedSubscribers set is empty — the exact Finding 1 shape.
     // With the OLD toolsSyncCache-compared design this would refire every
@@ -1213,18 +1419,16 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     // idle-only server.
     const idle = makeRequestableClient(baseline);
     internals.idleSessions["server-1"] = idle;
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // tick 1: seed, no fire
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
 
     idle.client.request = vi
       .fn()
       .mockResolvedValue({ tools: drifted, nextCursor: undefined });
     await internals.sweepToolDefinitions(); // tick 2: the one real change
-    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledTimes(1);
 
     // Tools stay drifted (unchanged from tick 2's observation) for every
     // subsequent tick — no downstream consumer ever touches toolsSyncCache
@@ -1233,7 +1437,7 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     await internals.sweepToolDefinitions(); // tick 4
     await internals.sweepToolDefinitions(); // tick 5
 
-    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledTimes(1);
   });
 
   it("(b) baseline independence: a stale/filtered toolsSyncCache entry does not cause the sweep to fire when the listed set is unchanged", async () => {
@@ -1247,14 +1451,14 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
 
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi.spyOn(pool, "invalidateServerConnection");
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // seed
     await internals.sweepToolDefinitions(); // same unfiltered tools again
     await internals.sweepToolDefinitions(); // and again
 
     expect(client.client.request).toHaveBeenCalledTimes(3);
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
     // The shared cache's disagreement is untouched by the sweep — proof
     // it never wrote to or read from toolsSyncCache's stateful surface.
     expect(toolsSyncCache.hasChanged("server-1", baseline)).toBe(true);

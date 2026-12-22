@@ -2,7 +2,7 @@
  * The MCP servers repository reports a failed write without the row it failed
  * to write.
  *
- * `create`, `update` and `bulkCreate` catch the Drizzle error themselves, log
+ * `create` and `update` catch the Drizzle error themselves, log
  * it, and throw a fixed message to their caller, so this log line is where the
  * server definition (environment variables, HTTP headers) would be copied into
  * the container log if the raw error were handed to the logger. The logger
@@ -206,22 +206,6 @@ describe("McpServersRepository write failures", () => {
     const logged = loggedText();
     expectLogIsFree(logged);
     expect(logged).toContain("Database error in update:");
-    expect(logged).toContain("DrizzleQueryError");
-    expect(logged).toContain("22001");
-  });
-
-  it("bulkCreate logs the error class and database code, not the rows", async () => {
-    insertChain.returning.mockRejectedValue(
-      failedWrite("22001", "mcp_servers_env_len"),
-    );
-
-    await expect(mcpServersRepository.bulkCreate([server])).rejects.toThrow(
-      "Failed to bulk create MCP servers. Please check your input and try again.",
-    );
-
-    const logged = loggedText();
-    expectLogIsFree(logged);
-    expect(logged).toContain("Database error in bulk create:");
     expect(logged).toContain("DrizzleQueryError");
     expect(logged).toContain("22001");
   });

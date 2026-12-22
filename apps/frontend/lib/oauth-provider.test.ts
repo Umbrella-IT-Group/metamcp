@@ -3,8 +3,8 @@
  *
  * useConnection() constructs a DbOAuthClientProvider at render time, so the
  * constructor runs during the server render of every page that hosts an MCP
- * connection (the namespace detail page, the MCP server detail page, the MCP
- * inspector). The constructor used to write sessionStorage unconditionally,
+ * connection (the namespace detail page, the MCP server detail page). The
+ * constructor used to write sessionStorage unconditionally,
  * which throws "sessionStorage is not defined" in the Node server runtime and
  * turned those routes into HTTP 500s that only recovered after client-side
  * hydration masked them.

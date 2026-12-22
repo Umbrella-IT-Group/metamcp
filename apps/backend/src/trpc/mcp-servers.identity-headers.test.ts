@@ -1,7 +1,7 @@
 /**
  * `X-Umbrella-User-Id` and `X-Umbrella-Caller` are gateway-set only, so
- * `mcpServers.create`, `.update` and `.bulkImport` refuse either name as a
- * stored header key, in any casing and with surrounding whitespace ignored.
+ * `mcpServers.create` and `.update` refuse either name as a stored header
+ * key, in any casing and with surrounding whitespace ignored.
  *
  * Driven over HTTP through `fetchRequestHandler` with the REAL `@repo/trpc`
  * router, its input schemas and the real implementations, as the
@@ -27,7 +27,6 @@ const { repo, mappings, pool, metaPool, convert } = vi.hoisted(() => ({
     create: vi.fn(),
     updateReportingChange: vi.fn(),
     findByUuid: vi.fn(),
-    bulkCreate: vi.fn(),
   },
   mappings: { findNamespacesByServerUuid: vi.fn() },
   pool: {
@@ -49,9 +48,6 @@ vi.mock("../db/repositories", () => ({
 vi.mock("../lib/metamcp/mcp-server-pool", () => ({ mcpServerPool: pool }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: metaPool,
-}));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
 }));
 vi.mock("../lib/metamcp/utils", () => ({ convertDbServerToParams: convert }));
 
@@ -126,12 +122,6 @@ beforeEach(() => {
     }),
   );
   repo.findByUuid.mockResolvedValue(row());
-  repo.bulkCreate.mockImplementation(
-    async (servers: Array<Record<string, unknown>>) =>
-      servers.map((server, index) =>
-        row({ ...server, uuid: `5555555${index}-5555-4555-8555-555555555555` }),
-      ),
-  );
   mappings.findNamespacesByServerUuid.mockResolvedValue([]);
   pool.ensureIdleSessionForNewServer.mockResolvedValue(undefined);
   pool.invalidateIdleSession.mockResolvedValue(undefined);
@@ -166,7 +156,6 @@ async function expectNoSideEffects() {
   expect(repo.create).not.toHaveBeenCalled();
   expect(repo.updateReportingChange).not.toHaveBeenCalled();
   expect(repo.findByUuid).not.toHaveBeenCalled();
-  expect(repo.bulkCreate).not.toHaveBeenCalled();
   expect(convert).not.toHaveBeenCalled();
   expect(pool.ensureIdleSessionForNewServer).not.toHaveBeenCalled();
   expect(auditRows).toEqual([]);
@@ -257,47 +246,5 @@ describe("mcpServers.update", () => {
     expect(repo.updateReportingChange.mock.calls[0][0]).toMatchObject({
       headers: CUSTOM_HEADERS,
     });
-  });
-});
-
-describe("mcpServers.bulkImport", () => {
-  const HTTP_ENTRY = {
-    type: "streamable_http",
-    url: "https://backend.example.invalid/mcp",
-    headers: CUSTOM_HEADERS,
-  };
-
-  it.each(IDENTITY_HEADER_KEYS)(
-    "refuses the WHOLE import when one entry stores a %j header, writing nothing",
-    async (key) => {
-      const result = await mutate("bulkImport", {
-        mcpServers: {
-          "http-one": HTTP_ENTRY,
-          "http-two": { ...HTTP_ENTRY, headers: { [key]: "user-stored" } },
-        },
-      });
-
-      expectRefused(
-        result,
-        `${STORED_IDENTITY_HEADER_REFUSED} Nothing was imported.`,
-      );
-      await expectNoSideEffects();
-    },
-  );
-
-  it("still imports entries whose headers name neither, and stores them", async () => {
-    const result = await mutate("bulkImport", {
-      mcpServers: { "http-one": HTTP_ENTRY },
-    });
-    await flush();
-
-    expect(result.status).toBe(200);
-    expect(result.body.result?.data).toMatchObject({
-      success: true,
-      imported: 1,
-    });
-    expect(repo.bulkCreate.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ headers: CUSTOM_HEADERS }),
-    ]);
   });
 });

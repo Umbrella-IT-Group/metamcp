@@ -9,7 +9,7 @@ import { z } from "zod";
 // the way into `oauth_sessions` and every stored client_secret and refresh
 // token read back unbound, i.e. sendable to whatever authorization server the
 // upstream MCP server advertised next. Optional because rows written before
-// 1.31 have none; the Inspector's provider (apps/frontend/lib/oauth-provider)
+// 1.31 have none; the web UI's provider (apps/frontend/lib/oauth-provider)
 // refuses to present those to any authorization server.
 const OAuthIssuerSchema = z.string().optional();
 

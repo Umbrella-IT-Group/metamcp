@@ -510,30 +510,35 @@ describe("a shared connection that goes bad", () => {
     connection.server.setRequestHandler(ListToolsRequestSchema, never);
   };
 
-  it("a frozen one is lent to nobody after one missed check, replaced after two, and both sessions are told", async () => {
+  it("a frozen one is lent to nobody after one missed check and closed after two, and only its sessions are told", async () => {
     vi.useFakeTimers();
     pool = new PoolConstructor();
     h.pool = pool;
     const { a, b } = await twoSessions();
     freeze(connections[0]);
 
-    // First check: one missed ping. The holders keep it; a new session does
-    // not get it.
-    await vi.advanceTimersByTimeAsync(66_000);
+    // First check: asked twice, silent. The holders keep it; a new session
+    // does not get it.
+    await vi.advanceTimersByTimeAsync(71_000);
     expect(connections[0].cleanup).not.toHaveBeenCalled();
     const c = await consumer("session-c");
     expect(await list(c)).toEqual([TOOL]);
     expect(held("session-c")).not.toBe(held("session-a"));
 
-    // Second check: dropped once, and everyone is told.
+    // Second check: only the frozen one is closed. The third session keeps
+    // its working connection, and the other two are lent it.
+    const working = held("session-c");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(connections[0].cleanup).toHaveBeenCalledTimes(1);
-    for (const each of [a, b, c]) {
+    for (const each of [a, b]) {
       expect(each.listChanged).toHaveBeenCalledTimes(1);
       expect(await list(each)).toEqual([TOOL]);
     }
-    expect(held("session-b")).toBe(held("session-a"));
-    expect(held("session-c")).toBe(held("session-a"));
+    expect(c.listChanged).not.toHaveBeenCalled();
+    expect(await list(c)).toEqual([TOOL]);
+    for (const session of ["session-a", "session-b", "session-c"]) {
+      expect(held(session)).toBe(working);
+    }
   });
 
   it("a one-server endpoint answers a retryable error, never an empty list, when no replacement connects", async () => {

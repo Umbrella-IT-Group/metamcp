@@ -145,7 +145,9 @@ describe("classification", () => {
     // of endpoints, namespaces and mcpServers), 94 to 100.
     // TEST-EDIT: endpointPresentation.get and set removed, 100 to 98.
     // TEST-EDIT (SPEC, stdio removal): mcpServers.resetErrors gone, 98 to 97.
-    expect(ALL).toHaveLength(97);
+    // TEST-EDIT: namespaces.updateToolOverrides removed, 97 to 96.
+    // TEST-EDIT (SPEC, import removal): mcpServers.bulkImport gone, 96 to 95.
+    expect(ALL).toHaveLength(95);
   });
 
   it("lists as operator mutations exactly the operator procedures that are mutations", () => {
@@ -340,9 +342,7 @@ describe("budget classes", () => {
   // write them too (a person has no budget), as apikey.delete is shared by
   // apiKeys.delete and apiKeys.remove.
   const WRITTEN_BY_HUMAN_ONLY_PROCEDURES: readonly string[] = [
-    "mcpserver.bulk_import",
     "namespace.server_status",
-    "namespace.tool_overrides",
   ];
 
   // Modules, beside the implementation files, that write an operator

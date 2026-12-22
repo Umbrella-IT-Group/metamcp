@@ -1,16 +1,14 @@
 /**
- * Only Streamable HTTP servers can be stored: `mcpServers.create`, `.update`
- * and `.bulkImport` refuse a STDIO or SSE one, and `.reconnect` refuses a row
- * saved as one by an earlier version.
+ * Only Streamable HTTP servers can be stored: `mcpServers.create` and
+ * `.update` refuse a STDIO or SSE one, and `.reconnect` refuses a row saved as
+ * one by an earlier version.
  *
  * Driven over HTTP through `fetchRequestHandler` with the REAL `@repo/trpc`
- * router, its input schemas and the real implementations, so three things are
+ * router, its input schemas and the real implementations, so two things are
  * proven together rather than inferred from a helper's return value:
  *  - the caller gets HTTP 400 with code BAD_REQUEST, not `success: false`
  *    inside an HTTP 200 (each method has a broad catch that would do that to
  *    a throw inside it);
- *  - bulk import's schema normalization (no type, empty type, `std`, any case
- *    of `stdio`) cannot carry a stdio entry past the gate;
  *  - nothing happens on a refusal: no repository read or write, no conversion
  *    to connect parameters, no pool call and no audit row.
  *
@@ -32,7 +30,6 @@ const { repo, mappings, pool, metaPool, convert } = vi.hoisted(() => ({
     create: vi.fn(),
     updateReportingChange: vi.fn(),
     findByUuid: vi.fn(),
-    bulkCreate: vi.fn(),
   },
   mappings: { findNamespacesByServerUuid: vi.fn() },
   pool: {
@@ -54,9 +51,6 @@ vi.mock("../db/repositories", () => ({
 vi.mock("../lib/metamcp/mcp-server-pool", () => ({ mcpServerPool: pool }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: metaPool,
-}));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
 }));
 vi.mock("../lib/metamcp/utils", () => ({ convertDbServerToParams: convert }));
 
@@ -139,12 +133,6 @@ beforeEach(() => {
     }),
   );
   repo.findByUuid.mockResolvedValue(row());
-  repo.bulkCreate.mockImplementation(
-    async (servers: Array<Record<string, unknown>>) =>
-      servers.map((server, index) =>
-        row({ ...server, uuid: `5555555${index}-5555-4555-8555-555555555555` }),
-      ),
-  );
   mappings.findNamespacesByServerUuid.mockResolvedValue([]);
   pool.ensureIdleSessionForNewServer.mockResolvedValue(undefined);
   pool.invalidateIdleSession.mockResolvedValue(undefined);
@@ -179,7 +167,6 @@ async function expectNoSideEffects() {
   expect(repo.create).not.toHaveBeenCalled();
   expect(repo.updateReportingChange).not.toHaveBeenCalled();
   expect(repo.findByUuid).not.toHaveBeenCalled();
-  expect(repo.bulkCreate).not.toHaveBeenCalled();
   expect(convert).not.toHaveBeenCalled();
   expect(pool.ensureIdleSessionForNewServer).not.toHaveBeenCalled();
   expect(pool.invalidateIdleSession).not.toHaveBeenCalled();
@@ -300,84 +287,6 @@ describe("mcpServers.update", () => {
     expect(result.body.result?.data).toMatchObject({ success: true });
     expect(repo.updateReportingChange).toHaveBeenCalledTimes(1);
     expect(auditRows.map((r) => r.action)).toEqual(["mcpserver.update"]);
-  });
-});
-
-describe("mcpServers.bulkImport", () => {
-  const HTTP_ENTRY = {
-    type: "streamable_http",
-    url: "https://backend.example.invalid/mcp",
-  };
-
-  it.each([
-    ["an explicit STDIO type", { type: "STDIO", command: "npx" }],
-    ["lower-case stdio", { type: "stdio", command: "npx" }],
-    ["the std alias", { type: "std", command: "npx" }],
-    ["the Std alias", { type: "Std", command: "npx" }],
-    ["an empty type with a command", { type: "", command: "npx" }],
-    ["a command and no type", { command: "npx" }],
-    ["an SSE type", { type: "sse", url: "https://sse.example.invalid/sse" }],
-    ["an unknown type", { type: "websocket", url: "https://x.invalid/ws" }],
-  ])(
-    "refuses the WHOLE import when one entry has %s, writing nothing",
-    async (_label, refusedEntry) => {
-      const result = await mutate("bulkImport", {
-        mcpServers: { "http-one": HTTP_ENTRY, "local-tool": refusedEntry },
-      });
-
-      expectBadRequest(result);
-      expect(result.body.error?.message).toContain("Nothing was imported");
-      expect(result.body.error?.message).toContain('"local-tool"');
-      expect(result.body.error?.message).not.toContain('"http-one"');
-      // Zero rows reach bulkCreate: the allowed HTTP entry is not imported
-      // either, so an import is never half applied.
-      await expectNoSideEffects();
-    },
-  );
-
-  it("bounds the names it lists in the refusal", async () => {
-    const longName = "x".repeat(500);
-    const mcpServers: Record<string, unknown> = {
-      [longName]: { command: "npx" },
-    };
-    for (let i = 0; i < 14; i++) {
-      mcpServers[`local-${i}`] = { command: "npx" };
-    }
-
-    const result = await mutate("bulkImport", { mcpServers });
-
-    expectBadRequest(result);
-    const message = result.body.error?.message ?? "";
-    expect(message).toContain(`"${"x".repeat(64)}"`);
-    expect(message).not.toContain("x".repeat(65));
-    expect(message).toContain("and 5 more");
-    expect(repo.bulkCreate).not.toHaveBeenCalled();
-  });
-
-  it("imports Streamable HTTP entries, with and without a type", async () => {
-    const result = await mutate("bulkImport", {
-      mcpServers: {
-        "http-one": HTTP_ENTRY,
-        "untyped-one": { url: "https://untyped.example.invalid/mcp" },
-      },
-    });
-    await flush();
-
-    expect(result.status).toBe(200);
-    expect(result.body.result?.data).toMatchObject({
-      success: true,
-      imported: 2,
-    });
-    expect(repo.bulkCreate).toHaveBeenCalledTimes(1);
-    expect(
-      repo.bulkCreate.mock.calls[0][0].map(
-        (server: { name: string; type: string }) => [server.name, server.type],
-      ),
-    ).toEqual([
-      ["http-one", "STREAMABLE_HTTP"],
-      ["untyped-one", "STREAMABLE_HTTP"],
-    ]);
-    expect(auditRows.map((r) => r.action)).toEqual(["mcpserver.bulk_import"]);
   });
 });
 

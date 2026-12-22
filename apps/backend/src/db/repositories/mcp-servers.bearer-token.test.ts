@@ -205,16 +205,6 @@ describe("McpServersRepository with no token KEK configured", () => {
     expect(updateChain.set).not.toHaveBeenCalled();
   });
 
-  it("bulkCreate with a bearer token refuses with the real reason and writes nothing", async () => {
-    const attempt = mcpServersRepository.bulkCreate([
-      { name: "srv", type: "STREAMABLE_HTTP", bearerToken: SECRET },
-    ] as never);
-
-    await expect(attempt).rejects.toThrow(REASON);
-    await expect(attempt).rejects.not.toThrow(/check your input/);
-    expect(insertChain.values).not.toHaveBeenCalled();
-  });
-
   it("never carries the token in the thrown message or the log", async () => {
     let message = "";
     try {
