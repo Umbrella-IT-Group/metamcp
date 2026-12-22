@@ -64,7 +64,7 @@ const EXPECTED_ROUTES: ReadonlyArray<readonly [string, string]> = [
   ["/api/auth/:path*", "/api/auth/:path*"],
   ["/m365/:path*", "/m365/:path*"],
   ["/register", "/api/auth/register"],
-  ["/trpc/:path*", "/trpc/frontend/:path*"],
+  ["/trpc/:path*", "/trpc/:path*"],
   ["/mcp-proxy/:path*", "/mcp-proxy/:path*"],
   ["/metamcp/:path*", "/metamcp/:path*"],
 ];

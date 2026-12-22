@@ -8,6 +8,7 @@ import { warnIfAdminPlaneTokenAuthDisabled } from "./lib/admin-plane-auth";
 import { warnIfApiKeyIpPolicyDisabled } from "./lib/api-key-ip-policy";
 import { authApiCorsMiddleware } from "./lib/cors-policy";
 import { describeDbError } from "./lib/db-error-summary";
+import { exitOnListenError, normalisePath } from "./lib/front-door";
 import {
   declaredLengthGuard,
   globalBodyParser,
@@ -69,6 +70,11 @@ const app = express();
 // `poweredByHeader: false` in apps/frontend/next.config.js.
 app.disable("x-powered-by");
 
+// A route prefix answers only as it is written, as the web server in front
+// forwards it. Has to come before the first `app.use`: Express reads the
+// setting once, when it builds the router.
+app.set("case sensitive routing", true);
+
 // FIRST registration in this file, and it has to stay first — the mirror of
 // the errorHandler's "has to stay last" at the bottom. Every audit row's
 // `request_id` and `actor_ip` come from here, so any route mounted above it
@@ -79,6 +85,10 @@ app.disable("x-powered-by");
 // on. See ./middleware/audit-context.middleware for the CF-Connecting-IP
 // trust assumption and for why `trust proxy` is deliberately NOT set with it.
 app.use(auditContextMiddleware);
+
+// Backslashes, repeated slashes and trailing slashes are answered with a 308
+// before anything routes on the path. See ./lib/front-door.
+app.use(normalisePath);
 
 // App-wide security response headers, ahead of the body policy and every
 // router. helmet was only mounted per-router on /trpc and /mcp-proxy, so the
@@ -301,7 +311,7 @@ async function start(): Promise<void> {
   // auth.ts is the enforcement point either way.
   await logBasicAuthEnforcementState();
 
-  const server = app.listen(12009, async () => {
+  const onListening = async () => {
     console.log(`Server is running on port 12009`);
     console.log(`Auth routes available at: http://localhost:12009/api/auth`);
     console.log(
@@ -320,7 +330,8 @@ async function start(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 3000)).then(
       initializeIdleServers,
     );
-  });
+  };
+  const server = app.listen(12009, exitOnListenError(onListening));
   holdIdleConnections(server);
 }
 

@@ -124,6 +124,8 @@ Enable debug logging by setting the auth logger level in `apps/backend/src/auth.
    pnpm check-types
    ```
    `pnpm lint` is not part of CI. Both apps run it with `--max-warnings 0` and the frontend currently fails on existing warnings, so treat it as advisory for now.
+
+   A pull request that changes the image is also started on a throwaway database and checked over HTTP. To run that here: `docker build -t metamcp:contract .`, then `bash .github/contract/run.sh metamcp:contract`. The test it runs, `apps/backend/src/contract/front-door.contract.test.ts`, can be pointed at any gateway; its header lists the settings.
 4. Open a pull request against `umbrella`. Say what changed, why, and how you verified it. We squash-merge, so the PR title becomes the commit subject.
 5. Add a row for the change at the bottom of the patch table in [`UMBRELLA_FORK.md`](UMBRELLA_FORK.md) (the newest rows are last), or ask in the PR and we will add it.
 

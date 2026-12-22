@@ -7,6 +7,7 @@ import {
 import { emitAuthRelayEvent } from "@/lib/audit/auth-relay-audit";
 import { isCorsResponseHeader } from "@/lib/cors-policy";
 import { describeDbError } from "@/lib/db-error-summary";
+import { INTERNAL_REQUEST_BASE } from "@/lib/front-door";
 import { INTERNAL_ERROR_BODY } from "@/middleware/error-handler.middleware";
 import logger from "@/utils/logger";
 
@@ -34,7 +35,7 @@ export const authApiRelay = async (
 
   try {
     // Create a web Request object from Express request
-    const url = new URL(req.url, `http://${req.headers.host}`);
+    const url = new URL(req.url, INTERNAL_REQUEST_BASE);
     const headers = new Headers();
 
     // Copy headers from Express request

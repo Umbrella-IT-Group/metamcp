@@ -552,6 +552,26 @@ describe("GET /m365/callback envelope version", () => {
   );
 });
 
+// The router sets its own case rule: the app setting in ../index stops at the
+// routers it mounts.
+describe("route case", () => {
+  it.each([
+    ["GET", "/m365/ENROLL"],
+    ["GET", "/m365/Callback"],
+    ["GET", "/m365/Status"],
+    ["POST", "/m365/DISCONNECT"],
+    ["GET", "/M365/status"],
+  ])("%s %s is not a route", async (method, path) => {
+    signInAs("user-case");
+    const response = await realFetch(`${baseUrl}${path}`, {
+      method,
+      headers: { origin: GATEWAY_ORIGIN },
+      redirect: "manual",
+    });
+    expect(response.status).toBe(404);
+  });
+});
+
 describe("status + disconnect", () => {
   it("gates both behind a session", async () => {
     signedOut();
