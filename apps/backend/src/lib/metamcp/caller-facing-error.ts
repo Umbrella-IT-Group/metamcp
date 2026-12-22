@@ -32,7 +32,10 @@ import { isMcpErrorShape } from "./session-error";
  * of the timeout answer: "could not be reached" reads as "nothing happened",
  * and an agent then repeats a write. Only an error noted at the send
  * (`noteToolCallSendFailure`) says so, because a failed listing or reconnect
- * never sent a call, and neither did a refused connection or an unknown name.
+ * never sent a call, and neither did a call that met a refused connection.
+ * Calls that were still waiting when another call's refused connection closed
+ * the session get the sentence too: the SDK rejects them all with the same
+ * error, and "check first" is the safe side of not knowing.
  *
  * PURE and DB-free, so the audit middleware's static graph stays so.
  */
