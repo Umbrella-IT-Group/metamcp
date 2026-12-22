@@ -5,7 +5,7 @@
 ## Direction
 
 - Which ruling, plan or issue does this serve? (link)
-- Does it add a new path or component, or a mechanism that overlaps an existing one? (no / yes, with a link to Alex's yes, or "Alex's own session")
+- Which lane is it, by [Building and changing our tools](https://umbrella-it-group.itglue.com/7868803/docs/26291926)? (2: a script, doc, settings row or fix, so this pull request is the ask / 3: a new service or unattended job, a new data flow, a shared module, or anything touching sign-in, secrets or an approval gate, with a link to the design yes, or "Alex's own session")
 
 ## How it was tested
 
