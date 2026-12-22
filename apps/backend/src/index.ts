@@ -13,6 +13,7 @@ import {
   globalBodyParser,
 } from "./lib/global-body-parser";
 import { createUpstreamHealthHandler } from "./lib/health-upstream-handler";
+import { holdIdleConnections } from "./lib/idle-connections";
 import { convergeM365Envelopes } from "./lib/m365/envelope-converge";
 import { initializeRetiredTools } from "./lib/metamcp/retired-tools";
 import { convergeServerBearerTokens } from "./lib/metamcp/server-bearer-converge";
@@ -300,7 +301,7 @@ async function start(): Promise<void> {
   // auth.ts is the enforcement point either way.
   await logBasicAuthEnforcementState();
 
-  app.listen(12009, async () => {
+  const server = app.listen(12009, async () => {
     console.log(`Server is running on port 12009`);
     console.log(`Auth routes available at: http://localhost:12009/api/auth`);
     console.log(
@@ -320,6 +321,7 @@ async function start(): Promise<void> {
       initializeIdleServers,
     );
   });
+  holdIdleConnections(server);
 }
 
 start().catch((err) => {
