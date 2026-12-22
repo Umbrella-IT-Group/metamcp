@@ -58,11 +58,6 @@ vi.mock("../lib/audit/admin-event", () => ({
   emitAdminEvent: vi.fn(),
 }));
 
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-  mapOverrideNameToOriginal: vi.fn(),
-}));
-
 vi.mock("../lib/metamcp/metamcp-middleware/filter-tools.functional", () => ({
   clearFilterCache: vi.fn(),
 }));
@@ -83,7 +78,6 @@ import {
   ADMIN_AUDIT_WRITE_FAILED_MESSAGE,
   AdminAuditWriteError,
 } from "../lib/audit/admin-write";
-import { mapOverrideNameToOriginal } from "../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { metaMcpServerPool } from "../lib/metamcp/metamcp-server-pool";
 import { namespacesImplementations } from "./namespaces.impl";
 
@@ -117,9 +111,6 @@ describe("namespaces.refreshTools implementation — access gate", () => {
     vi.mocked(namespacesRepository.findMountedServerRefs).mockResolvedValue([
       { uuid: "server-1", name: "autotask" },
     ] as never);
-    vi.mocked(mapOverrideNameToOriginal).mockImplementation(
-      async (name: string) => name,
-    );
     vi.mocked(toolsRepository.bulkUpsert).mockResolvedValue([
       { uuid: "tool-1" },
     ] as never);
@@ -237,9 +228,6 @@ describe("namespaces.refreshTools implementation: tool policy", () => {
     vi.mocked(namespacesRepository.findMountedServerRefs).mockResolvedValue([
       { uuid: "server-1", name: "autotask" },
     ] as never);
-    vi.mocked(mapOverrideNameToOriginal).mockImplementation(
-      async (name: string) => name,
-    );
     vi.mocked(toolsRepository.bulkUpsert).mockResolvedValue([
       { uuid: "tool-1" },
     ] as never);
@@ -306,9 +294,6 @@ describe("namespaces.refreshTools admin-plane audit failure", () => {
     vi.mocked(namespacesRepository.findByUuid).mockResolvedValue(
       fakeNamespace({ user_id: "admin-1" }),
     );
-    vi.mocked(mapOverrideNameToOriginal).mockImplementation(
-      async (name) => name,
-    );
     vi.mocked(namespacesRepository.findMountedServerRefs).mockResolvedValue([
       { uuid: "server-1", name: "autotask" },
     ] as never);
@@ -348,9 +333,6 @@ describe("namespaces.refreshTools member error responses", () => {
           failure,
         );
       } else {
-        vi.mocked(mapOverrideNameToOriginal).mockImplementation(
-          async (name) => name,
-        );
         vi.mocked(namespacesRepository.findMountedServerRefs).mockResolvedValue(
           [{ uuid: "server-1", name: "autotask" }] as never,
         );
@@ -402,9 +384,6 @@ describe("namespaces.refreshTools resolves servers among the namespace's mounts 
     vi.clearAllMocks();
     vi.mocked(namespacesRepository.findByUuid).mockResolvedValue(
       fakeNamespace({ user_id: null }),
-    );
-    vi.mocked(mapOverrideNameToOriginal).mockImplementation(
-      async (name: string) => name,
     );
     vi.mocked(toolsRepository.bulkUpsert).mockResolvedValue([
       { uuid: "tool-1" },

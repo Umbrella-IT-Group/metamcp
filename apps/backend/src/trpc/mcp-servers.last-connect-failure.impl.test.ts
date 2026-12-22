@@ -40,9 +40,6 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({
     ensureIdleSessionForNewServer: vi.fn(),
   },
 }));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-}));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: {
     invalidateIdleServers: vi.fn(),

@@ -52,7 +52,7 @@ vi.mock("../db/repositories", () => ({
   toolsRepository: {},
 }));
 
-// The impls reach the connection pools and the override cache on their
+// The impls reach the connection pools on their
 // mutation paths. None of that is under test, and all of it would drag real
 // infrastructure into the graph (same stubs as admin-audit.test.ts).
 // `list` reads the pool's in-memory "last connect failed" record.
@@ -61,10 +61,6 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({
 }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: {},
-}));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-  mapOverrideNameToOriginal: vi.fn(),
 }));
 vi.mock("../lib/metamcp/metamcp-middleware/filter-tools.functional", () => ({
   clearFilterCache: vi.fn(),

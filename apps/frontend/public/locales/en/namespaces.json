@@ -128,20 +128,6 @@
     "cannotToggleStatus": "Cannot toggle status for tools not saved to namespace",
     "toolStatusUpdated": "Tool status updated successfully",
     "toolStatusUpdateFailed": "Failed to update tool status",
-    "cannotUpdateOverrides": "Cannot update overrides for tools not saved to namespace",
-    "toolOverridesUpdated": "Tool overrides updated successfully",
-    "toolOverridesUpdateFailed": "Failed to update tool overrides",
-    "annotationsLabel": "Tool Namespace Annotations (JSON)",
-    "annotationsPlaceholder": "Enter tool-specific annotations for this namespace as JSON",
-    "annotationsHelper": "These annotations merge with server-provided metadata and apply only within this namespace.",
-    "annotationsPreview": "Tool Annotations",
-    "invalidAnnotationsJson": "Invalid annotations JSON",
-    "invalidAnnotationsJsonDescription": "Please provide valid JSON text for annotations.",
-    "annotationsMustBeObject": "Annotations must be a JSON object.",
-    "overridesBadge": "Overridden",
-    "overridesTooltip": "Custom tool title or description is set for this namespace",
-    "annotationsBadge": "Annotations",
-    "annotationsTooltip": "Custom annotations are set for this namespace",
     "sources": {
       "metamcp": "MetaMCP",
       "saved": "Saved",
@@ -156,7 +142,7 @@
       "source": "Source",
       "status": "Status"
     },
-    "toolDescription": "Tool Description (Original)",
+    "toolDescription": "Tool Description",
     "toolSchema": "Tool Schema",
     "type": "Type",
     "parameters": "Parameters",
@@ -164,8 +150,7 @@
     "showFullSchemaJson": "Show full schema JSON",
     "autoSaving": "Auto-saving...",
     "active": "ACTIVE",
-    "inactive": "INACTIVE",
-    "editOverrides": "Edit Overrides"
+    "inactive": "INACTIVE"
   },
   "serversTable": {
     "noServers": "No MCP Servers",

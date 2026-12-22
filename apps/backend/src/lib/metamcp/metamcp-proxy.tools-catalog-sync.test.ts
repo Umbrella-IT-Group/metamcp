@@ -5,8 +5,8 @@
  * The defect this pins: the tools/list handler checked the shared hash cache,
  * claimed the new hash, then called `toolsImplementations.sync`, which checked
  * the same cache again, found the hash it had just been handed and returned
- * "Tools unchanged, skipped sync". With no overrides the two lists are
- * identical, so the `tools` table was never written from this path, and in
+ * "Tools unchanged, skipped sync". The two lists were identical, so the
+ * `tools` table was never written from this path, and in
  * production the catalog went months stale. Only the repository is mocked
  * here, which is what lets these cases see that interplay: with `tools.impl`
  * mocked, the handler's call would look like a write.
@@ -19,7 +19,6 @@
  *     is still served while the database is failing;
  *   - a failed write from the UI's `tools.sync` cannot leave a claim behind
  *     that makes the next tools/list skip its write.
- *   - namespace presentation aliases cannot suppress native backend names;
  *   - an older listing or UI write that commits last cannot leave the newer
  *     listing cached as current against a stale catalog.
  *
@@ -38,17 +37,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectedClient } from "./client";
 
-const {
-  getSessionMock,
-  syncToolsMock,
-  emitAdminEventMock,
-  mapOverrideNameMock,
-} = vi.hoisted(() => ({
-  getSessionMock: vi.fn(),
-  syncToolsMock: vi.fn(),
-  emitAdminEventMock: vi.fn(),
-  mapOverrideNameMock: vi.fn(),
-}));
+const { getSessionMock, syncToolsMock, emitAdminEventMock } = vi.hoisted(
+  () => ({
+    getSessionMock: vi.fn(),
+    syncToolsMock: vi.fn(),
+    emitAdminEventMock: vi.fn(),
+  }),
+);
 
 vi.mock("@/utils/logger", () => ({
   default: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
@@ -111,12 +106,9 @@ vi.mock("./metamcp-middleware/filter-tools.functional", () => ({
   createFilterCallToolMiddleware: () => (next: unknown) => next,
   createFilterListToolsMiddleware: () => (next: unknown) => next,
 }));
-// Namespace presentation is inert here; the reverse-name seam lets a test
-// prove that presentation aliases cannot change the shared raw catalog.
-vi.mock("./metamcp-middleware/tool-overrides.functional", () => ({
-  createToolOverridesCallToolMiddleware: () => (next: unknown) => next,
-  createToolOverridesListToolsMiddleware: () => (next: unknown) => next,
-  mapOverrideNameToOriginal: mapOverrideNameMock,
+// The title step needs the database; titles are not under test here.
+vi.mock("./metamcp-middleware/strip-titles.functional", () => ({
+  createStripTitlesListToolsMiddleware: () => (next: unknown) => next,
 }));
 vi.mock("./cold-connect-broker-fallback", () => ({
   resolveColdConnectBrokerFallback: () => undefined,
@@ -198,8 +190,6 @@ beforeEach(() => {
     }),
   );
   emitAdminEventMock.mockReset();
-  mapOverrideNameMock.mockReset();
-  mapOverrideNameMock.mockImplementation(async (name: string) => name);
 });
 
 afterEach(async () => {
@@ -242,21 +232,6 @@ describe("tools/list writes the server's tool catalog", () => {
     await list(await connectConsumer());
 
     expect(syncToolsMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("saves a genuine backend tool even when a namespace uses its name as an alias", async () => {
-    const target = await backend([tool("list_things"), tool("meeting_notes")]);
-    getSessionMock.mockResolvedValue(target.session);
-    mapOverrideNameMock.mockImplementation(async (name: string) =>
-      name === "ninja__meeting_notes" ? "ninja__list_things" : name,
-    );
-
-    await list(await connectConsumer());
-
-    // This is a raw backend listing, before gateway presentation overrides.
-    // Dropping a native name because one namespace aliases to it would hide
-    // that tool from curation in every namespace sharing the server/cache.
-    expect(writtenNames()).toEqual([["list_things", "meeting_notes"]]);
   });
 
   it("writes again, with the new tool, when the set changes", async () => {

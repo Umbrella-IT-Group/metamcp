@@ -187,7 +187,7 @@ vi.mock("../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-// `mcp-servers.impl.ts` reaches the connection pools and the override cache on
+// `mcp-servers.impl.ts` reaches the connection pools on
 // its success paths; none of that is under test here and all of it would drag
 // real infrastructure into the graph.
 vi.mock("../lib/metamcp/mcp-server-pool", () => ({
@@ -203,9 +203,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
     invalidateIdleServers: vi.fn().mockResolvedValue(undefined),
     invalidateOpenApiSessions: vi.fn().mockResolvedValue(undefined),
   },
-}));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
 }));
 vi.mock("../lib/metamcp/utils", () => ({
   convertDbServerToParams: vi.fn().mockResolvedValue(null),

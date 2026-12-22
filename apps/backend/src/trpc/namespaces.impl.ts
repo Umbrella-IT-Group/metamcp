@@ -15,8 +15,6 @@ import {
   UpdateNamespaceResponseSchema,
   UpdateNamespaceServerStatusRequestSchema,
   UpdateNamespaceServerStatusResponseSchema,
-  UpdateNamespaceToolOverridesRequestSchema,
-  UpdateNamespaceToolOverridesResponseSchema,
   UpdateNamespaceToolStatusRequestSchema,
   UpdateNamespaceToolStatusResponseSchema,
 } from "@repo/zod-types";
@@ -44,10 +42,6 @@ import {
   TOOL_STATUS_UPDATE_FIELDS,
 } from "../lib/audit/before-state";
 import { clearFilterCache } from "../lib/metamcp/metamcp-middleware/filter-tools.functional";
-import {
-  clearOverrideCache,
-  mapOverrideNameToOriginal,
-} from "../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { metaMcpServerPool } from "../lib/metamcp/metamcp-server-pool";
 import { notifyNamespaceMountChange } from "../lib/metamcp/namespace-mount-events";
 import { logRefusal } from "./refusal-log";
@@ -392,12 +386,6 @@ export const namespacesImplementations = {
         // Don't fail the entire delete operation if idle server cleanup fails
       }
 
-      // Clear the tool overrides cache for the deleted namespace
-      clearOverrideCache(input.uuid);
-      logger.info(
-        `Cleared tool overrides cache for deleted namespace ${input.uuid}`,
-      );
-
       emitAdminEvent(actor, {
         action: "namespace.delete",
         target_type: "namespace",
@@ -574,12 +562,6 @@ export const namespacesImplementations = {
           );
           // Don't fail the entire update operation if OpenAPI session invalidation fails
         });
-
-      // Clear tool overrides cache for this namespace since MCP servers list may have changed
-      clearOverrideCache(input.uuid);
-      logger.info(
-        `Cleared tool overrides cache for updated namespace ${input.uuid}`,
-      );
 
       return {
         success: true as const,
@@ -795,84 +777,6 @@ export const namespacesImplementations = {
     }
   },
 
-  updateToolOverrides: async (
-    input: z.infer<typeof UpdateNamespaceToolOverridesRequestSchema>,
-    userId: string,
-    actor?: AuditActor,
-  ): Promise<z.infer<typeof UpdateNamespaceToolOverridesResponseSchema>> => {
-    try {
-      // First, check if user has permission to update this namespace
-      const namespace = await namespacesRepository.findByUuid(
-        input.namespaceUuid,
-      );
-
-      if (!namespace) {
-        return {
-          success: false as const,
-          message: "Namespace not found",
-        };
-      }
-
-      // Check if user owns this namespace (only owners can update tool overrides)
-      if (namespace.user_id && namespace.user_id !== userId) {
-        return {
-          success: false as const,
-          message:
-            "Access denied: You can only update tool overrides for namespaces you own",
-        };
-      }
-
-      const updatedMapping =
-        await namespaceMappingsRepository.updateToolOverrides({
-          namespaceUuid: input.namespaceUuid,
-          toolUuid: input.toolUuid,
-          serverUuid: input.serverUuid,
-          overrideName: input.overrideName,
-          overrideTitle: input.overrideTitle,
-          overrideDescription: input.overrideDescription,
-          overrideAnnotations: input.overrideAnnotations,
-        });
-
-      if (!updatedMapping) {
-        return {
-          success: false as const,
-          message: "Tool not found in namespace",
-        };
-      }
-
-      // Clear the tool overrides cache for this namespace to ensure fresh data is loaded
-      clearOverrideCache(input.namespaceUuid);
-      logger.info(
-        `Cleared tool overrides cache for namespace ${input.namespaceUuid} after updating tool overrides`,
-      );
-
-      // An override RENAMES a tool as the client sees it, so it can make one
-      // tool answer to another one's name. The overridden name is recorded;
-      // the description/annotation bodies are not, to keep the row small.
-      emitAdminEvent(actor, {
-        action: "namespace.tool_overrides",
-        target_type: "namespace",
-        target_id: input.namespaceUuid,
-        detail: {
-          tool_uuid: input.toolUuid,
-          server_uuid: input.serverUuid,
-          override_name: input.overrideName ?? null,
-        },
-      });
-
-      return {
-        success: true as const,
-        message: "Tool overrides updated successfully",
-      };
-    } catch (error) {
-      logger.error("Error updating tool overrides:", describeDbError(error));
-      return {
-        success: false as const,
-        message: clientSafeMessage(error),
-      };
-    }
-  },
-
   setToolPolicy: async (
     input: z.infer<typeof SetNamespaceToolPolicyRequestSchema>,
     userId: string,
@@ -1031,8 +935,6 @@ export const namespacesImplementations = {
       }
 
       // Parse tool names to extract server names and actual tool names
-      // Important: The input tools may have overridden names applied by MetaMCP middleware
-      // We need to map them back to original names to avoid overwriting original names in the database
       const parsedTools: Array<{
         serverName: string;
         toolName: string;
@@ -1053,31 +955,6 @@ export const namespacesImplementations = {
 
         const serverName = tool.name.substring(0, lastDoubleUnderscoreIndex);
         const toolName = tool.name.substring(lastDoubleUnderscoreIndex + 2);
-
-        // Check if this tool name might be an override name by looking up the original name
-        // If it is an override name, skip this tool entirely to avoid duplicates
-        try {
-          const fullToolName = `${serverName}__${toolName}`;
-          const originalToolName = await mapOverrideNameToOriginal(
-            fullToolName,
-            input.namespaceUuid,
-          );
-
-          // If we found an original name mapping, this means the current toolName is an override
-          // Skip this tool to avoid creating duplicates
-          if (originalToolName !== fullToolName) {
-            logger.info(
-              `Skipping override tool "${fullToolName}" as it maps to original "${originalToolName}"`,
-            );
-            continue;
-          }
-        } catch (error) {
-          // If mapping fails, continue with the parsed name (it's likely an original tool)
-          logger.warn(
-            `Failed to map override name for tool "${toolName}":`,
-            describeDbError(error),
-          );
-        }
 
         if (!serverName || !toolName) {
           logger.warn(`Invalid tool name format "${tool.name}", skipping`);

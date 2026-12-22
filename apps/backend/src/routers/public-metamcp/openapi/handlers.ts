@@ -46,11 +46,8 @@ import {
   MetaMCPHandlerContext,
 } from "../../../lib/metamcp/metamcp-middleware/functional-middleware";
 import { createRetiredToolMiddleware } from "../../../lib/metamcp/metamcp-middleware/retired-tool.functional";
+import { createStripTitlesListToolsMiddleware } from "../../../lib/metamcp/metamcp-middleware/strip-titles.functional";
 import { createTimeoutHintMiddleware } from "../../../lib/metamcp/metamcp-middleware/timeout-hint.functional";
-import {
-  createToolOverridesCallToolMiddleware,
-  createToolOverridesListToolsMiddleware,
-} from "../../../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import {
   collectToolsListPages,
   flattenToolPages,
@@ -439,11 +436,11 @@ const bridgeAuditSchemasFor = (
   const existing = bridgeAuditSchemas.get(sessionId);
   if (existing) return existing;
   const registry = new ToolArgSchemaRegistry();
-  // The openapi.json chain, with the audit flag on the inner handler.
-  const listTools = compose(
-    createToolOverridesListToolsMiddleware({ cacheEnabled: true }),
-    createFilterListToolsMiddleware({ cacheEnabled: true }),
-  )(createOriginalListToolsHandler(false, { audit: true }));
+  // openapi.json's listing with the audit flag on the inner handler. No title
+  // step: an audit reads only names and input schemas.
+  const listTools = createFilterListToolsMiddleware({ cacheEnabled: true })(
+    createOriginalListToolsHandler(false, { audit: true }),
+  );
   const refresher = new AuditSchemaRefresher(registry, {
     list: async () =>
       (
@@ -710,7 +707,7 @@ export const createMiddlewareEnabledHandlers = (
 
   // Compose middleware with handlers
   const listToolsWithMiddleware = compose(
-    createToolOverridesListToolsMiddleware({ cacheEnabled: true }),
+    createStripTitlesListToolsMiddleware(),
     createFilterListToolsMiddleware({ cacheEnabled: true }),
     // Add more middleware here as needed
     // createLoggingMiddleware(),
@@ -742,16 +739,6 @@ export const createMiddlewareEnabledHandlers = (
     // server reaches the backend and comes back as an isError "Unknown tool";
     // this turns that into a redirect (surfaced as the bridge's usual 403 body).
     createRetiredToolMiddleware(),
-    // Override names resolve BEFORE the filter, so the filter judges the tool
-    // that will actually run: the same order as the Streamable-HTTP chain in
-    // metamcp-proxy (fork #208). This chain still had the filter outside, so
-    // a call by an alias reached the filter as the alias, which has no
-    // mapping row of its own. Under `allow_all` that read as "no row,
-    // allowed" and an INACTIVE tool stayed callable by its alias; under the
-    // `allowlist` tool policy (migration 0040) it would read as "no row,
-    // refused" and every alias of an allowlisted tool would be refused. A
-    // name that is not an override passes the override middleware unchanged.
-    createToolOverridesCallToolMiddleware({ cacheEnabled: true }),
     createFilterCallToolMiddleware({
       cacheEnabled: true,
       customErrorMessage: (toolName, reason) =>

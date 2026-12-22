@@ -1,8 +1,8 @@
 /**
  * RBAC gate tests for the namespace CURATION mutations gated to
  * adminProcedure per coordinator direction (2026-07-14 follow-up on
- * PR #68's own review): updateServerStatus, updateToolStatus,
- * updateToolOverrides change which servers/tools an agent sees through a
+ * PR #68's own review): updateServerStatus and updateToolStatus change which
+ * servers/tools an agent sees through a
  * namespace — the same "destructive update" class as namespace
  * create/update/delete. setToolPolicy (migration 0040) joined them: one flip
  * decides whether every tool with no mapping row is served. refreshTools (namespaces) and reconnect
@@ -39,7 +39,6 @@ const buildRouter = (
     update: okImpl({ success: true } as never),
     updateServerStatus: okImpl({ success: true }),
     updateToolStatus: okImpl({ success: true, message: "updated" }),
-    updateToolOverrides: okImpl({ success: true, message: "updated" }),
     setToolPolicy: okImpl({ success: true, message: "set" }),
     refreshTools: okImpl({ success: true, message: "refreshed" }),
     // TEST-EDIT (REFACTOR, topology removal): the router's new leaf-only
@@ -79,12 +78,6 @@ const toolStatusInput = {
   serverUuid: SERVER_UUID,
   status: "INACTIVE" as const,
 };
-const toolOverridesInput = {
-  namespaceUuid: NAMESPACE_UUID,
-  toolUuid: TOOL_UUID,
-  serverUuid: SERVER_UUID,
-  overrideName: "renamed-tool",
-};
 
 describe("namespaces curation mutations — admin gate", () => {
   it("updateServerStatus: admin allowed, member FORBIDDEN", async () => {
@@ -108,18 +101,6 @@ describe("namespaces curation mutations — admin gate", () => {
 
     await expect(
       router.createCaller(memberCtx).updateToolStatus(toolStatusInput),
-    ).rejects.toMatchObject({ code: "FORBIDDEN" });
-  });
-
-  it("updateToolOverrides: admin allowed, member FORBIDDEN", async () => {
-    const router = buildRouter();
-
-    await expect(
-      router.createCaller(adminCtx).updateToolOverrides(toolOverridesInput),
-    ).resolves.toEqual({ success: true, message: "updated" });
-
-    await expect(
-      router.createCaller(memberCtx).updateToolOverrides(toolOverridesInput),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 

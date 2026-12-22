@@ -387,7 +387,6 @@ export const ADMIN_PLANE_HUMAN_ONLY_PROCEDURES: ReadonlySet<string> = new Set([
   "frontend.namespaces.delete",
   "frontend.namespaces.listAll",
   "frontend.namespaces.updateServerStatus",
-  "frontend.namespaces.updateToolOverrides",
   "frontend.oauth.get",
   "frontend.oauth.upsert",
   "frontend.oauthClients.approve",

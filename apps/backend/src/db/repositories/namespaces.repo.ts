@@ -298,10 +298,6 @@ export class NamespacesRepository {
         serverUuid: mcpServersTable.uuid,
         // Namespace mapping fields
         status: namespaceToolMappingsTable.status,
-        overrideName: namespaceToolMappingsTable.override_name,
-        overrideTitle: namespaceToolMappingsTable.override_title,
-        overrideDescription: namespaceToolMappingsTable.override_description,
-        overrideAnnotations: namespaceToolMappingsTable.override_annotations,
       })
       .from(toolsTable)
       .innerJoin(
@@ -433,9 +429,9 @@ export class NamespacesRepository {
    * list are deleted, and a row for a server or tool the namespace has no row
    * for yet is inserted with ON CONFLICT DO NOTHING. A retained row is never
    * touched, so everything an administrator set on it since it was created
-   * (a tool's status and its four override columns, a server's status) survives
+   * (a tool's status, a server's status) survives
    * the save, and a change another administrator commits meanwhile
-   * (updateToolStatus, updateToolOverrides, updateServerStatus) is never
+   * (updateToolStatus, updateServerStatus) is never
    * overwritten with a value read earlier. The same path serves both tool
    * policies; they differ only in the status a NEW tool row starts with: ACTIVE
    * under allow_all (a tool with no row is served there anyway), INACTIVE under

@@ -125,7 +125,6 @@ vi.mock("./cold-connect-broker-fallback", () => ({
 
 import { setAuditRecorderForTesting } from "./metamcp-middleware/auditing.functional";
 import { clearFilterCache } from "./metamcp-middleware/filter-tools.functional";
-import { clearOverrideCache } from "./metamcp-middleware/tool-overrides.functional";
 import { createServer } from "./metamcp-proxy";
 
 const NS = "ns-wire";
@@ -183,7 +182,6 @@ async function backend(serverUuid: string): Promise<ConnectedClient> {
 
 beforeEach(async () => {
   clearFilterCache();
-  clearOverrideCache();
   state.servers = [ZETA, ALPHA];
   state.mounts = [ZETA, ALPHA].map((server) => ({
     namespaceUuid: NS,
@@ -208,7 +206,6 @@ beforeEach(async () => {
 afterEach(async () => {
   setAuditRecorderForTesting(undefined);
   clearFilterCache();
-  clearOverrideCache();
   while (cleanups.length > 0) {
     await cleanups
       .pop()?.()
