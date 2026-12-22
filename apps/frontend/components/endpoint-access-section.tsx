@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -10,6 +9,7 @@ import { useTranslations } from "@/hooks/useTranslations";
 import { authClient } from "@/lib/auth-client";
 import { endpointGateState } from "@/lib/endpoint-gate-state";
 import { getLocalizedPath } from "@/lib/i18n";
+import { Link } from "@/lib/navigation";
 import { trpc } from "@/lib/trpc";
 
 /**

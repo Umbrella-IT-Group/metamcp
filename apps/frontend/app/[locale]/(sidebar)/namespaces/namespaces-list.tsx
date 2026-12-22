@@ -18,7 +18,6 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -48,6 +47,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useTranslations } from "@/hooks/useTranslations";
+import { Link } from "@/lib/navigation";
 import { trpc } from "@/lib/trpc";
 
 export function NamespacesList() {

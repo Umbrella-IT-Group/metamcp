@@ -2,9 +2,7 @@
 
 import { isSupportedMcpServerType, McpServer } from "@repo/zod-types";
 import { ArrowLeft, Edit, Eye, EyeOff, Plug, Server } from "lucide-react";
-import Link from "next/link";
-import { notFound, useRouter } from "next/navigation";
-import { use, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { EditMcpServer } from "@/components/edit-mcp-server";
@@ -24,21 +22,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { UnsupportedServerTypeBadge } from "@/components/unsupported-server-type-badge";
 import { useConnection } from "@/hooks/useConnection";
 import { useTranslations } from "@/hooks/useTranslations";
+import { Link, notFound, useParams, useRouter } from "@/lib/navigation";
 import { trpc } from "@/lib/trpc";
 
 import { ToolManagement } from "./components/tool-management";
 import { toolsPanelView } from "./components/tools-panel-view";
 
-interface McpServerDetailPageProps {
-  params: Promise<{
-    uuid: string;
-  }>;
-}
-
-export default function McpServerDetailPage({
-  params,
-}: McpServerDetailPageProps) {
-  const { uuid } = use(params);
+export default function McpServerDetailPage() {
+  const { uuid } = useParams<{ uuid: string }>();
   const router = useRouter();
   const { t } = useTranslations();
 

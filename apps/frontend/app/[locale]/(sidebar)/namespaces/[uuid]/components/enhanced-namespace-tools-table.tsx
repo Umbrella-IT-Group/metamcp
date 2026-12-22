@@ -15,7 +15,6 @@ import {
   Server,
   Wrench,
 } from "lucide-react";
-import Link from "next/link";
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -39,6 +38,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useTranslations } from "@/hooks/useTranslations";
+import { Link } from "@/lib/navigation";
 import { parseToolName } from "@/lib/tool-name-parser";
 import { trpc } from "@/lib/trpc";
 

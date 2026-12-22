@@ -1,7 +1,6 @@
 "use client";
 
 import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -9,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useTranslations } from "@/hooks/useTranslations";
 import { getAppUrl } from "@/lib/env";
+import { useRouter, useSearchParams } from "@/lib/navigation";
 import { toSafeInternalPath } from "@/lib/safe-redirect";
 
 function CorsErrorContent() {
