@@ -11,7 +11,6 @@ import { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ClientRequest } from "@modelcontextprotocol/sdk/types.js";
 import { isRelayedUpstream401 } from "@repo/zod-types";
-import { useMemoizedFn } from "ahooks";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -26,6 +25,7 @@ import {
   scopeAuthProviderToAttempt,
 } from "../lib/oauth-provider";
 import { trpc } from "../lib/trpc";
+import { useStableCallback } from "./useStableCallback";
 
 interface UseConnectionOptions {
   mcpServerUuid: string;
@@ -116,12 +116,7 @@ export function useConnection({
       enabled: enabled,
     });
 
-  // useMemoizedFn (ahooks) erases the generic <T> from the wrapped function's
-  // type, collapsing makeRequest's return to Promise<unknown> and breaking
-  // schema-inferred call sites (zod 4 tightened output<T> from any to
-  // unknown). The memoized function's runtime behavior is unchanged, so we
-  // cast back to the real generic signature it implements.
-  const makeRequest = useMemoizedFn(
+  const makeRequest = useStableCallback(
     async <T extends z.ZodType>(
       request: ClientRequest,
       schema: T,
@@ -170,13 +165,9 @@ export function useConnection({
         throw e;
       }
     },
-  ) as <T extends z.ZodType>(
-    request: ClientRequest,
-    schema: T,
-    options?: RequestOptions & { suppressToast?: boolean },
-  ) => Promise<z.output<T>>;
+  );
 
-  const checkProxyHealth = useMemoizedFn(async () => {
+  const checkProxyHealth = useStableCallback(async () => {
     try {
       const proxyHealthUrl = new URL(`/mcp-proxy/server/health`, getAppUrl());
 
@@ -194,7 +185,7 @@ export function useConnection({
     }
   });
 
-  const is401Error = useMemoizedFn((error: unknown): boolean => {
+  const is401Error = useStableCallback((error: unknown): boolean => {
     return Boolean(
       // A tool server's 401, relayed by the proxy with its status in `data` (an
       // empty 401 body leaves no "401" in the text).
@@ -211,14 +202,14 @@ export function useConnection({
     );
   });
 
-  const isProxyAuthError = useMemoizedFn((error: unknown): boolean => {
+  const isProxyAuthError = useStableCallback((error: unknown): boolean => {
     return (
       error instanceof Error &&
       error.message.includes("Authentication required. Use the session token")
     );
   });
 
-  const handleAuthError = useMemoizedFn(
+  const handleAuthError = useStableCallback(
     async (error: unknown, attemptAuthProvider: OAuthClientProvider) => {
       if (is401Error(error)) {
         sessionStorage.setItem(SESSION_KEYS.SERVER_URL, url || "");
@@ -233,7 +224,7 @@ export function useConnection({
     },
   );
 
-  const connect = useMemoizedFn(
+  const connect = useStableCallback(
     async (_e?: unknown, retryCount: number = 0): Promise<void> => {
       // A page can have queued disconnect().then(connect) before it unmounts.
       // Invalidation alone cannot stop that later call taking a fresh token.
@@ -455,7 +446,7 @@ export function useConnection({
     },
   );
 
-  const disconnect = useMemoizedFn(async () => {
+  const disconnect = useStableCallback(async () => {
     // An attempt still in flight must not finish into a hook that was told to
     // disconnect. A slow close owns only the connection it detached here.
     const attempt = ++attemptRef.current;

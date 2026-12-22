@@ -290,6 +290,33 @@ describe("the connection hook's attempts", () => {
     expect(net.attempts).toHaveLength(0);
   });
 
+  // The hook's effects and the pages depend on these functions. A new identity
+  // per render would supersede a connect in flight and start another, without
+  // end.
+  it("keeps the same functions across renders, and they act on the latest target", async () => {
+    const net = network();
+    const handshake = gate();
+    net.connectGates.push(handshake);
+    const hook = await mounted(TARGET_A);
+    const { connect, disconnect, makeRequest } = hook.current;
+
+    const started = await hook.start(() => connect());
+    await hook.render({ ...TARGET_A });
+    await hook.complete(started, handshake.open);
+
+    expect(hook.current.connectionStatus).toBe("connected");
+    expect(net.closed).toEqual([]);
+
+    await hook.render(TARGET_B);
+    expect(hook.current.connect).toBe(connect);
+    expect(hook.current.disconnect).toBe(disconnect);
+    expect(hook.current.makeRequest).toBe(makeRequest);
+
+    await hook.run(() => connect());
+    const latest = net.attempts.at(-1)?.transport as unknown as { _url: URL };
+    expect(latest._url.href).toContain("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+  });
+
   // Both ways a second attempt can supersede the first: the page connects to
   // another target, and a second connect() on the same target (a double click,
   // or an effect that runs twice).
