@@ -1,25 +1,41 @@
+import access from "../public/locales/en/access.json";
+import apiKeys from "../public/locales/en/api-keys.json";
+import auth from "../public/locales/en/auth.json";
+import common from "../public/locales/en/common.json";
+import endpoints from "../public/locales/en/endpoints.json";
+import inspector from "../public/locales/en/inspector.json";
+import logs from "../public/locales/en/logs.json";
+import mcpServers from "../public/locales/en/mcp-servers.json";
+import namespaces from "../public/locales/en/namespaces.json";
+import navigation from "../public/locales/en/navigation.json";
+import oauthClients from "../public/locales/en/oauth-clients.json";
+import settings from "../public/locales/en/settings.json";
+import validation from "../public/locales/en/validation.json";
+
 // Client-side i18n utilities
 // English is the only language shipped. The `/en` path segment stays, so
 // existing links and the sign-in and consent redirects keep their addresses.
 export const SUPPORTED_LOCALES = ["en"] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
-// Type for translations
-export type Translations = {
-  common: Record<string, any>;
-  auth: Record<string, any>;
-  navigation: Record<string, any>;
-  "mcp-servers": Record<string, any>;
-  namespaces: Record<string, any>;
-  endpoints: Record<string, any>;
-  "api-keys": Record<string, any>;
-  "oauth-clients": Record<string, any>;
-  access: Record<string, any>;
-  settings: Record<string, any>;
-  inspector: Record<string, any>;
-  logs: Record<string, any>;
-  validation: Record<string, any>;
+// Part of the page, not loaded after it: a message shown before the texts were
+// there showed its key.
+export const translations = {
+  common,
+  auth,
+  navigation,
+  "mcp-servers": mcpServers,
+  namespaces,
+  endpoints,
+  "api-keys": apiKeys,
+  "oauth-clients": oauthClients,
+  access,
+  settings,
+  inspector,
+  logs,
+  validation,
 };
+export type Translations = typeof translations;
 
 // Utility functions for working with localized paths
 function getPathnameWithoutLocale(pathname: string): string {
@@ -44,27 +60,6 @@ export function getLocalizedPath(
   }
 
   return `/${locale}${pathnameWithoutLocale === "/" ? "" : pathnameWithoutLocale}`;
-}
-
-// Client-side translation loader (for dynamic imports)
-export async function loadTranslations(): Promise<Translations> {
-  return {
-    common: (await import("../public/locales/en/common.json")).default,
-    auth: (await import("../public/locales/en/auth.json")).default,
-    navigation: (await import("../public/locales/en/navigation.json")).default,
-    "mcp-servers": (await import("../public/locales/en/mcp-servers.json"))
-      .default,
-    namespaces: (await import("../public/locales/en/namespaces.json")).default,
-    endpoints: (await import("../public/locales/en/endpoints.json")).default,
-    "api-keys": (await import("../public/locales/en/api-keys.json")).default,
-    "oauth-clients": (await import("../public/locales/en/oauth-clients.json"))
-      .default,
-    access: (await import("../public/locales/en/access.json")).default,
-    settings: (await import("../public/locales/en/settings.json")).default,
-    inspector: (await import("../public/locales/en/inspector.json")).default,
-    logs: (await import("../public/locales/en/logs.json")).default,
-    validation: (await import("../public/locales/en/validation.json")).default,
-  };
 }
 
 // Helper function to get nested translation value

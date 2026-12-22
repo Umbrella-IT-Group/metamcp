@@ -9,7 +9,7 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getTranslation, loadTranslations } from "@/lib/i18n";
+import { getTranslation, translations } from "@/lib/i18n";
 
 import { LastConnectFailedBadge } from "./last-connect-failed-badge";
 
@@ -20,22 +20,18 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-async function render(failure: {
-  at: string;
-  reason: string | null;
-}): Promise<string> {
-  const dictionary = await loadTranslations();
+function render(failure: { at: string; reason: string | null }): string {
   return renderToStaticMarkup(
     React.createElement(LastConnectFailedBadge, {
       failure,
-      t: (key, params) => getTranslation(dictionary, key, params),
+      t: (key, params) => getTranslation(translations, key, params),
     }),
   );
 }
 
 describe("LastConnectFailedBadge", () => {
-  it("shows the badge text and a tooltip with the hint, the time and the reason", async () => {
-    const html = await render({
+  it("shows the badge text and a tooltip with the hint, the time and the reason", () => {
+    const html = render({
       at: "2026-12-14T09:30:00.000Z",
       reason: "getaddrinfo ENOTFOUND stage.example.org",
     });
@@ -48,22 +44,22 @@ describe("LastConnectFailedBadge", () => {
     expect(html).toContain("Reason: getaddrinfo ENOTFOUND stage.example.org");
   });
 
-  it("leaves the reason line out when the caller is not shown one", async () => {
-    const html = await render({ at: "2026-12-14T09:30:00.000Z", reason: null });
+  it("leaves the reason line out when the caller is not shown one", () => {
+    const html = render({ at: "2026-12-14T09:30:00.000Z", reason: null });
 
     expect(html).toContain("Last connect failed</span>");
     expect(html).not.toContain("Reason:");
   });
 
-  it("leaves the time line out for a time it cannot read", async () => {
-    const html = await render({ at: "not a date", reason: null });
+  it("leaves the time line out for a time it cannot read", () => {
+    const html = render({ at: "not a date", reason: null });
 
     expect(html).not.toContain("Failed at");
     expect(html).not.toContain("Invalid Date");
   });
 
-  it("renders the reason as text, never as markup", async () => {
-    const html = await render({
+  it("renders the reason as text, never as markup", () => {
+    const html = render({
       at: "2026-12-14T09:30:00.000Z",
       reason: '"><script>alert(1)</script>',
     });

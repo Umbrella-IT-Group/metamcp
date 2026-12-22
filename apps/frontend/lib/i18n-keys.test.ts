@@ -10,7 +10,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { endpointGateState } from "./endpoint-gate-state";
-import { getTranslation, loadTranslations } from "./i18n";
+import { getTranslation, translations } from "./i18n";
 
 const FRONTEND = path.join(__dirname, "..");
 // The schemas the forms validate with name their messages by key.
@@ -130,18 +130,26 @@ describe("translation keys", () => {
     expect([...templates].sort()).toEqual(Object.keys(BUILT_KEYS).sort());
   });
 
-  it("has text for every key the app names", async () => {
-    const dictionary = await loadTranslations();
+  it("has text for every key the app names", () => {
     const missing = [...named].filter(
-      (key) => getTranslation(dictionary, key) === key,
+      (key) => getTranslation(translations, key) === key,
     );
     expect(missing.sort()).toEqual([]);
   });
 
-  it("has no text that no key reaches", async () => {
-    const texts = Object.entries(await loadTranslations()).flatMap(
-      ([namespace, node]) => textKeys(node, `${namespace}:`),
+  it("has no text that no key reaches", () => {
+    const texts = Object.entries(translations).flatMap(([namespace, node]) =>
+      textKeys(node, `${namespace}:`),
     );
     expect(texts.filter((key) => !named.has(key))).toEqual([]);
+  });
+
+  // The SDK resets its timer on progress, so the setting works.
+  it("does not call the reset-on-progress setting unfinished", () => {
+    const label = getTranslation(
+      translations,
+      "settings:mcpResetTimeoutOnProgress",
+    );
+    expect(label).not.toMatch(/development/i);
   });
 });
