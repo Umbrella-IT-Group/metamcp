@@ -25,7 +25,7 @@
     "db:migrate:dev": "dotenv -e ../../.env.local -- tsx src/db/migrate.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@repo/trpc": "workspace:*",
     "@repo/zod-types": "workspace:*",
     "@trpc/server": "^11.18.0",
