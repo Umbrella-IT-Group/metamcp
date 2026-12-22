@@ -149,6 +149,8 @@ describe.each(GETTERS)("OpenAPI configuration failure in %s", (getter) => {
       );
       expect(request).not.toHaveBeenCalled();
       expectSafe(result);
+      // An error's message is not serialized by JSON.stringify.
+      expectSafe(String(result));
       expectSafe(loggedText());
       expect(loggedText()).toContain("DrizzleQueryError");
       expect(loggedText()).toContain("23514");
