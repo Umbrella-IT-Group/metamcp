@@ -1,7 +1,8 @@
 /**
  * The value-less security headers live in next.config's headers() so they cover
  * static assets too, while the nonce'd CSP is emitted from middleware. These
- * pin the static set on /:path* and the production-only HSTS gate.
+ * pin the static set on /:path* and the production-only HSTS gate, and the
+ * settings the container image depends on.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -59,5 +60,33 @@ describe("next.config headers()", () => {
     );
     expect(hsts?.value).toContain("max-age=");
     expect(hsts?.value).toContain("includeSubDomains");
+  });
+});
+
+describe("next.config settings the container image runs on", () => {
+  const config = nextConfig as {
+    output?: string;
+    images?: { unoptimized?: boolean };
+    outputFileTracingExcludes?: Record<string, string[]>;
+    experimental?: { proxyTimeout?: number };
+  };
+
+  it("lets a silent tool call run for ten minutes through the rewrites", () => {
+    // Without a value Next ends a proxied request after 30 seconds of silence.
+    // The streaming /mcp route sends keepalives and would hide that; a REST
+    // tool call sends nothing until it is done.
+    expect(config.experimental?.proxyTimeout).toBe(600_000);
+  });
+
+  it("builds the standalone server the entrypoint starts", () => {
+    expect(config.output).toBe("standalone");
+  });
+
+  it("keeps the image optimizer and stray packages out of the standalone server", () => {
+    expect(config.images?.unoptimized).toBe(true);
+    const globs = Object.values(config.outputFileTracingExcludes ?? {}).flat();
+    for (const name of ["typescript", "sharp", "@img", "source-map-support"]) {
+      expect(globs).toContain(`**/node_modules/${name}/**`);
+    }
   });
 });

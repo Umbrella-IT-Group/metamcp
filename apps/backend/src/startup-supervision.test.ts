@@ -16,7 +16,7 @@
  * depend only on the child PIDs.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -154,35 +154,50 @@ describe("docker-entrypoint.sh server start", () => {
     "utf8",
   );
   const frontend = path.join(REPO_ROOT, "apps/frontend");
+  /** The entrypoint without its comment lines, which may name anything. */
+  const commands = entrypoint
+    .split("\n")
+    .filter((l) => !l.trimStart().startsWith("#"));
 
-  it("leaves no package manager resident, and lets the stop signal end the web server", () => {
-    // Without NEXT_MANUAL_SIG_HANDLE, `next start` waits for every open
-    // request before it exits, and a client's open stream does not end.
-    const starts = entrypoint.split("\n").filter((l) => /^PORT=.* &$/.test(l));
+  it("calls no package manager, which the image does not have", () => {
+    for (const line of commands) {
+      expect(line).not.toMatch(/\b(?:npm|npx|pnpm|pnpx|corepack|yarn)\b/);
+    }
+  });
+
+  it("migrates with the config the Dockerfile compiles", () => {
+    // drizzle-kit would need a native binary the image leaves out to read the
+    // TypeScript original.
+    expect(commands.join("\n")).toContain(
+      "node_modules/.bin/drizzle-kit migrate --config=dist/drizzle.config.cjs",
+    );
+    expect(readFileSync(path.join(REPO_ROOT, "Dockerfile"), "utf8")).toMatch(
+      /^RUN pnpm -C apps\/backend exec tsup drizzle\.config\.ts .*--format cjs --out-dir dist$/m,
+    );
+  });
+
+  it("starts both servers with node, the web server on every address", () => {
+    // Without HOSTNAME the web server binds the name Docker gives the
+    // container, and the health check on localhost gets no answer. Without
+    // NEXT_MANUAL_SIG_HANDLE it waits for every open request before it exits,
+    // and a client's open stream does not end.
+    const starts = commands.filter((l) => /^PORT=.* &$/.test(l));
     expect(starts).toEqual([
       "PORT=12009 node dist/index.js &",
-      'PORT=12008 NEXT_MANUAL_SIG_HANDLE=true node_modules/.bin/next start --keepAliveTimeout "$KEEP_ALIVE_TIMEOUT" &',
+      "PORT=12008 HOSTNAME=0.0.0.0 NEXT_MANUAL_SIG_HANDLE=true node server.js &",
     ]);
   });
 
-  it("still matches the frontend's start script and the installed Next", () => {
-    const { scripts } = JSON.parse(
-      readFileSync(path.join(frontend, "package.json"), "utf8"),
-    ) as { scripts: { start: string } };
-    // The entrypoint repeats this script, so a change here has to reach it.
-    expect(scripts.start).toBe("next start");
-    expect(existsSync(path.join(frontend, "node_modules/.bin/next"))).toBe(
-      true,
+  it("still matches what the installed Next reads", () => {
+    const next = (file: string): string =>
+      readFileSync(path.join(frontend, "node_modules/next/dist", file), "utf8");
+    expect(next("server/lib/start-server.js")).toContain(
+      "process.env.NEXT_MANUAL_SIG_HANDLE",
     );
-    expect(
-      readFileSync(
-        path.join(
-          frontend,
-          "node_modules/next/dist/server/lib/start-server.js",
-        ),
-        "utf8",
-      ),
-    ).toContain("process.env.NEXT_MANUAL_SIG_HANDLE");
+    // The template of the generated server.js.
+    const template = next("build/utils.js");
+    expect(template).toContain("process.env.PORT");
+    expect(template).toContain("process.env.HOSTNAME");
   });
 });
 
@@ -197,13 +212,10 @@ describe("idle connections", () => {
       path.join(REPO_ROOT, "docker-entrypoint.sh"),
       "utf8",
     );
-    // The variable is what a standalone Next server reads, the flag is what
-    // `next start` reads; it ignores the variable.
-    // Set above the start line: below it, the flag gets an empty value and
-    // the web server does not start.
+    // Set above the start line: below it, the web server never sees it.
     expect(entrypoint).toMatch(
       new RegExp(
-        `^export KEEP_ALIVE_TIMEOUT=${TWO_MINUTES_MS}\nPORT=12008 .*next start --keepAliveTimeout "\\$KEEP_ALIVE_TIMEOUT" &$`,
+        `^export KEEP_ALIVE_TIMEOUT=${TWO_MINUTES_MS}\nPORT=12008 .* node server\\.js &$`,
         "m",
       ),
     );

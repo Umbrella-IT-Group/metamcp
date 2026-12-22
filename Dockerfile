@@ -1,12 +1,12 @@
-# Base image: the official node image, digest-pinned so the build is
+# Build image: the official node image, digest-pinned so the build is
 # reproducible and the base layer cannot shift under us between builds. The tag
 # is kept for human context; the @sha256 index digest is what Docker resolves.
 # Dependabot's docker ecosystem (see .github/dependabot.yml) bumps the tag and
 # digest together as a reviewable PR. Do not install Node by piping a setup
 # script into a shell instead: that runs whatever its URL serves that day.
 #
-# The slim variant on purpose: the gateway reaches every tool server over HTTP
-# and starts none itself, so the image needs no Python, git or compiler.
+# Only the `node` binary of this image reaches the published one (see the
+# runner stage): npm, npx, corepack, yarn and pnpm stay in the build stages.
 #
 # Node 24, not 20: Node 20 reached end of life on 2026-04-30 and its last
 # build (20.20.2) carries CVE-2026-111497 in the bundled Brotli decoder with
@@ -21,18 +21,11 @@ FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4f
 
 # pnpm is pinned to exactly the root package.json `packageManager` version
 # (supply-chain-pinning.test.ts keeps the two equal). A newer pnpm than that
-# field makes pnpm fetch the version the field names on its own, into the home
-# directory, on every build step and on every container start (the entrypoint
-# runs `pnpm exec` for migrations), so the version actually used would
-# depend on the network at start time and the image would not be what was
-# built. Matching them means the install here is the only pnpm download there
-# is. 9.0.0 predates that self-switch entirely. The same release runs the
-# frozen lockfile in CI.
-RUN apt-get update && apt-get install -y \
-    curl \
-    && npm install -g pnpm@9.0.0 \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+# field makes pnpm fetch the version the field names on its own, on every
+# build step, so the version actually used would depend on the network and not
+# on this file. 9.0.0 predates that self-switch entirely. The same release runs
+# the frozen lockfile in CI.
+RUN npm install -g pnpm@9.0.0
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -71,20 +64,42 @@ COPY . .
 # Build all packages and apps
 RUN pnpm build
 
-# Raise Next's proxy-request timeout 30s -> 600s (long-running MCP tool
-# calls stream through the frontend's rewrite proxy). The pnpm store path
-# encodes next's exact version + peer suffix, so it MUST be globbed — the
-# hardcoded 15.5.12 path silently outlived a next bump and broke three
-# consecutive image builds (2026-07-11). Fails the build loudly if the
-# expected pair of files stops matching.
-RUN set -e; \
-    files=$(find node_modules/.pnpm -name proxy-request.js -path '*/next/dist/*' | sort); \
-    count=$(printf '%s\n' "$files" | grep -c . || true); \
-    if [ "$count" -lt 2 ]; then echo "ERROR: expected >=2 next proxy-request.js files (dist + dist/esm), found $count" >&2; exit 1; fi; \
-    printf '%s\n' "$files" | while read -r f; do sed -i -e "s/30000/600000/" "$f"; done
+# drizzle-kit applies the migrations at container start. Given a TypeScript
+# config it needs esbuild's native binary, which the runner does not have, so
+# it gets the same config as plain JavaScript.
+RUN pnpm -C apps/backend exec tsup drizzle.config.ts --no-config --format cjs --out-dir dist
 
-# Production runner stage
-FROM base AS runner
+# The backend's production packages, installed from the lockfile into an empty
+# tree: nothing from the builder's node_modules, which hold every build and
+# test tool. apps/frontend is left out on purpose. The web server brings its
+# own packages (Next's standalone output), and with that manifest here pnpm
+# would install the whole frontend as well.
+FROM base AS prod-deps
+WORKDIR /app
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/backend/package.json ./apps/backend/
+COPY packages/trpc/package.json ./packages/trpc/
+COPY packages/zod-types/package.json ./packages/zod-types/
+
+# --no-optional: better-auth lists vitest, next and react as optional peers,
+# and pnpm fills them in, with everything they need, because the workspace has
+# them. They serve better-auth entry points the backend does not import. The
+# other optional packages this skips are esbuild's native binaries (see above),
+# pg-cloudflare (Cloudflare Workers only) and type declarations. typescript
+# goes with them: package.json marks it optional for @trpc/server, which uses
+# it for types alone.
+#
+# --ignore-scripts: without its native package, esbuild's install script
+# downloads the binary itself, outside the lockfile. No package installed here
+# needs an install script.
+RUN pnpm install --prod --frozen-lockfile --no-optional --ignore-scripts
+
+# Production runner stage: plain Debian, not the node image, because removing
+# npm, corepack and yarn in a later layer would still ship them in an earlier
+# one. Same Debian release as the node image above, which the copied binary is
+# built for.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runner
 WORKDIR /app
 
 # OCI image labels
@@ -94,52 +109,51 @@ LABEL org.opencontainers.image.licenses="MIT"
 LABEL org.opencontainers.image.title="MetaMCP"
 LABEL org.opencontainers.image.vendor="metatool-ai"
 
-# Install curl for health checks
-RUN apt-get update && apt-get install -y curl postgresql-client && apt-get clean && rm -rf /var/lib/apt/lists/*
+# curl for the health check, postgresql-client for pg_isready and psql (both
+# called at start), and the CA store curl and psql verify against.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
 
-# Create non-root user with proper home directory
-RUN addgroup --system --gid 1001 nodejs
-RUN adduser --system --uid 1001 --home /home/nextjs nextjs && \
-    mkdir -p /home/nextjs/.cache/node/corepack && \
-    chown -R nextjs:nodejs /home/nextjs
+COPY --from=base /usr/local/bin/node /usr/local/bin/node
 
-# Copy built applications
-COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/.next ./apps/frontend/.next
-# Umbrella fork: Next.js standalone mode does NOT auto-copy public/ into
-# the runtime layer, so static assets in apps/frontend/public/ (including
-# Umbrella branding PNGs) 404 unless we copy them here. Upstream gets
-# away with this because they don't put anything in public/ that the
-# runtime serves — favicon.ico lives in app/ as a Next 15 special file.
-COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/public ./apps/frontend/public
-COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/package.json ./apps/frontend/
+# Create non-root user with proper home directory. The primary group is
+# nogroup, as it has always been in this image, so files on an existing volume
+# keep matching.
+RUN groupadd --system --gid 1001 nodejs \
+    && useradd --system --uid 1001 --gid nogroup --no-create-home \
+        --home-dir /home/nextjs --shell /usr/sbin/nologin nextjs \
+    && install -d -o nextjs -g nodejs /home/nextjs
+
+# The backend: its production packages, then our own built code.
+COPY --from=prod-deps --chown=nextjs:nodejs /app/node_modules ./node_modules
+COPY --from=prod-deps --chown=nextjs:nodejs /app/apps/backend ./apps/backend
+COPY --from=prod-deps --chown=nextjs:nodejs /app/packages ./packages
+COPY --from=builder --chown=nextjs:nodejs /app/packages/trpc/dist ./packages/trpc/dist
+COPY --from=builder --chown=nextjs:nodejs /app/packages/zod-types/dist ./packages/zod-types/dist
 COPY --from=builder --chown=nextjs:nodejs /app/apps/backend/dist ./apps/backend/dist
-COPY --from=builder --chown=nextjs:nodejs /app/apps/backend/package.json ./apps/backend/
 COPY --from=builder --chown=nextjs:nodejs /app/apps/backend/drizzle ./apps/backend/drizzle
-COPY --from=builder --chown=nextjs:nodejs /app/apps/backend/drizzle.config.ts ./apps/backend/
 
-# Copy built packages
-COPY --from=builder --chown=nextjs:nodejs /app/packages ./packages
-COPY --from=builder --chown=nextjs:nodejs /app/node_modules ./node_modules
-COPY --from=builder --chown=nextjs:nodejs /app/package.json ./
-COPY --from=builder --chown=nextjs:nodejs /app/pnpm-workspace.yaml ./
-# Lockfile is required here so the prod install below can run --frozen-lockfile:
-# pin prod deps to the already-resolved graph instead of re-resolving
-# package.json ranges (which can silently drift from the committed lockfile).
-COPY --from=builder --chown=nextjs:nodejs /app/pnpm-lock.yaml ./
+# The web server: Next's standalone output holds the server and the few
+# packages it loads, laid out from the repository root. Next leaves the static
+# files and public/ out of it.
+COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/.next/static ./apps/frontend/.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/public ./apps/frontend/public
 
-# Install production dependencies only. drizzle-kit is a prod dependency of
-# apps/backend (the entrypoint runs `drizzle-kit migrate` at start), so the
-# frozen install provides it from the lockfile-resolved graph. It used to be
-# fetched here with an ad-hoc `pnpm add` outside the lockfile, which pulled an
-# unpinned, ungoverned dependency tree into the production image on every build.
-#
-# CI=1 so pnpm runs non-interactively: the copied node_modules was built with
-# dev dependencies, so switching to --prod makes pnpm purge and reinstall the
-# modules tree, and without CI that confirmation prompt stalls in the non-TTY
-# build and leaves the per-workspace node_modules (and drizzle-kit's bin)
-# unlinked. The old ad-hoc `pnpm add` masked this by triggering its own full
-# reconcile; with that gone, the prod install has to complete on its own.
-RUN CI=1 pnpm install --prod --frozen-lockfile
+# Fail the build if a build tool or package manager got in. The install flags
+# and the trace exclusions in next.config.js report nothing when they stop
+# matching, so look at the files. Extend the list, do not shorten it.
+RUN set -eu; \
+    for name in npm corepack pnpm yarn turbo tsup typescript eslint prettier \
+        vite vitest rollup sharp '@img/*' '@esbuild/*' '@next/swc-*'; do \
+        found=$(find / -xdev -path "*/node_modules/$name" -prune -print); \
+        if [ -n "$found" ]; then echo "ERROR: $name is in the image: $found" >&2; exit 1; fi; \
+    done; \
+    for tool in npm npx corepack pnpm yarn; do \
+        if command -v "$tool"; then echo "ERROR: $tool is in the image" >&2; exit 1; fi; \
+    done
 
 # Production by default. Several code paths choose their stricter behavior on
 # NODE_ENV (error detail in responses, cookie flags, the shipped-placeholder
@@ -147,10 +161,8 @@ RUN CI=1 pnpm install --prod --frozen-lockfile
 # compose file that drops it, would otherwise get development behavior on a
 # production image. The deploy compose already sets this, so it changes nothing
 # there; a variable set at run time still overrides it. Only the runner stage:
-# the builder needs the development dependency set. It sits after the production
-# install on purpose: the install above is explicit about --prod, and setting
-# the variable first would make pnpm's behavior depend on it, so the set of
-# installed packages is decided by the command line alone.
+# the builder needs the development dependency set, and the production install
+# has its own explicit --prod, so the command line alone decides what it picks.
 ENV NODE_ENV=production
 
 # Copy startup script

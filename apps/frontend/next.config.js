@@ -6,8 +6,26 @@ const nextConfig = {
   // equivalent (`X-Powered-By: Express`) is turned off with
   // `app.disable("x-powered-by")` in apps/backend/src/index.ts.
   poweredByHeader: false,
+  // Serve logos as they are. The optimizer would put sharp and its native
+  // image libraries in the container to shrink one or two small PNGs.
+  images: { unoptimized: true },
+  // Next's own trace picks these up although the built server never loads
+  // them. Only the `**/node_modules/<name>/**` form matches the pnpm layout,
+  // and a pattern that matches nothing is not reported: the Dockerfile checks
+  // the result.
+  outputFileTracingExcludes: {
+    "**": [
+      "**/node_modules/typescript/**",
+      "**/node_modules/sharp/**",
+      "**/node_modules/@img/**",
+      "**/node_modules/source-map-support/**",
+    ],
+  },
   experimental: {
-    proxyTimeout: 1000 * 120,
+    // Ten minutes. A REST tool call sends nothing until it finishes, and at
+    // the limit the rewrite below answers 500. The gateway's own limits
+    // (MCP_TIMEOUT and MCP_MAX_TOTAL_TIMEOUT) should end a call first.
+    proxyTimeout: 1000 * 600,
   },
   async headers() {
     // The value-less security headers, applied to EVERY response, documents

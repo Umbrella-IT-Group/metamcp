@@ -40,8 +40,9 @@ run_migrations() {
     # Check if migrations need to be run
     if [ -d "drizzle" ] && [ "$(ls -A drizzle/*.sql 2>/dev/null)" ]; then
         echo "Found migration files, running migrations..."
-        # Use local drizzle-kit since env vars are available at system level in Docker
-        if pnpm exec drizzle-kit migrate; then
+        # The config is drizzle.config.ts, compiled when the image was built
+        # (the Dockerfile says why). It reads DATABASE_URL from the environment.
+        if node_modules/.bin/drizzle-kit migrate --config=dist/drizzle.config.cjs; then
             echo "Migrations completed successfully!"
         else
             echo "❌ Migration failed! Exiting..."
@@ -152,10 +153,12 @@ echo "✅ Backend server started successfully (PID: $BACKEND_PID)"
 # Start frontend
 echo "Starting frontend server..."
 cd /app/apps/frontend
-# Next is started without `pnpm start`, which stayed resident for the life of
-# the container, as two processes with nothing to do. node_modules/.bin/next is
-# the launcher pnpm ran underneath: it sets NODE_PATH, which some requires in
-# the built server resolve through, and then replaces itself with node.
+# server.js is Next's standalone server: the built pages plus only the packages
+# they load, with the settings of next.config.js compiled in.
+#
+# HOSTNAME is the address it listens on. Docker sets that variable to the
+# container's id, which would leave 127.0.0.1, and with it the health check,
+# without an answer.
 #
 # NEXT_MANUAL_SIG_HANDLE lets the stop signal end the web server at once.
 # Next's own handler first waits for every open request, and a client's stream
@@ -163,10 +166,9 @@ cd /app/apps/frontend
 # the stop would run until Docker killed the container.
 #
 # KEEP_ALIVE_TIMEOUT keeps idle connections longer than a proxy in front reuses
-# them (see apps/backend/src/lib/idle-connections.ts). A standalone Next server
-# reads the variable; `next start` only takes the flag.
+# them (see apps/backend/src/lib/idle-connections.ts).
 export KEEP_ALIVE_TIMEOUT=120000
-PORT=12008 NEXT_MANUAL_SIG_HANDLE=true node_modules/.bin/next start --keepAliveTimeout "$KEEP_ALIVE_TIMEOUT" &
+PORT=12008 HOSTNAME=0.0.0.0 NEXT_MANUAL_SIG_HANDLE=true node server.js &
 FRONTEND_PID=$!
 
 # Wait a moment for frontend to start

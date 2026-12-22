@@ -37,6 +37,8 @@ overrides:
   sucrase@3: ^3.35.1
   vite@7: ^7.3.8
 
+packageExtensionsChecksum: e3f9efc26ba8782eff87693a3330a97b
+
 importers:
 
   .:
@@ -2164,6 +2166,9 @@ packages:
     hasBin: true
     peerDependencies:
       typescript: '>=5.7.2'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
 
   '@turbo/darwin-64@2.9.14':
     resolution: {integrity: sha512-t7QiPflaEyBE4oayeZtSmu4mEfjgIrcNlNNl1z1dmIVPqEdtA7+CfTf8d7KXsOGPh6aNgWjKxyvQg9uGfDQF+A==}
@@ -5834,7 +5839,7 @@ snapshots:
       typescript: 5.8.2
 
   '@trpc/server@11.18.0(typescript@5.8.2)':
-    dependencies:
+    optionalDependencies:
       typescript: 5.8.2
 
   '@turbo/darwin-64@2.9.14':
