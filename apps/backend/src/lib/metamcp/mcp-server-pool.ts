@@ -13,7 +13,10 @@ import logger from "@/utils/logger";
 // barrel pulls in sibling repos whose module-load reaches db/index, which the
 // pool unit test can't satisfy (no DATABASE_URL).
 import { mcpServersRepository } from "../../db/repositories/mcp-servers.repo";
-import { configService } from "../config.service";
+import {
+  configService,
+  DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS,
+} from "../config.service";
 import { backendErrorForLogging } from "./backend-auth-rejection";
 import {
   ConnectedClient,
@@ -26,6 +29,7 @@ import {
   flattenToolPages,
   reportToolsListTruncation,
 } from "./paginate-tools-list";
+import { asHousekeeping } from "./running-requests";
 import { toolsListRenotifyWatch } from "./tools-list-renotify";
 import { toolsSyncCache } from "./tools-sync-cache";
 
@@ -152,8 +156,9 @@ export interface McpServerPoolStatus {
   pending?: number;
   activeSessionIds: string[];
   idleServerUuids: string[];
-  // Usable/connecting clients for upstream reachability. Retiring clients
-  // reserve capacity (in pending) but cannot count as a live upstream route.
+  // Usable/connecting clients for upstream reachability. Clients that are
+  // closing, or were given up and only finish their calls, reserve capacity
+  // (in pending) but cannot count as a live upstream route.
   perServerCounts?: Record<string, number>;
   maxConnectionsPerServer?: number;
   // Per-server connect/health telemetry for /health/upstream. A serverUuid
@@ -193,6 +198,11 @@ export class McpServerPool {
   >();
   private retiringClients = new Map<ConnectedClient, string>();
   private clientCleanupPromises = new Map<ConnectedClient, Promise<void>>();
+
+  // Connections given up while calls still run on them: in no slot, so never
+  // handed out again, and closed when the last call has ended
+  // (closeAfterCalls). They hold their capacity until then. Oldest first.
+  private finishingClients = new Map<ConnectedClient, string>();
 
   // Mapping: sessionId -> Set<serverUuid> for cleanup tracking
   private sessionToServers: Record<string, Set<string>> = {};
@@ -457,6 +467,7 @@ export class McpServerPool {
   ): Promise<void> {
     const pending = this.clientCleanupPromises.get(client);
     if (pending) return pending;
+    this.finishingClients.delete(client);
     this.liveClients.set(client, serverUuid);
     this.retiringClients.set(client, serverUuid);
     // Publish the promise before callbacks run, including synchronous throws
@@ -484,6 +495,83 @@ export class McpServerPool {
         }
       }),
     );
+  }
+
+  /**
+   * Close a connection that was given up once the last call on it has ended.
+   *
+   * Those calls end by their own timeouts, so this wait ends by itself. The
+   * limit is the longest a call may take in total: a call that is still there
+   * after it is one whose own timeout did not work, and must not keep the
+   * connection, and its place under the caps, for good.
+   */
+  private async closeAfterCalls(
+    serverUuid: string,
+    client: ConnectedClient,
+    callsEnded: Promise<void>,
+  ): Promise<void> {
+    this.finishingClients.set(client, serverUuid);
+    let limit: NodeJS.Timeout | undefined;
+    const limitReached = new Promise<void>((resolve) => {
+      const closeIn = (ms: number) => {
+        clearTimeout(limit);
+        if (this.finishingClients.has(client)) limit = setTimeout(resolve, ms);
+      };
+      // The default holds until the setting is read, so a database that does
+      // not answer keeps no connection open.
+      closeIn(DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS);
+      configService.getMcpMaxTotalTimeout().then(closeIn, (error) => {
+        logger.warn(
+          "Failed to get the MCP max total timeout from config, using the default:",
+          describeDbError(error),
+        );
+      });
+    });
+    await Promise.race([callsEnded, limitReached]);
+    clearTimeout(limit);
+    // Shutdown, or a caller that needed its place, may have closed it already.
+    if (this.finishingClients.has(client)) {
+      await this.closeGivenUpClient(serverUuid, client);
+    }
+  }
+
+  private async closeGivenUpClient(
+    serverUuid: string,
+    client: ConnectedClient,
+  ): Promise<void> {
+    try {
+      await this.retireClient(serverUuid, client);
+    } catch (error) {
+      logger.error(
+        `Error cleaning up invalidated connection for ${serverUuid}:`,
+        error,
+      );
+    }
+  }
+
+  /**
+   * At a cap: close the connection that has waited longest for its calls, of
+   * one server or of any, so that a caller is served. Its calls end the way
+   * every call on a given-up connection used to. True when that freed a place.
+   */
+  private async closeFinishingClient(serverUuid?: string): Promise<boolean> {
+    for (const [client, uuid] of this.finishingClients) {
+      if (serverUuid !== undefined && uuid !== serverUuid) continue;
+      logger.warn(
+        `Connection cap reached; closing a given-up connection for server ${uuid} before its running call(s) ended`,
+      );
+      await this.closeGivenUpClient(uuid, client);
+      return !this.liveClients.has(client);
+    }
+    return false;
+  }
+
+  /**
+   * Would a new spare take its place from a connection that finishes its
+   * calls? A caller is worth that at the total cap, a spare is not.
+   */
+  private spareWouldCutCalls(): boolean {
+    return this.finishingClients.size > 0 && !this.canCreateConnection();
   }
 
   private detachServerClients(serverUuid: string): Set<ConnectedClient> {
@@ -679,6 +767,14 @@ export class McpServerPool {
       return idleClient;
     }
 
+    // The session map's identity also identifies this public-session lifetime.
+    // DELETE can detach it while a connection is being established, and even
+    // a new session with the same id must not inherit that orphaned result.
+    // A generation bump means the server was updated or deleted in the
+    // meantime.
+    const sessionServers = this.activeSessions[sessionId];
+    const generation = this.idleSessionGenerations[serverUuid] ?? 0;
+
     // At either physical cap, borrow a usable client rather than evicting
     // another server to create an extra connection to this same backend.
     const perServerCapacity = this.canCreateConnectionForServer(serverUuid);
@@ -692,18 +788,17 @@ export class McpServerPool {
         this.sessionToServers[sessionId].add(serverUuid);
         return reusable;
       }
-      // The cap can be occupied entirely by connects or retiring clients.
-      // Neither is lendable, and falling through here would bypass that cap.
-      if (!perServerCapacity) return undefined;
+      // The cap can be occupied entirely by connects, retiring clients or
+      // given-up ones that still finish calls. None is lendable, and falling
+      // through here would bypass that cap. Only the last kind can make room.
+      if (
+        !perServerCapacity &&
+        !(await this.closeFinishingClient(serverUuid))
+      ) {
+        return undefined;
+      }
     }
 
-    // The session map's identity also identifies this public-session lifetime.
-    // DELETE can detach it while a connection is being established, and even
-    // a new session with the same id must not inherit that orphaned result.
-    // A generation bump means the server was updated or deleted in the
-    // meantime.
-    const sessionServers = this.activeSessions[sessionId];
-    const generation = this.idleSessionGenerations[serverUuid] ?? 0;
     const newClient = await this.createNewConnection(params, namespaceUuid);
     if (!newClient) {
       return undefined;
@@ -825,6 +920,9 @@ export class McpServerPool {
       // errors and resolves undefined, so this hook is the only way the reason
       // reaches the pool.
       let lastAttemptReason: string | undefined;
+      // Undefined until the connect has returned. A drop reported before that
+      // still counts (handleTransportDrop).
+      let opened: ConnectedClient | undefined = undefined;
       const connectedClient = await connectMetaMcpClient(
         params,
         (reason, dropError) => {
@@ -837,14 +935,17 @@ export class McpServerPool {
           // serverUuid so the next getSession spawns a fresh
           // connection. The async wrapper avoids blocking the SDK's
           // notification dispatcher on cleanup latency.
-          this.handleTransportDrop(params.uuid, reason, dropError).catch(
-            (error) => {
-              logger.error(
-                `Error handling transport drop for ${params.uuid}:`,
-                error,
-              );
-            },
-          );
+          this.handleTransportDrop(
+            params.uuid,
+            reason,
+            dropError,
+            opened,
+          ).catch((error) => {
+            logger.error(
+              `Error handling transport drop for ${params.uuid}:`,
+              error,
+            );
+          });
         },
         {
           // A connect the backend rejected with HTTP 401 or 403: remember it
@@ -872,6 +973,7 @@ export class McpServerPool {
 
       // Convert the attempt reservation to a live-client reservation before
       // returning to the caller. Its publication happens in a later microtask.
+      opened = connectedClient;
       this.liveClients.set(connectedClient, params.uuid);
       this.openedWith.set(connectedClient, params);
       this.releaseConnectionReservation(reservation);
@@ -933,12 +1035,29 @@ export class McpServerPool {
    * `metamcp-proxy.ts`'s on-request recovery: cascade invalidate every
    * pool slot for the affected serverUuid (which also fires
    * `listChangedSubscribers` from PR #19).
+   *
+   * A connection that already left the pool is ignored: one that waits for
+   * its last call keeps failing to reopen its stream, and would take down the
+   * connections that replaced it. One that is in no slot YET is not: its drop
+   * makes the session or spare that is waiting for it discard it.
    */
   private async handleTransportDrop(
     serverUuid: string,
     reason: "close" | "error",
     error?: Error,
+    client?: ConnectedClient,
   ): Promise<void> {
+    if (
+      client &&
+      (this.finishingClients.has(client) ||
+        this.retiringClients.has(client) ||
+        !this.liveClients.has(client))
+    ) {
+      logger.debug(
+        `Ignoring a transport drop for server ${serverUuid}: that connection already left the pool`,
+      );
+      return;
+    }
     logger.warn(
       `Transport drop for server ${serverUuid}: reason=${reason}`,
       error,
@@ -973,7 +1092,10 @@ export class McpServerPool {
     // Don't create if at per-server cap (#260) — happens before the
     // generation-tracking guard from #273 to short-circuit cap-blocked
     // calls without entering the concurrency-protected critical section.
-    if (!this.canCreateConnectionForServer(serverUuid)) {
+    if (
+      !this.canCreateConnectionForServer(serverUuid) ||
+      this.spareWouldCutCalls()
+    ) {
       return;
     }
 
@@ -1030,8 +1152,11 @@ export class McpServerPool {
       return;
     }
 
-    // Check per-server cap before spawning a background idle
-    if (!this.canCreateConnectionForServer(serverUuid)) {
+    // Check the caps before spawning a background idle
+    if (
+      !this.canCreateConnectionForServer(serverUuid) ||
+      this.spareWouldCutCalls()
+    ) {
       return;
     }
 
@@ -1321,7 +1446,11 @@ export class McpServerPool {
     // /health/upstream uses these counts to decide whether a failed backend
     // has any route left. A failed close must reserve resources without
     // masquerading as such a route; global pending still accounts for it.
-    const retiring = countByServer(this.retiringClients.values());
+    // The same goes for a given-up connection that only finishes its calls.
+    const leaving = countByServer([
+      ...this.retiringClients.values(),
+      ...this.finishingClients.values(),
+    ]);
     const perServerCounts: Record<string, number> = {};
     for (const serverUuid of new Set([
       ...Object.keys(this.serverParamsCache),
@@ -1331,7 +1460,7 @@ export class McpServerPool {
       perServerCounts[serverUuid] =
         (connected.get(serverUuid) ?? 0) +
         (this.pendingConnections[serverUuid] ?? 0) -
-        (retiring.get(serverUuid) ?? 0);
+        (leaving.get(serverUuid) ?? 0);
     }
 
     return {
@@ -1438,10 +1567,11 @@ export class McpServerPool {
    *
    * Eviction reclaims capacity by DESTROYING (not recycling) the
    * least-valuable slot: an idle session first (no upstream client depends
-   * on it, and there is at most one per server), else the oldest-touched
-   * active connection. Returns true if a slot was freed. Note: we destroy
-   * directly here; `cleanupSession` would recycle the connection back to
-   * idle and free nothing.
+   * on it, and there is at most one per server), then a given-up connection
+   * that only finishes its calls, else the oldest-touched active connection.
+   * Returns true if a slot was freed. Note: we destroy directly here;
+   * `cleanupSession` would recycle the connection back to idle and free
+   * nothing.
    */
   private async evictOneForCapacity(forServerUuid: string): Promise<boolean> {
     // A prior failed close still consumes physical capacity. Retry those
@@ -1484,7 +1614,13 @@ export class McpServerPool {
       }
     }
 
-    // 2. No idle slots — every slot is an in-use active connection. Destroy
+    // 2. A connection that was given up and only finishes its calls. Nobody
+    //    can use it again, and before it was allowed to wait it would have
+    //    been gone by now, so it goes before a connection another server's
+    //    session still uses.
+    if (await this.closeFinishingClient()) return true;
+
+    // 3. No idle slots — every slot is an in-use active connection. Destroy
     //    the oldest-touched active connection for some OTHER server (LRU by
     //    session timestamp), but PREFER a victim from a namespace that is above
     //    its floor so a bursting namespace cannot evict another namespace down
@@ -1737,8 +1873,8 @@ export class McpServerPool {
    * retires EVERY client of the server, so a caller whose client was already
    * retired by someone else's invalidation (another session, or a parallel
    * call in the same one) must not invalidate again: that second cascade would
-   * retire the fresh connection the first one just built, and cut calls
-   * already running on it. Such a caller only needs a new session.
+   * retire the fresh connection the first one just built. Such a caller only
+   * needs a new session.
    */
   isPooledClient(serverUuid: string, client: ConnectedClient): boolean {
     if (this.idleSessions[serverUuid] === client) return true;
@@ -1804,7 +1940,7 @@ export class McpServerPool {
       await probeClient.client.request(
         { method: "tools/list", params: {} },
         ListToolsResultSchema,
-        { timeout: TOOLS_LIST_PROBE_TIMEOUT_MS },
+        asHousekeeping({ timeout: TOOLS_LIST_PROBE_TIMEOUT_MS }),
       );
       return stillCurrent();
     } catch (error) {
@@ -1822,6 +1958,13 @@ export class McpServerPool {
   /**
    * Close connections that no session holds any more, after telling the
    * sessions that held them. One failed close never stops the others.
+   *
+   * WHY A BUSY ONE CLOSES LATER. What ends here is usually one caller's
+   * trouble (a dropped socket, a session the server forgot), while the server
+   * still works on the calls of others. Closing cut them all, with their
+   * outcome unknown. So a connection with calls running takes no new ones and
+   * closes after the last (closeAfterCalls). Nobody waits for that here: a
+   * recovery opens its new connection as soon as this returns.
    */
   private async closeDetachedClients(
     serverUuid: string,
@@ -1839,17 +1982,22 @@ export class McpServerPool {
       this.fireListChanged(serverUuid, subscribers);
     }
 
+    const idle: ConnectedClient[] = [];
+    for (const client of clients) {
+      const callsEnded = client.finishCalls?.();
+      if (callsEnded) {
+        void this.closeAfterCalls(serverUuid, client, callsEnded);
+      } else {
+        idle.push(client);
+      }
+    }
+    if (idle.length < clients.size) {
+      logger.info(
+        `${clients.size - idle.length} given-up connection(s) for server ${serverUuid} stay open until the calls running on them have ended`,
+      );
+    }
     await Promise.all(
-      Array.from(clients, async (client) => {
-        try {
-          await this.retireClient(serverUuid, client);
-        } catch (error) {
-          logger.error(
-            `Error cleaning up invalidated connection for ${serverUuid}:`,
-            error,
-          );
-        }
-      }),
+      idle.map((client) => this.closeGivenUpClient(serverUuid, client)),
     );
   }
 
@@ -1908,7 +2056,7 @@ export class McpServerPool {
    * Used when the backend MCP server reports our Mcp-Session-Id is unknown
    * (e.g. after the backend container restarts and loses its in-memory session
    * registry). Both the active session and the paired idle session share the
-   * backend's session registry, so both are closed — if the backend forgot
+   * backend's session registry, so both are given up — if the backend forgot
    * the active session, it has forgotten the idle one too. No replacement is
    * created here; the next `getSession` call will establish a fresh
    * connection (and therefore a fresh backend session) on demand.
@@ -2124,7 +2272,7 @@ export class McpServerPool {
 
       try {
         // Ping with a 5-second timeout
-        await client.client.ping({ timeout: 5000 });
+        await client.client.ping(asHousekeeping({ timeout: 5000 }));
         this.missedPings.delete(client);
       } catch (error) {
         // A backend without `ping` answered: alive (see isPingAnsweredError).
@@ -2193,7 +2341,7 @@ export class McpServerPool {
   private async answersPing(client: ConnectedClient): Promise<boolean> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await client.client.ping({ timeout: 5000 });
+        await client.client.ping(asHousekeeping({ timeout: 5000 }));
         return true;
       } catch (error) {
         // An answered -32601 is a live connection (see isPingAnsweredError).
@@ -2452,7 +2600,7 @@ export class McpServerPool {
         client.client.request(
           { method: "tools/list", params: { cursor } },
           ListToolsResultSchema,
-          { timeout: TOOLS_SWEEP_REQUEST_TIMEOUT_MS },
+          asHousekeeping({ timeout: TOOLS_SWEEP_REQUEST_TIMEOUT_MS }),
         ),
     );
     if (collected.stopped) {
