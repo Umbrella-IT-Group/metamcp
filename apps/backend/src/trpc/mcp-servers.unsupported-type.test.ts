@@ -55,9 +55,6 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({ mcpServerPool: pool }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: metaPool,
 }));
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-}));
 vi.mock("../lib/metamcp/utils", () => ({ convertDbServerToParams: convert }));
 
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");

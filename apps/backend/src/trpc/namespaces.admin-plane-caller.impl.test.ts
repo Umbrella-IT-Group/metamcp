@@ -66,10 +66,6 @@ vi.mock("../lib/audit/admin-event", async (importOriginal) => {
     await importOriginal<typeof import("../lib/audit/admin-event")>();
   return { ...real, emitAdminEvent: vi.fn() };
 });
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-  mapOverrideNameToOriginal: vi.fn(async (name: string) => name),
-}));
 vi.mock("../lib/metamcp/metamcp-middleware/filter-tools.functional", () => ({
   clearFilterCache: vi.fn(),
 }));

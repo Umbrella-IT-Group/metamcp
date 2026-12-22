@@ -456,8 +456,8 @@ describe("the two procedure sets", () => {
 // Never reachable by either scope. Named so a change that lets one in has to
 // change this list: key lifecycle writes other than create and deactivate,
 // every user change, every OAuth client decision, every config setter, and the
-// neighbours of the access-group and tool-policy procedures the operator does
-// hold (`listEndpoints`, the tool overrides write).
+// neighbour of the access-group procedures the operator does hold
+// (`listEndpoints`).
 const NEVER_REACHABLE = [
   "frontend.apiKeys.update",
   "frontend.apiKeys.delete",
@@ -468,7 +468,6 @@ const NEVER_REACHABLE = [
   "frontend.users.delete",
   "frontend.users.previewDelete",
   "frontend.accessGroups.listEndpoints",
-  "frontend.namespaces.updateToolOverrides",
   "frontend.oauthClients.approve",
   "frontend.oauthClients.reject",
   "frontend.oauthClients.create",

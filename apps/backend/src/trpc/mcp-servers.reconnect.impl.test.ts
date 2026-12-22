@@ -48,10 +48,6 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({
   },
 }));
 
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-}));
-
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: {
     invalidateIdleServers: vi.fn(),
@@ -68,7 +64,6 @@ import {
   namespaceMappingsRepository,
 } from "../db/repositories";
 import { mcpServerPool } from "../lib/metamcp/mcp-server-pool";
-import { clearOverrideCache } from "../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { metaMcpServerPool } from "../lib/metamcp/metamcp-server-pool";
 import { mcpServersImplementations } from "./mcp-servers.impl";
 
@@ -124,9 +119,6 @@ describe("mcpServers.reconnect implementation", () => {
       "ns-1",
       "ns-2",
     ]);
-    expect(clearOverrideCache).toHaveBeenCalledTimes(2);
-    expect(clearOverrideCache).toHaveBeenCalledWith("ns-1");
-    expect(clearOverrideCache).toHaveBeenCalledWith("ns-2");
   });
 
   it("still reconnects a server that belongs to no namespace (no fan-out)", async () => {
@@ -148,7 +140,6 @@ describe("mcpServers.reconnect implementation", () => {
     );
     expect(metaMcpServerPool.invalidateIdleServers).not.toHaveBeenCalled();
     expect(metaMcpServerPool.invalidateOpenApiSessions).not.toHaveBeenCalled();
-    expect(clearOverrideCache).not.toHaveBeenCalled();
   });
 
   it("denies a NON-ADMIN reconnecting a public (unowned) server and runs no cascade", async () => {
@@ -288,8 +279,7 @@ describe("mcpServers.reconnect implementation", () => {
     );
 
     // Primary cascade already dropped the connections + fired list_changed;
-    // a fan-out failure is logged, not fatal. Override cache is still cleared.
+    // a fan-out failure is logged, not fatal.
     expect(result.success).toBe(true);
-    expect(clearOverrideCache).toHaveBeenCalledWith("ns-1");
   });
 });

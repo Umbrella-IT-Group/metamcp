@@ -14,8 +14,6 @@ import {
   UpdateNamespaceResponseSchema,
   UpdateNamespaceServerStatusRequestSchema,
   UpdateNamespaceServerStatusResponseSchema,
-  UpdateNamespaceToolOverridesRequestSchema,
-  UpdateNamespaceToolOverridesResponseSchema,
   UpdateNamespaceToolStatusRequestSchema,
   UpdateNamespaceToolStatusResponseSchema,
 } from "@repo/zod-types";
@@ -88,11 +86,6 @@ export const createNamespacesRouter = (
       userId: string,
       actor: AuditActor,
     ) => Promise<z.infer<typeof UpdateNamespaceToolStatusResponseSchema>>;
-    updateToolOverrides: (
-      input: z.infer<typeof UpdateNamespaceToolOverridesRequestSchema>,
-      userId: string,
-      actor: AuditActor,
-    ) => Promise<z.infer<typeof UpdateNamespaceToolOverridesResponseSchema>>;
     setToolPolicy: (
       input: z.infer<typeof SetNamespaceToolPolicyRequestSchema>,
       userId: string,
@@ -212,19 +205,6 @@ export const createNamespacesRouter = (
       .output(UpdateNamespaceToolStatusResponseSchema)
       .mutation(async ({ input, ctx }) => {
         return await implementations.updateToolStatus(
-          input,
-          ctx.user.id,
-          auditActor(ctx),
-        );
-      }),
-
-    // Admin only: Update tool overrides within namespace. Curation, same
-    // reasoning as updateServerStatus.
-    updateToolOverrides: adminProcedure
-      .input(UpdateNamespaceToolOverridesRequestSchema)
-      .output(UpdateNamespaceToolOverridesResponseSchema)
-      .mutation(async ({ input, ctx }) => {
-        return await implementations.updateToolOverrides(
           input,
           ctx.user.id,
           auditActor(ctx),

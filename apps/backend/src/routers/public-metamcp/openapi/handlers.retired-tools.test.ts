@@ -54,10 +54,9 @@ vi.mock(
   }),
 );
 vi.mock(
-  "../../../lib/metamcp/metamcp-middleware/tool-overrides.functional",
+  "../../../lib/metamcp/metamcp-middleware/strip-titles.functional",
   () => ({
-    createToolOverridesCallToolMiddleware: () => (h: unknown) => h,
-    createToolOverridesListToolsMiddleware: () => (h: unknown) => h,
+    createStripTitlesListToolsMiddleware: () => (next: unknown) => next,
   }),
 );
 

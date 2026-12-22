@@ -17,8 +17,7 @@ import {
  *
  * `any`: every mount, whatever its status. The admin Inspector's explicit
  * include-inactive mode uses it (its listing shows inactive servers, so its
- * filter must judge them), and so does override-name resolution, which only
- * maps an alias to its original tool and authorizes nothing.
+ * filter must judge them).
  */
 export type NamespaceMountScope = "active" | "any";
 
@@ -30,7 +29,7 @@ export type NamespaceMountScope = "active" | "any";
  * unique per owner, not globally: `mcp_servers_name_user_unique_idx` covers
  * (name, user_id), so two users can each own a `github`, and Postgres treats
  * NULL owners as distinct, so even two public servers can share a name at the
- * database level. The tool filter and the override middleware used to resolve
+ * database level. The tool filter used to resolve
  * the prefix with `WHERE name = ?` alone, no ORDER BY, so which row came back
  * was heap order: a call in namespace A could be judged against a same-named
  * server mounted only in namespace B, find no mapping row there, and read that

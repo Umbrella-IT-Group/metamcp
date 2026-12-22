@@ -114,10 +114,8 @@ vi.mock("./metamcp-middleware/filter-tools.functional", () => ({
   createFilterCallToolMiddleware: () => (next: unknown) => next,
   createFilterListToolsMiddleware: () => (next: unknown) => next,
 }));
-vi.mock("./metamcp-middleware/tool-overrides.functional", () => ({
-  createToolOverridesCallToolMiddleware: () => (next: unknown) => next,
-  createToolOverridesListToolsMiddleware: () => (next: unknown) => next,
-  mapOverrideNameToOriginal: async (name: string) => name,
+vi.mock("./metamcp-middleware/strip-titles.functional", () => ({
+  createStripTitlesListToolsMiddleware: () => (next: unknown) => next,
 }));
 vi.mock("./tool-call-warmup", () => ({
   acquireSessionWithBoundedWarmup: vi.fn(async () => undefined),

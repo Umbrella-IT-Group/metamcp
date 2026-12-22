@@ -51,7 +51,6 @@ import {
 } from "../lib/audit/before-state";
 import { closeInspectorSessionsForServer } from "../lib/metamcp/inspector-sessions";
 import { mcpServerPool } from "../lib/metamcp/mcp-server-pool";
-import { clearOverrideCache } from "../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { metaMcpServerPool } from "../lib/metamcp/metamcp-server-pool";
 import { convertDbServerToParams } from "../lib/metamcp/utils";
 import { isVerifiedCallerHeaderName } from "../lib/metamcp/verified-caller";
@@ -727,14 +726,6 @@ export const mcpServersImplementations = {
               error,
             );
           });
-
-        // Clear tool overrides cache for affected namespaces since server deletion affects tool availability
-        affectedNamespaceUuids.forEach((namespaceUuid) => {
-          clearOverrideCache(namespaceUuid);
-        });
-        logger.info(
-          `Cleared tool overrides cache for ${affectedNamespaceUuids.length} namespaces after deleting server: ${deletedServer.name} (${deletedServer.uuid})`,
-        );
       }
 
       emitAdminEvent(actor, {
@@ -976,14 +967,6 @@ export const mcpServersImplementations = {
               error,
             );
           });
-
-        // Clear tool overrides cache for affected namespaces since server update may affect tool availability
-        affectedNamespaceUuids.forEach((namespaceUuid) => {
-          clearOverrideCache(namespaceUuid);
-        });
-        logger.info(
-          `Cleared tool overrides cache for ${affectedNamespaceUuids.length} namespaces after updating server: ${updatedServer.name} (${updatedServer.uuid})`,
-        );
       }
 
       return {
@@ -1080,9 +1063,9 @@ export const mcpServersImplementations = {
         server.uuid,
       );
 
-      // Refresh the idle MetaMCP + OpenAPI aggregations and drop the tool
-      // override caches for every namespace that includes this server, so the
-      // aggregated endpoints re-list too. Best-effort fan-out: the primary
+      // Refresh the idle MetaMCP + OpenAPI aggregations of every namespace
+      // that includes this server, so the aggregated endpoints re-list too.
+      // Best-effort fan-out: the primary
       // cascade above already dropped the connections and fired list_changed,
       // so a namespace-refresh failure is logged but does not fail the
       // reconnect.
@@ -1108,10 +1091,6 @@ export const mcpServersImplementations = {
             openApiResult.reason,
           );
         }
-
-        affectedNamespaceUuids.forEach((namespaceUuid) => {
-          clearOverrideCache(namespaceUuid);
-        });
       }
 
       logger.info(

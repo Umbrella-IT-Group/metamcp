@@ -609,7 +609,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
         const editor = await pool.connect();
         try {
           await editor.query("BEGIN");
-          // The same UPDATE as updateToolOverrides, left uncommitted.
+          // An edit of the row, left uncommitted.
           await editor.query(
             `UPDATE namespace_tool_mappings SET override_name = 'read_only'
              WHERE namespace_uuid = $1 AND tool_uuid = $2`,
@@ -642,24 +642,32 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
       "%s: a retained tool row keeps its overrides, status and identity",
       async (policy) => {
         await setPolicyDirect(NS_A, policy);
-        const before = await namespaceMappingsRepository.updateToolOverrides({
-          namespaceUuid: NS_A,
-          serverUuid: GITHUB_A,
-          toolUuid: toolA("read"),
-          overrideName: "read_only",
-          overrideTitle: "Read only",
-          overrideDescription: "Curated description",
-          overrideAnnotations: { readOnlyHint: true },
-        });
-        // An INACTIVE row's overrides must survive too.
-        const beforeOff = await namespaceMappingsRepository.updateToolOverrides(
-          {
-            namespaceUuid: NS_A,
-            serverUuid: GITHUB_A,
-            toolUuid: toolA("delete_repo"),
-            overrideDescription: "Disabled on purpose",
-          },
+        // Nothing writes these columns any more; values an older version
+        // stored are still not the save's to clear.
+        await pool.query(
+          `UPDATE namespace_tool_mappings SET override_name = 'read_only',
+             override_title = 'Read only',
+             override_description = 'Curated description',
+             override_annotations = '{"readOnlyHint": true}'
+           WHERE namespace_uuid = $1 AND tool_uuid = $2`,
+          [NS_A, toolA("read")],
         );
+        // An INACTIVE row keeps them too.
+        await pool.query(
+          `UPDATE namespace_tool_mappings
+             SET override_description = 'Disabled on purpose'
+           WHERE namespace_uuid = $1 AND tool_uuid = $2`,
+          [NS_A, toolA("delete_repo")],
+        );
+        const read = (tool: string) =>
+          namespaceMappingsRepository.findToolMapping(
+            NS_A,
+            toolA(tool),
+            GITHUB_A,
+          );
+        const before = await read("read");
+        const beforeOff = await read("delete_repo");
+        expect(before).toMatchObject({ override_name: "read_only" });
 
         await resave();
 

@@ -99,10 +99,8 @@ vi.mock("@/lib/metamcp/metamcp-middleware/filter-tools.functional", () => ({
   createFilterCallToolMiddleware: () => (next: unknown) => next,
   createFilterListToolsMiddleware: () => (next: unknown) => next,
 }));
-vi.mock("@/lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  createToolOverridesCallToolMiddleware: () => (next: unknown) => next,
-  createToolOverridesListToolsMiddleware: () => (next: unknown) => next,
-  mapOverrideNameToOriginal: async (name: string) => name,
+vi.mock("@/lib/metamcp/metamcp-middleware/strip-titles.functional", () => ({
+  createStripTitlesListToolsMiddleware: () => (next: unknown) => next,
 }));
 
 import type { ConnectedClient } from "../../lib/metamcp/client";

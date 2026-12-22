@@ -43,7 +43,7 @@ import {
  * naming the rule.
  *
  * After the commit, the in-memory work the broad delete does: a namespace's
- * idle MetaMCP server and override cache, a server's idle session and its
+ * idle MetaMCP server, a server's idle session and its
  * Inspector sessions. A failure there is logged and reported as
  * `cleanup: "failed"`; it never turns a committed removal into an error.
  */
@@ -107,7 +107,6 @@ async function cleanupAfterCommit(
   try {
     modules = await Promise.all([
       import("../lib/metamcp/metamcp-server-pool"),
-      import("../lib/metamcp/metamcp-middleware/tool-overrides.functional"),
       import("../lib/metamcp/mcp-server-pool"),
       import("../lib/metamcp/inspector-sessions"),
     ]);
@@ -120,7 +119,6 @@ async function cleanupAfterCommit(
   }
   const [
     { metaMcpServerPool },
-    { clearOverrideCache },
     { mcpServerPool },
     { closeInspectorSessionsForServer },
   ] = modules;
@@ -132,15 +130,6 @@ async function cleanupAfterCommit(
       failed = true;
       logger.error(
         "Idle MetaMCP server cleanup failed after a namespace removal:",
-        describeDbError(error),
-      );
-    }
-    try {
-      clearOverrideCache(uuid);
-    } catch (error) {
-      failed = true;
-      logger.error(
-        "Override cache clear failed after a namespace removal:",
         describeDbError(error),
       );
     }

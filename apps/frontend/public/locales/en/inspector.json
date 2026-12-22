@@ -328,7 +328,7 @@
     "namespaceLabel": "{{namespace}} (namespace)",
     "endpointLabel": "{{endpoint}} (preview of namespace {{namespace}})",
     "private": "private",
-    "gatewayNote": "Connected through the gateway's namespace route with your admin session. Tools are listed and called as the namespace serves them: names, filtering, overrides and retired-tool handling are applied. Tool calls are real and are recorded in the audit log as admin session calls. Each connection opens one session per backend server in the namespace until you leave this page.",
+    "gatewayNote": "Connected through the gateway's namespace route with your admin session. Tools are listed and called as the namespace serves them: names, filtering and retired-tool handling are applied. Tool calls are real and are recorded in the audit log as admin session calls. Each connection opens one session per backend server in the namespace until you leave this page.",
     "endpointNote": "Preview of the namespace, not of the endpoint. You selected the endpoint \"{{endpoint}}\", but this connection is made to its namespace \"{{namespace}}\". Nothing configured on the endpoint is applied: not its authentication and not its access groups. To test those, connect to the public endpoint with a real client.",
     "includeInactive": "Include inactive servers",
     "includeInactiveHelp": "Clients never see inactive servers. Turn this on to inspect them.",

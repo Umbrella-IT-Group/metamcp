@@ -45,11 +45,6 @@ vi.mock("../lib/metamcp/metamcp-middleware/filter-tools.functional", () => ({
   clearFilterCache: vi.fn(),
 }));
 
-vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
-  clearOverrideCache: vi.fn(),
-  mapOverrideNameToOriginal: vi.fn(),
-}));
-
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: {},
 }));

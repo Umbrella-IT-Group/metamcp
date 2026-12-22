@@ -106,9 +106,8 @@ vi.mock("./metamcp-middleware/filter-tools.functional", () => ({
       }),
   createFilterListToolsMiddleware: () => (next: unknown) => next,
 }));
-vi.mock("./metamcp-middleware/tool-overrides.functional", () => ({
-  createToolOverridesCallToolMiddleware: () => (next: unknown) => next,
-  createToolOverridesListToolsMiddleware: () => (next: unknown) => next,
+vi.mock("./metamcp-middleware/strip-titles.functional", () => ({
+  createStripTitlesListToolsMiddleware: () => (next: unknown) => next,
 }));
 vi.mock("./cold-connect-broker-fallback", () => ({
   resolveColdConnectBrokerFallback: () => undefined,

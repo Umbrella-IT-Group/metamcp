@@ -67,11 +67,8 @@ import {
   MetaMCPHandlerContext,
 } from "./metamcp-middleware/functional-middleware";
 import { createRetiredToolMiddleware } from "./metamcp-middleware/retired-tool.functional";
+import { createStripTitlesListToolsMiddleware } from "./metamcp-middleware/strip-titles.functional";
 import { createTimeoutHintMiddleware } from "./metamcp-middleware/timeout-hint.functional";
-import {
-  createToolOverridesCallToolMiddleware,
-  createToolOverridesListToolsMiddleware,
-} from "./metamcp-middleware/tool-overrides.functional";
 import { onNamespaceMountChange } from "./namespace-mount-events";
 import {
   collectToolsListPages,
@@ -775,12 +772,8 @@ export const createServer = async (
             `[DEBUG-TOOLS] ⏱️  Fetched ${allServerTools.length} tools from ${serverName} in ${(performance.now() - toolFetchStart).toFixed(2)}ms`,
           );
 
-          // Save original tools to database (before middleware processing)
-          // This ensures we only save the actual tool names, not override names
-          // These are raw backend names. A namespace alias can match a real
-          // backend tool, so reverse-mapping here would omit that native tool
-          // from the catalog shared by every namespace. Presentation overrides
-          // belong only in the response middleware, never in this write.
+          // Save the backend's tools to the catalog every namespace shares,
+          // as it listed them: the middleware below changes only the reply.
           try {
             // PERFORMANCE OPTIMIZATION: Check hash FIRST to avoid expensive operations
             // Hash the FULL definitions (name + description + inputSchema); a
@@ -1489,10 +1482,7 @@ export const createServer = async (
 
   // Compose middleware with handlers - this is the Express-like functional approach
   const listToolsWithMiddleware = compose(
-    createToolOverridesListToolsMiddleware({
-      cacheEnabled: true,
-      persistentCacheOnListTools: true,
-    }),
+    createStripTitlesListToolsMiddleware(),
     // Same mount scope as the listing above: public sessions judge ACTIVE
     // mounts only, the admin Inspector's include-inactive mode judges all.
     createFilterListToolsMiddleware({
@@ -1550,17 +1540,6 @@ export const createServer = async (
     // unknown tool with the replacement from the retired-tool map. Consulted
     // only AFTER a failure, so it cannot shadow a live tool.
     createRetiredToolMiddleware(),
-    // Override names resolve BEFORE the filter, so the INACTIVE check judges
-    // the tool that will actually run. With the filter outside this, a call
-    // by an override name (`<server>__<alias>`) reached the filter as the
-    // alias, found no mapping row for it, read that as "allowed", and was then
-    // routed to the original tool, so a tool curated INACTIVE stayed callable
-    // by its alias while its real name was refused. This mirrors the list
-    // chain above, where the filter also runs on the real names, inside the
-    // rename. A name that is not an override passes this middleware unchanged,
-    // so the filter sees exactly the name it saw before; an alias call is
-    // refused with the same text its real name gets (it names the real tool).
-    createToolOverridesCallToolMiddleware({ cacheEnabled: true }),
     // The mount status is part of this verdict: a public session's call to a
     // server whose mount is INACTIVE is refused here even when the session
     // still holds a route to it from an earlier listing, and the handler then
@@ -1587,7 +1566,7 @@ export const createServer = async (
     toolArgSchemas.replace([]);
     const recorded = (async () => {
       const result = await listToolsWithMiddleware(request, handlerContext);
-      // Use final names after filters and overrides, and discard removed names.
+      // Use the listed names, and discard the ones the filter removed.
       // Another proxy's listing cannot teach this routing instance a schema.
       // A notification or overlapping listing makes an older response unsafe
       // to retain. Counts-only is honest until a fresh uncontested listing
