@@ -106,7 +106,7 @@ jobs:
       - run: pnpm --filter @repo/zod-types build
       - run: pnpm --filter @repo/trpc build
 
-      - run: pnpm -C apps/backend exec drizzle-kit migrate
+      - run: pnpm -C apps/backend exec tsx src/db/migrate.ts
       - run: pnpm -C apps/backend build
 
       # The production bundle must not contain the harness: its proxy injects a
