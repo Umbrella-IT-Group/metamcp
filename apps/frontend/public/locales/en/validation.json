@@ -25,6 +25,13 @@
     "invalidCharacters": "Endpoint name must be URL compatible",
     "urlCompatible": "Name must be URL compatible"
   },
+  "accessGroupName": {
+    "required": "Group name is required",
+    "tooLong": "Group name is too long"
+  },
+  "accessGroupDescription": {
+    "tooLong": "Description is too long"
+  },
   "apiKeyName": {
     "required": "API key name is required"
   },
