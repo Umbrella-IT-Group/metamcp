@@ -1067,6 +1067,7 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     toolsSweepInProgress: boolean;
     toolsSweepLastHash: Record<string, string>;
     sweepToolDefinitions: () => Promise<void>;
+    announceToolsChanged: (serverUuid: string) => number;
   };
 
   beforeEach(() => {
@@ -1084,50 +1085,107 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     void pool.cleanupAll();
   });
 
-  it("seeds silently on first observation — no invalidate fires from the seed tick", async () => {
+  it("seeds silently on first observation — nothing is announced from the seed tick", async () => {
     // No toolsSyncCache entry either — proves the sweep no longer gates on
     // (or needs) the shared cache to decide whether to re-list a server.
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi.spyOn(pool, "invalidateServerConnection");
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions();
 
     expect(client.client.request).toHaveBeenCalledTimes(1);
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
     expect(internals.toolsSweepLastHash["server-1"]).toBeDefined();
   });
 
   it("fires on the tick where the listed tools actually change, not the seed tick", async () => {
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // seed, no fire
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
 
     client.client.request = vi
       .fn()
       .mockResolvedValue({ tools: drifted, nextCursor: undefined });
     await internals.sweepToolDefinitions(); // real change → fire
 
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith("<tools-sweep>", "server-1");
+    expect(announce).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledWith("server-1");
+  });
+
+  it("tells every session about a change once and closes none of their connections", async () => {
+    const first = makeRequestableClient(baseline);
+    const second = makeRequestableClient(baseline);
+    const other = makeRequestableClient(baseline);
+    const told = { a: vi.fn(), b: vi.fn(), c: vi.fn(), other: vi.fn() };
+    // Two sessions share the first connection, a third holds its own, and a
+    // fourth is on another server.
+    first.listChangedSubscribers.add(told.a).add(told.b);
+    second.listChangedSubscribers.add(told.c);
+    other.listChangedSubscribers.add(told.other);
+    internals.activeSessions["session-A"] = { "server-1": first };
+    internals.activeSessions["session-B"] = { "server-1": first };
+    internals.activeSessions["session-C"] = { "server-1": second };
+    internals.activeSessions["session-D"] = { "server-2": other };
+
+    await internals.sweepToolDefinitions(); // seed
+
+    first.client.request = vi
+      .fn()
+      .mockResolvedValue({ tools: drifted, nextCursor: undefined });
+    await internals.sweepToolDefinitions();
+    await internals.sweepToolDefinitions(); // unchanged since: quiet
+
+    expect(told.a).toHaveBeenCalledTimes(1);
+    expect(told.b).toHaveBeenCalledTimes(1);
+    expect(told.c).toHaveBeenCalledTimes(1);
+    expect(told.other).not.toHaveBeenCalled();
+    // A closed connection would cut the calls running on it.
+    expect(first.cleanup).not.toHaveBeenCalled();
+    expect(second.cleanup).not.toHaveBeenCalled();
+    expect(internals.activeSessions["session-C"]["server-1"]).toBe(second);
+    // Still subscribed, so the next change reaches them too.
+    first.client.request = vi
+      .fn()
+      .mockResolvedValue({ tools: baseline, nextCursor: undefined });
+    await internals.sweepToolDefinitions();
+    expect(told.c).toHaveBeenCalledTimes(2);
+  });
+
+  it("a subscriber that throws or rejects does not keep the others from hearing", async () => {
+    const client = makeRequestableClient(baseline);
+    const heard = vi.fn();
+    client.listChangedSubscribers
+      .add(() => {
+        throw new Error("sync");
+      })
+      .add(() => Promise.reject(new Error("async")))
+      .add(heard);
+    internals.activeSessions["session-A"] = { "server-1": client };
+    await internals.sweepToolDefinitions();
+    client.client.request = vi
+      .fn()
+      .mockResolvedValue({ tools: drifted, nextCursor: undefined });
+
+    await internals.sweepToolDefinitions();
+
+    expect(heard).toHaveBeenCalledTimes(1);
   });
 
   it("is a no-op across ticks when tools are unchanged", async () => {
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi.spyOn(pool, "invalidateServerConnection");
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions();
     await internals.sweepToolDefinitions();
     await internals.sweepToolDefinitions();
 
     expect(client.client.request).toHaveBeenCalledTimes(3);
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
   });
 
   it("isolates a per-server tools/list failure and still fires for its neighbor's real change", async () => {
@@ -1137,9 +1195,7 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
       "server-bad": bad,
       "server-good": good,
     };
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // both seed
 
@@ -1150,8 +1206,8 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
 
     await expect(internals.sweepToolDefinitions()).resolves.not.toThrow();
 
-    expect(invalidate).toHaveBeenCalledWith("<tools-sweep>", "server-good");
-    expect(invalidate).not.toHaveBeenCalledWith("<tools-sweep>", "server-bad");
+    expect(announce).toHaveBeenCalledWith("server-good");
+    expect(announce).not.toHaveBeenCalledWith("server-bad");
     // The failed server's baseline is untouched (never re-hashed), not
     // corrupted by the failed attempt.
     expect(internals.toolsSweepLastHash["server-bad"]).toBe(
@@ -1185,12 +1241,10 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
   it("uses an idle connection when the server has no active slot", async () => {
     const idle = makeRequestableClient(baseline);
     internals.idleSessions["server-1"] = idle;
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // seed
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
 
     idle.client.request = vi
       .fn()
@@ -1198,14 +1252,14 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     await internals.sweepToolDefinitions(); // real change → fire
 
     expect(idle.client.request).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith("<tools-sweep>", "server-1");
+    expect(announce).toHaveBeenCalledWith("server-1");
   });
 
   // -----------------------------------------------------------------
   // Review-requested regression coverage (2026-07-14)
   // -----------------------------------------------------------------
 
-  it("(a) multi-tick idle-only, zero subscribers: one real change produces exactly ONE invalidate, quiet after", async () => {
+  it("(a) multi-tick idle-only, zero subscribers: one real change produces exactly ONE announcement, quiet after", async () => {
     // Idle-only: no active session, and makeFakeClient()'s
     // listChangedSubscribers set is empty — the exact Finding 1 shape.
     // With the OLD toolsSyncCache-compared design this would refire every
@@ -1213,18 +1267,16 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     // idle-only server.
     const idle = makeRequestableClient(baseline);
     internals.idleSessions["server-1"] = idle;
-    const invalidate = vi
-      .spyOn(pool, "invalidateServerConnection")
-      .mockResolvedValue();
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // tick 1: seed, no fire
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
 
     idle.client.request = vi
       .fn()
       .mockResolvedValue({ tools: drifted, nextCursor: undefined });
     await internals.sweepToolDefinitions(); // tick 2: the one real change
-    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledTimes(1);
 
     // Tools stay drifted (unchanged from tick 2's observation) for every
     // subsequent tick — no downstream consumer ever touches toolsSyncCache
@@ -1233,7 +1285,7 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
     await internals.sweepToolDefinitions(); // tick 4
     await internals.sweepToolDefinitions(); // tick 5
 
-    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(announce).toHaveBeenCalledTimes(1);
   });
 
   it("(b) baseline independence: a stale/filtered toolsSyncCache entry does not cause the sweep to fire when the listed set is unchanged", async () => {
@@ -1247,14 +1299,14 @@ describe("McpServerPool.sweepToolDefinitions — periodic tools/list drift sweep
 
     const client = makeRequestableClient(baseline);
     internals.activeSessions["session-A"] = { "server-1": client };
-    const invalidate = vi.spyOn(pool, "invalidateServerConnection");
+    const announce = vi.spyOn(internals, "announceToolsChanged");
 
     await internals.sweepToolDefinitions(); // seed
     await internals.sweepToolDefinitions(); // same unfiltered tools again
     await internals.sweepToolDefinitions(); // and again
 
     expect(client.client.request).toHaveBeenCalledTimes(3);
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
     // The shared cache's disagreement is untouched by the sweep — proof
     // it never wrote to or read from toolsSyncCache's stateful surface.
     expect(toolsSyncCache.hasChanged("server-1", baseline)).toBe(true);

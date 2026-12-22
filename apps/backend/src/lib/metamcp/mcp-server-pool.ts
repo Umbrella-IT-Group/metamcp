@@ -15,7 +15,11 @@ import logger from "@/utils/logger";
 import { mcpServersRepository } from "../../db/repositories/mcp-servers.repo";
 import { configService } from "../config.service";
 import { backendErrorForLogging } from "./backend-auth-rejection";
-import { ConnectedClient, connectMetaMcpClient } from "./client";
+import {
+  ConnectedClient,
+  connectMetaMcpClient,
+  ListChangedSubscriber,
+} from "./client";
 import { scrubConnectFailureReason } from "./connect-failure-reason";
 import {
   collectToolsListPages,
@@ -237,7 +241,7 @@ export class McpServerPool {
   // observed for each serverUuid. Deliberately independent of
   // toolsSyncCache's own state (review findings, 2026-07-14):
   //   - An idle-only server has zero listChangedSubscribers, so the
-  //     invalidation fan-out reaches no one and nothing downstream ever
+  //     announcement reaches no one and nothing downstream ever
   //     touches toolsSyncCache. Comparing against that frozen cache would
   //     re-detect the SAME already-handled change every tick, forever.
   //   - Until 2026-10-14 tools.impl.sync overwrote toolsSyncCache with the
@@ -249,7 +253,7 @@ export class McpServerPool {
   //     sweep keeps its own baseline.
   // Owning a separate baseline makes both impossible: always
   // unfiltered-vs-unfiltered, and updating it the moment a change is
-  // observed makes the invalidate fire exactly ONCE per real change.
+  // observed makes the announcement fire exactly ONCE per real change.
   private toolsSweepLastHash: Record<string, string> = {};
 
   // Sweep interval in ms. <= 0 disables the sweep entirely (no timer).
@@ -1796,6 +1800,55 @@ export class McpServerPool {
   }
 
   /**
+   * Call `list_changed` subscribers without waiting for them: they send
+   * upstream notifications, and neither an invalidation nor the sweep should
+   * wait on a client's send. One that throws or rejects never stops the rest.
+   */
+  private fireListChanged(
+    serverUuid: string,
+    subscribers: Iterable<ListChangedSubscriber>,
+  ): void {
+    for (const subscriber of subscribers) {
+      try {
+        Promise.resolve(subscriber()).catch((error) => {
+          logger.warn(
+            `list_changed subscriber threw for server ${serverUuid}:`,
+            error,
+          );
+        });
+      } catch (error) {
+        logger.warn(
+          `list_changed subscriber threw synchronously for server ${serverUuid}:`,
+          error,
+        );
+      }
+    }
+  }
+
+  /**
+   * Tell every session on this server's pooled connections that its tool list
+   * changed, and leave the connections open. Returns how many were told.
+   *
+   * WHY NOT invalidateServerConnection. The change was read over a working
+   * connection, and a connection asks the server for its tools on every
+   * listing, so an open one already serves the new list. Closing them all
+   * only cut the calls running on them, about a minute after every tool
+   * server update. A connection that is really dead is found by the drop
+   * handlers, the health check or the next request, as before.
+   */
+  private announceToolsChanged(serverUuid: string): number {
+    const subscribers = new Set<ListChangedSubscriber>();
+    for (const [client, uuid] of this.physicalClients()) {
+      if (uuid !== serverUuid) continue;
+      for (const subscriber of client.listChangedSubscribers) {
+        subscribers.add(subscriber);
+      }
+    }
+    this.fireListChanged(serverUuid, subscribers);
+    return subscribers.size;
+  }
+
+  /**
    * Drop the pooled backend connection(s) for a given (sessionId, serverUuid).
    *
    * Used when the backend MCP server reports our Mcp-Session-Id is unknown
@@ -1861,25 +1914,7 @@ export class McpServerPool {
       // Clear immediately so the upcoming cleanup() can't double-fire
       // a subscriber that we already invoked here.
       doomed.listChangedSubscribers.clear();
-      for (const subscriber of subscribers) {
-        try {
-          // Don't await — these emit upstream notifications and we
-          // don't want to block the invalidation/cleanup cascade on
-          // upstream-client send latency. The proxy-side handler is
-          // already async and wraps its own errors.
-          Promise.resolve(subscriber()).catch((error) => {
-            logger.warn(
-              `list_changed subscriber threw during invalidation of ${serverUuid}:`,
-              error,
-            );
-          });
-        } catch (error) {
-          logger.warn(
-            `list_changed subscriber threw synchronously during invalidation of ${serverUuid}:`,
-            error,
-          );
-        }
-      }
+      this.fireListChanged(serverUuid, subscribers);
     }
 
     // Now run cleanup. Each cleanup is wrapped so one cleanup failure
@@ -2183,21 +2218,21 @@ export class McpServerPool {
    * its tools over that existing connection and compare the full-definition
    * hash (Track A3's `hashTools`) against the SWEEP's OWN prior observation
    * for that server (`toolsSweepLastHash`) — not `toolsSyncCache`. On a
-   * genuine change, run the SAME invalidation cascade a transport drop uses
-   * (`invalidateServerConnection` → `list_changed` fan-out → consumer
-   * re-list → DB resync). No new propagation mechanism.
+   * genuine change, tell every session on the server's connections
+   * (`announceToolsChanged` → `list_changed` → consumer re-list → DB
+   * resync) and leave the connections open, so no running call is cut.
    *
    * Why the sweep owns its own baseline instead of reading `toolsSyncCache`
    * (review findings, 2026-07-14 — see the field doc on `toolsSweepLastHash`
    * for the full detail): that cache is shared with, and can be silently
    * frozen or overwritten by, the consumer-driven proxy/tools.impl DB-sync
    * path. Comparing against it directly made the sweep either re-fire the
-   * same detected change forever (idle-only servers, whose invalidation
+   * same detected change forever (idle-only servers, whose
    * fan-out reaches no subscribers) or never fire at all (servers where
    * `tools.impl.sync` cached a namespace-FILTERED hash against the sweep's
    * UNFILTERED list). Owning a separate baseline — seeded on first sight,
    * updated on every tick, compared only to its own prior value — makes
-   * both failure modes structurally impossible: the invalidate fires
+   * both failure modes structurally impossible: the announcement fires
    * exactly once per real change, independent of whether anything
    * downstream reacts to it.
    *
@@ -2211,8 +2246,8 @@ export class McpServerPool {
    * (name-only hashing missed exactly that).
    *
    * Guard rails: at most one sweep runs at a time (an overlapping tick is
-   * skipped); a per-server failure (tools/list OR the invalidate cascade)
-   * is logged and never aborts the loop or crashes the timer; we never open
+   * skipped); a per-server failure is logged and never aborts the loop or
+   * crashes the timer; we never open
    * a NEW connection just to sweep — a server with no live connection gets
    * fresh tools at its next connect anyway.
    */
@@ -2261,7 +2296,7 @@ export class McpServerPool {
           const priorHash = this.toolsSweepLastHash[serverUuid];
           // Update on EVERY tick, seed included, so the baseline always
           // reflects what the sweep itself last observed. Doing this before
-          // the invalidate call below is what makes the fan-out exactly-
+          // the announcement below is what makes the fan-out exactly-
           // once per change: the NEXT tick's comparison is against the
           // hash we just observed, not the (possibly still-stale) hash a
           // downstream consumer may or may not have picked up.
@@ -2284,17 +2319,13 @@ export class McpServerPool {
             logger.info(
               `tool definitions changed for ${serverName}, resyncing`,
             );
-            // Fire even when this client has zero listChangedSubscribers
-            // (idle-only server, no consumer currently attached) — it still
-            // primes a fresh connection for whenever a consumer shows up,
-            // and the baseline update above already guarantees this can't
-            // refire on the next tick regardless of whether anyone reacted.
-            await this.invalidateServerConnection("<tools-sweep>", serverUuid);
+            // Told once per change: the baseline update above keeps the next
+            // tick quiet, whether or not anyone was there to be told.
+            this.announceToolsChanged(serverUuid);
           }
         } catch (error) {
-          // A single backend's failure — tools/list OR the invalidate
-          // cascade — must never abort the sweep or crash the interval
-          // callback.
+          // A single backend's failure must never abort the sweep or crash
+          // the interval callback.
           logger.debug(
             `Tool-definition sweep: iteration failed for ${serverUuid}, skipping this tick:`,
             backendErrorForLogging(error),
