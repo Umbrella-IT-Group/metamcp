@@ -31,6 +31,7 @@ import { warnIfGatewayBackendSecretUnset } from "./lib/metamcp/url-guard";
 import { assertVerifiedCallerConfig } from "./lib/metamcp/verified-caller";
 import { logOriginPolicyBootState } from "./lib/origin-policy";
 import { initializeIdleServers, initializeOnStartup } from "./lib/startup";
+import { StopGate } from "./lib/stop-gate";
 import { auditContextMiddleware } from "./middleware/audit-context.middleware";
 import { authSigninRateLimitMiddleware } from "./middleware/auth-signin-rate-limit.middleware";
 import { errorHandler } from "./middleware/error-handler.middleware";
@@ -91,6 +92,9 @@ app.set("case sensitive routing", true);
 // on. See ./middleware/audit-context.middleware for the CF-Connecting-IP
 // trust assumption and for why `trust proxy` is deliberately NOT set with it.
 app.use(auditContextMiddleware);
+
+const stopGate = new StopGate();
+app.use(stopGate.middleware);
 
 // Backslashes, repeated slashes and trailing slashes are answered with a 308
 // before anything routes on the path, and the Host every handler reads is the
@@ -373,6 +377,7 @@ start().catch((err) => {
 
 // Graceful shutdown: clean up MCP server pools on SIGTERM/SIGINT
 const gracefulShutdown = async (signal: string) => {
+  stopGate.close();
   console.log(`${signal} received, cleaning up MCP server pools...`);
   try {
     const { mcpServerPool } = await import("./lib/metamcp");
@@ -396,6 +401,7 @@ const gracefulShutdown = async (signal: string) => {
   } catch (error) {
     console.error("Error during graceful shutdown:", error);
   }
+  await stopGate.answered();
   process.exit(0);
 };
 
