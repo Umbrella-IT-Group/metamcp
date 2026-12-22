@@ -20,22 +20,40 @@
  *
  * Driven as real express middleware against fake req/res, the same way
  * `api-key-disabled-account.test.ts` does it, because the repositories reach
- * `db/index`, which throws without DATABASE_URL.
+ * `db/index`, which throws without DATABASE_URL. The suites from "over HTTP"
+ * down run both middlewares behind a real socket in their production order, so
+ * status, body and headers are what a client receives.
  */
+
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import { DatabaseEndpoint } from "@repo/zod-types";
 import express from "express";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const {
   validateApiKeyMock,
   isDisabledMock,
+  findRoleByIdMock,
+  hasEndpointGrantMock,
   getAccessTokenMock,
   findByNameMock,
   loggerMock,
 } = vi.hoisted(() => ({
   validateApiKeyMock: vi.fn(),
   isDisabledMock: vi.fn(),
+  findRoleByIdMock: vi.fn(),
+  hasEndpointGrantMock: vi.fn(),
   getAccessTokenMock: vi.fn(),
   findByNameMock: vi.fn(),
   loggerMock: {
@@ -55,7 +73,10 @@ vi.mock("../db/repositories/api-keys.repo", () => ({
 }));
 
 vi.mock("../db/repositories/users.repo", () => ({
-  usersRepository: { isDisabled: isDisabledMock },
+  usersRepository: {
+    isDisabled: isDisabledMock,
+    findRoleById: findRoleByIdMock,
+  },
 }));
 
 vi.mock("../db/repositories/oauth.repo", () => ({
@@ -65,12 +86,9 @@ vi.mock("../db/repositories/oauth.repo", () => ({
 // The access-group gate (migration 0033) reaches `access-groups.repo` from
 // `lib/endpoint-access-control`, which puts it on this middleware's module-load
 // import chain and therefore on db/index — same reason oauth.repo is mocked
-// above. Every endpoint in this file has `restricted: false`, so the gate
-// returns before it would ever call this.
+// above. Only the restricted endpoint of the HTTP suites ever reaches it.
 vi.mock("../db/repositories/access-groups.repo", () => ({
-  accessGroupsRepository: {
-    hasEndpointGrant: vi.fn().mockResolvedValue(false),
-  },
+  accessGroupsRepository: { hasEndpointGrant: hasEndpointGrantMock },
 }));
 
 vi.mock("../db/repositories/endpoints.repo", () => ({
@@ -79,10 +97,13 @@ vi.mock("../db/repositories/endpoints.repo", () => ({
 
 const { authenticateApiKey, __resetUnauthenticatedEndpointWarnings } =
   await import("./api-key-oauth.middleware");
-const { createLookupEndpoint, __resetEndpointProbeReporting } = await import(
-  "./lookup-endpoint-middleware"
-);
+const { createLookupEndpoint, lookupEndpoint, __resetEndpointProbeReporting } =
+  await import("./lookup-endpoint-middleware");
+const { auditContextMiddleware } = await import("./audit-context.middleware");
 const { AuthRateLimiter } = await import("../lib/auth-rate-limiter");
+const { __resetEndpointAccessCacheForTesting } = await import(
+  "../lib/endpoint-access-control"
+);
 
 const ENDPOINT_UUID = "11111111-1111-4111-8111-111111111111";
 const API_KEY = "sk_mt_livekey000000";
@@ -540,4 +561,224 @@ describe("endpoint-name probe rate limiting", () => {
       expect(res.statusCode).toBe(401);
     }
   });
+});
+
+/** Every endpoint the HTTP suites know, one per shape of the front door. */
+const REAL_ENDPOINTS = Object.fromEntries(
+  (
+    [
+      ["real-oauth", { enable_api_key_auth: false, enable_oauth: true }],
+      ["real-key", { enable_api_key_auth: true, enable_oauth: false }],
+      ["real-both", { enable_api_key_auth: true, enable_oauth: true }],
+      [
+        "real-restricted",
+        { enable_api_key_auth: true, enable_oauth: true, restricted: true },
+      ],
+    ] as const
+  ).map(([name, auth], index) => [
+    name,
+    makeEndpoint({
+      name,
+      uuid: `1111111${index}-1111-4111-8111-111111111111`,
+      ...auth,
+    }),
+  ]),
+);
+
+const LIVE_TOKEN = "mcp_token_live";
+const EXPIRED_TOKEN = "mcp_token_expired";
+const HOUR_MS = 60 * 60 * 1000;
+
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+let gateway: Server;
+let gatewayUrl: string;
+
+/** One request to `/metamcp/<name>/mcp`, as a client behind `address`. */
+async function call(
+  name: string,
+  headers: Record<string, string> = {},
+  address = `203.0.113.${(ipCounter += 1)}`,
+): Promise<{
+  status: number;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+}> {
+  const response = await fetch(`${gatewayUrl}/metamcp/${name}/mcp`, {
+    method: "POST",
+    headers: { "cf-connecting-ip": address, ...headers },
+  });
+  return {
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+    body: (await response.json()) as Record<string, unknown>,
+  };
+}
+
+beforeAll(async () => {
+  const router = express.Router();
+  router.post(
+    "/:endpoint_name/mcp",
+    lookupEndpoint,
+    authenticateApiKey,
+    (_req, res) => {
+      res.json({ served: true });
+    },
+  );
+  const app = express();
+  app.use(auditContextMiddleware);
+  app.use("/metamcp", router);
+  await new Promise<void>((resolve) => {
+    gateway = app.listen(0, "127.0.0.1", resolve);
+  });
+  gatewayUrl = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => gateway.close(() => resolve()));
+});
+
+/** The healthy database the HTTP suites start from. */
+function seedDatabase(): void {
+  __resetEndpointAccessCacheForTesting();
+  findByNameMock.mockImplementation(
+    async (name: string) => REAL_ENDPOINTS[name],
+  );
+  validateApiKeyMock.mockImplementation(async (key: string) =>
+    key === API_KEY
+      ? { valid: true, user_id: "user-1", key_uuid: "key-1" }
+      : { valid: false },
+  );
+  getAccessTokenMock.mockImplementation(async (token: string) =>
+    token === LIVE_TOKEN || token === EXPIRED_TOKEN
+      ? {
+          user_id: "user-1",
+          client_id: "client-1",
+          family_id: "family-1",
+          scope: "mcp",
+          expires_at: new Date(
+            Date.now() + (token === LIVE_TOKEN ? HOUR_MS : -HOUR_MS),
+          ),
+        }
+      : null,
+  );
+  isDisabledMock.mockResolvedValue(false);
+  findRoleByIdMock.mockResolvedValue("member");
+  hasEndpointGrantMock.mockResolvedValue(true);
+}
+
+describe("over HTTP: a fault of ours is never answered as a bad credential", () => {
+  beforeEach(seedDatabase);
+
+  // A 401 makes a client drop its token or start a sign-in, so a read that
+  // failed has to look like a server fault, whichever read it was.
+  const dbFault = () =>
+    Object.assign(new Error("Failed query: select ... params: digest"), {
+      query: "select ...",
+      params: ["digest"],
+      code: "57P01",
+    });
+
+  it.each([
+    [
+      "token read, OAuth only",
+      "real-oauth",
+      bearer(LIVE_TOKEN),
+      getAccessTokenMock,
+    ],
+    [
+      "token read, both methods",
+      "real-both",
+      bearer(LIVE_TOKEN),
+      getAccessTokenMock,
+    ],
+    [
+      "key read, key only",
+      "real-key",
+      { "x-api-key": API_KEY },
+      validateApiKeyMock,
+    ],
+    [
+      "key read, both methods",
+      "real-both",
+      bearer(API_KEY),
+      validateApiKeyMock,
+    ],
+    [
+      "account read for a token",
+      "real-oauth",
+      bearer(LIVE_TOKEN),
+      isDisabledMock,
+    ],
+    [
+      "account read for a key",
+      "real-key",
+      { "x-api-key": API_KEY },
+      isDisabledMock,
+    ],
+    [
+      "role read for a token",
+      "real-restricted",
+      bearer(LIVE_TOKEN),
+      findRoleByIdMock,
+    ],
+    [
+      "group read for a key",
+      "real-restricted",
+      bearer(API_KEY),
+      hasEndpointGrantMock,
+    ],
+  ])("%s", async (_name, endpoint, headers, failingRead) => {
+    expect((await call(endpoint, headers)).status).toBe(200);
+    __resetEndpointAccessCacheForTesting();
+    failingRead.mockRejectedValue(dbFault());
+
+    const answer = await call(endpoint, headers);
+
+    expect(answer.status).toBe(500);
+    expect(answer.body).toEqual({
+      error: "Internal server error",
+      message: "Failed to validate authentication",
+      timestamp: expect.any(String),
+    });
+    expect(answer.headers).not.toHaveProperty("www-authenticate");
+    expect(loggerMock.error.mock.calls).toEqual([
+      ["Error in authentication middleware:", "Error (code=57P01)"],
+    ]);
+  });
+
+  it("endpoint read", async () => {
+    findByNameMock.mockRejectedValue(dbFault());
+
+    const answer = await call("real-oauth", bearer(LIVE_TOKEN));
+
+    expect(answer.status).toBe(500);
+    expect(answer.body).toMatchObject({
+      error: "Internal server error",
+      message: "Failed to lookup endpoint",
+    });
+    expect(answer.headers).not.toHaveProperty("www-authenticate");
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["real-oauth", "real-both"])(
+    "failed token reads on %s spend no failed-attempt budget",
+    async (endpoint) => {
+      const address = `198.51.100.${(ipCounter += 1)}`;
+      getAccessTokenMock.mockRejectedValue(dbFault());
+      for (let i = 0; i < 25; i += 1) {
+        const answer = await call(endpoint, bearer(LIVE_TOKEN), address);
+        expect(answer.status).toBe(500);
+      }
+
+      seedDatabase();
+      expect((await call(endpoint, bearer(LIVE_TOKEN), address)).status).toBe(
+        200,
+      );
+      // The first bad credential from this address, so inside its budget.
+      expect(
+        (await call(endpoint, bearer("mcp_token_made_up"), address)).status,
+      ).toBe(401);
+    },
+  );
 });

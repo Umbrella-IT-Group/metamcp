@@ -116,6 +116,11 @@ const apiKeysRepository = new ApiKeysRepository();
  *      Accepted for now — it needs a live credential, and the audit rows make
  *      it visible — but it is the thing to bound if disable is ever used on an
  *      account with a busy machine client.
+ *
+ * A failed read is not caught here. It reaches the catch in
+ * `authenticateApiKey`, which answers the 500 a failed key read gets. Calling
+ * it an invalid token would answer 401, and a client that gets a 401 drops its
+ * token or starts a new sign-in for a fault that was ours.
  */
 async function validateOAuthToken(token: string): Promise<{
   valid: boolean;
@@ -125,44 +130,39 @@ async function validateOAuthToken(token: string): Promise<{
   scopes?: string[];
   error?: string;
 }> {
-  try {
-    // Check if this is our MCP OAuth token format
-    if (token.startsWith("mcp_token_")) {
-      const tokenData = await oauthRepository.getAccessToken(token);
+  // Check if this is our MCP OAuth token format
+  if (token.startsWith("mcp_token_")) {
+    const tokenData = await oauthRepository.getAccessToken(token);
 
-      if (!tokenData) {
-        return { valid: false, error: "Token is not active" };
-      }
-
-      if (Date.now() > tokenData.expires_at.getTime()) {
-        return { valid: false, error: "Token is not active" };
-      }
-
-      return {
-        valid: true,
-        user_id: tokenData.user_id,
-        // The client this token was issued to, from the same row. Stamped as
-        // `oauthClientId` by both OAuth branches below.
-        client_id: tokenData.client_id,
-        // The refresh-token family of this token, from the same row. Stamped
-        // as `oauthTokenFamilyId` by both OAuth branches below.
-        family_id: tokenData.family_id,
-        // Fall back to the scope this server grants, not "admin". Nothing
-        // reads `scopes` for an authorization decision today (the gate is
-        // the better-auth session role), but a write-only field that says
-        // "admin" is the exact string a future reader would trust.
-        scopes: tokenData.scope
-          ? tokenData.scope.split(" ")
-          : [GRANTED_OAUTH_SCOPE],
-      };
+    if (!tokenData) {
+      return { valid: false, error: "Token is not active" };
     }
 
-    // Token is not a recognized MCP token format
-    return { valid: false, error: "Unsupported token format" };
-  } catch (error) {
-    logger.error("Error validating OAuth token:", describeDbError(error));
-    return { valid: false, error: "OAuth validation failed" };
+    if (Date.now() > tokenData.expires_at.getTime()) {
+      return { valid: false, error: "Token is not active" };
+    }
+
+    return {
+      valid: true,
+      user_id: tokenData.user_id,
+      // The client this token was issued to, from the same row. Stamped as
+      // `oauthClientId` by both OAuth branches below.
+      client_id: tokenData.client_id,
+      // The refresh-token family of this token, from the same row. Stamped
+      // as `oauthTokenFamilyId` by both OAuth branches below.
+      family_id: tokenData.family_id,
+      // Fall back to the scope this server grants, not "admin". Nothing
+      // reads `scopes` for an authorization decision today (the gate is
+      // the better-auth session role), but a write-only field that says
+      // "admin" is the exact string a future reader would trust.
+      scopes: tokenData.scope
+        ? tokenData.scope.split(" ")
+        : [GRANTED_OAUTH_SCOPE],
+    };
   }
+
+  // Token is not a recognized MCP token format
+  return { valid: false, error: "Unsupported token format" };
 }
 
 /** The shared identity check bound to this plane's users repository. */
