@@ -180,3 +180,41 @@ describe("the full variant", () => {
     expect(impls.update).not.toHaveBeenCalled();
   });
 });
+
+describe("a name a tool name cannot be split back into", () => {
+  const connection = {
+    type: "STREAMABLE_HTTP",
+    url: "https://vendor.internal/mcp",
+  };
+
+  it.each(["a__b", "a_"])(
+    "refuses %s on create and on both updates, saying why",
+    async (name) => {
+      const caller = router().createCaller(admin);
+      const attempts = [
+        () => caller.create({ name, ...connection } as never),
+        () => caller.update({ uuid: UUID, name, ...connection } as never),
+        () => caller.update({ uuid: UUID, metadata_only: true, name } as never),
+      ];
+
+      for (const attempt of attempts) {
+        await expect(attempt()).rejects.toMatchObject({
+          code: "BAD_REQUEST",
+          message: expect.stringContaining(
+            "separates the server from the tool",
+          ),
+        });
+      }
+      expect(impls.create).not.toHaveBeenCalled();
+      expect(impls.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["_a", "a_b", "a-"])("still accepts %s", async (name) => {
+    await expect(
+      router()
+        .createCaller(admin)
+        .create({ name, ...connection } as never),
+    ).resolves.toEqual({ success: true });
+  });
+});

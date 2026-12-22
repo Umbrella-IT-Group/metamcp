@@ -20,8 +20,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   connectGateway,
+  connectHttpBackend,
   type Gateway,
+  type HttpCallFate,
   makeBackend,
+  makeHttpBackend,
   makeHttpRefusingBackend,
 } from "./tool-call-harness.test-util";
 
@@ -100,6 +103,7 @@ vi.mock("./tool-call-warmup", () => ({
   acquireSessionWithBoundedWarmup: vi.fn(async () => undefined),
 }));
 
+import { connectMetaMcpClient } from "./client";
 import { setAuditRecorderForTesting } from "./metamcp-middleware/auditing.functional";
 import { createServer } from "./metamcp-proxy";
 
@@ -168,6 +172,10 @@ describe("what the consumer reads for a replaced backend failure", () => {
 
       expect(error.code).toBe(ErrorCode.InternalError);
       expect(error.message).toContain(sentence);
+      // A 5xx can come after the tool ran; a refusal cannot.
+      expect(error.message.includes("The outcome is unknown")).toBe(
+        status >= 500,
+      );
       expect(error.message).not.toContain(BODY_SECRET);
       // One "MCP error" prefix, as the SDK client adds it to the server's text.
       expect(error.message).not.toMatch(/MCP error -?\d+: MCP error/);
@@ -220,6 +228,69 @@ describe("what the consumer reads for a replaced backend failure", () => {
       success: false,
       error_code: "403",
     });
+  });
+});
+
+describe("a call that may have run is not reported as not reached", () => {
+  async function failingCall(fate: HttpCallFate, stopFirst = false) {
+    const backend = await makeHttpBackend(fate);
+    cleanups.push(() => backend.stop());
+    const session = await connectHttpBackend(connectMetaMcpClient, backend.url);
+    cleanups.push(() => session.cleanup());
+    getSessionMock.mockResolvedValue(session);
+    const gw = await gateway();
+    // Routed by a listing first, so the call is the only request that fails.
+    await gw.consumer.listTools();
+    if (stopFirst) await backend.stop();
+    return { error: await consumerError(gw), calls: backend.calls };
+  }
+
+  it.each([
+    [
+      "closes the connection without answering",
+      "no_answer",
+      ErrorCode.InternalError,
+      { statusClass: "transport" },
+      "The connection to the backend failed during the call.",
+    ],
+    [
+      "cuts its answer stream",
+      "cut_stream",
+      ErrorCode.ConnectionClosed,
+      undefined,
+      "Connection closed.",
+    ],
+    [
+      "answers HTTP 502",
+      "bad_gateway",
+      ErrorCode.InternalError,
+      { statusClass: "5xx" },
+      "The backend failed the request (HTTP 5xx).",
+    ],
+  ] as const)(
+    "says the outcome is unknown when the server %s",
+    async (_label, fate, code, data, sentence) => {
+      const { error, calls } = await failingCall(fate);
+
+      // The tool did reach the server, once.
+      expect(calls).toEqual(["long_job"]);
+      expect(error.code).toBe(code);
+      expect(error.data).toEqual(data);
+      expect(error.message).toContain(sentence);
+      expect(error.message).toContain(
+        "The outcome is unknown: the tool may have applied the change",
+      );
+    },
+  );
+
+  it("does not claim the call may have run when the connection is refused", async () => {
+    const { error, calls } = await failingCall("no_answer", true);
+
+    expect(calls).toEqual([]);
+    expect(error.code).toBe(ErrorCode.InternalError);
+    expect(error.data).toEqual({ statusClass: "transport" });
+    expect(error.message).toContain("could not be reached");
+    expect(error.message).not.toContain("outcome is unknown");
   });
 });
 

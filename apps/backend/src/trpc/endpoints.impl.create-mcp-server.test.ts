@@ -166,6 +166,19 @@ describe("endpoints.create — companion MCP server", () => {
     });
   });
 
+  it("creates no server, and mints no key, for a name that could not be listed", async () => {
+    const result = await endpointsImplementations.create(
+      createInput({ name: "team__reporting" }),
+      USER_ID,
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.warning).toContain("companion MCP server was not");
+    expect(result.warning).toContain("contains the tool-name separator");
+    expect(apiKeyCreateMock).not.toHaveBeenCalled();
+    expect(mcpServersRepositoryMock.create).not.toHaveBeenCalled();
+  });
+
   it("creates NO MCP server when the bearer-token mint fails, and says so in the response", async () => {
     apiKeyCreateMock.mockRejectedValue(new Error("unique constraint"));
 

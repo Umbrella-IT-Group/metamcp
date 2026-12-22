@@ -21,8 +21,9 @@ import {
   vi,
 } from "vitest";
 
-const { executed } = vi.hoisted(() => ({
+const { executed, listTools } = vi.hoisted(() => ({
   executed: [] as Array<{ endpointName: string; args: unknown }>,
+  listTools: vi.fn(async () => ({ tools: [] as unknown[] })),
 }));
 
 vi.mock("@/utils/logger", () => ({
@@ -68,13 +69,21 @@ vi.mock("./tool-execution", () => ({
   },
 }));
 
-vi.mock("./handlers", () => ({ createMiddlewareEnabledHandlers: vi.fn() }));
-vi.mock("./schema-generator", () => ({ generateOpenApiSchema: vi.fn() }));
+vi.mock("./handlers", () => ({
+  createMiddlewareEnabledHandlers: () => ({
+    handlerContext: {},
+    listToolsWithMiddleware: listTools,
+  }),
+}));
+vi.mock("./schema-generator", () => ({
+  generateOpenApiSchema: async () => ({ openapi: "3.1.0" }),
+}));
 vi.mock("../../../lib/metamcp/metamcp-server-pool", () => ({
-  metaMcpServerPool: {},
+  metaMcpServerPool: { getOpenApiServer: async () => ({}) },
 }));
 
 import openApiRouter from "./routes";
+import { ListingUnavailableError } from "./types";
 
 let toolUrl: string;
 let server: ReturnType<express.Express["listen"]>;
@@ -88,6 +97,9 @@ const post = (headers: Record<string, string> = {}) =>
 
 const get = (headers: Record<string, string> = {}) =>
   fetch(toolUrl, { headers });
+
+const head = (url: string, headers: Record<string, string> = {}) =>
+  fetch(url, { method: "HEAD", headers });
 
 beforeAll(async () => {
   const app = express();
@@ -119,9 +131,57 @@ describe("OpenAPI bridge tool execution routes", () => {
     expect(executed).toEqual([{ endpointName: "bridge", args: {} }]);
   });
 
+  it("HEAD is refused with the methods allowed and runs nothing", async () => {
+    const response = await head(toolUrl);
+    expect(response.status).toBe(405);
+    expect(response.headers.get("allow")).toBe("GET, POST");
+    expect(executed).toEqual([]);
+  });
+
+  it("HEAD without credentials gets the authentication answer", async () => {
+    expect((await head(toolUrl, { "x-test-refuse": "1" })).status).toBe(401);
+    expect(executed).toEqual([]);
+  });
+
+  it("HEAD on the schema answers as its GET does", async () => {
+    const url = toolUrl.replace("writer__write", "openapi.json");
+    expect((await fetch(url)).status).toBe(200);
+    expect((await head(url)).status).toBe(200);
+  });
+
   it("a request authentication refuses never reaches tool execution", async () => {
     expect((await post({ "x-test-refuse": "1" })).status).toBe(401);
     expect((await get({ "x-test-refuse": "1" })).status).toBe(401);
     expect(executed).toEqual([]);
+  });
+});
+
+describe("OpenAPI bridge: openapi.json when nothing could be listed", () => {
+  const schema = () => fetch(toolUrl.replace("writer__write", "openapi.json"));
+
+  it("answers as the bridge does for an unavailable backend", async () => {
+    listTools.mockImplementationOnce(async () => {
+      throw new ListingUnavailableError('Could not list "writer".', ["writer"]);
+    });
+    const response = await schema();
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      error: "Backend unavailable",
+      message: 'Could not list "writer".',
+      retryable: true,
+      timestamp: expect.any(String),
+    });
+  });
+
+  it("still answers 500 for any other failure", async () => {
+    listTools.mockImplementationOnce(async () => {
+      throw new Error("schema generation broke");
+    });
+    const response = await schema();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      error: "Internal server error",
+      message: "Failed to generate OpenAPI schema",
+    });
   });
 });

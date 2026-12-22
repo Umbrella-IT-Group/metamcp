@@ -44,6 +44,20 @@ export function parseToolName(toolName: string): ParsedToolName | null {
 }
 
 /**
+ * Why a sanitized server name cannot serve as a tool-name prefix, or undefined
+ * when it can. The first "__" of a full name ends the server part, so a prefix
+ * holding one, or ending in "_" ("a_" + "__x" splits after "a"), is read back
+ * as another server.
+ */
+export function serverPrefixDefect(prefix: string): string | undefined {
+  if (prefix.includes("__")) return "contains the tool-name separator";
+  if (prefix.endsWith("_")) {
+    return "ends in an underscore, which runs into the tool-name separator";
+  }
+  return undefined;
+}
+
+/**
  * Create a tool name from server prefix and tool name
  *
  * @param serverName - Server prefix (can be nested like "Parent__Child")

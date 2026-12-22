@@ -18,7 +18,6 @@ import {
   describeListingFailure,
   describeListingLabel,
   NO_SESSION_CAUSE,
-  SEPARATOR_CAUSE,
   UNSUPPORTED_TYPE_CAUSE,
 } from "../../../lib/metamcp/audit-listing-log";
 import {
@@ -27,6 +26,7 @@ import {
   classifyBackendAuthRejection,
 } from "../../../lib/metamcp/backend-auth-rejection";
 import { CallerContext } from "../../../lib/metamcp/caller-context";
+import { noteToolCallSendFailure } from "../../../lib/metamcp/caller-facing-error";
 import {
   getMcpServers,
   getNamespaceListingServers,
@@ -74,8 +74,10 @@ import {
   progressPassthroughEnabled,
 } from "../../../lib/metamcp/tool-call-extra";
 import { routeUnmappedToolCall } from "../../../lib/metamcp/tool-call-routing";
+import { serverPrefixDefect } from "../../../lib/metamcp/tool-name-parser";
 import { sortToolsByName } from "../../../lib/metamcp/tool-order";
 import { sanitizeName } from "../../../lib/metamcp/utils";
+import { ListingUnavailableError } from "./types";
 
 async function readOpenApiRequestOptions(
   operation: "Tools-list" | "Tool-call",
@@ -123,11 +125,10 @@ export const createOriginalListToolsHandler = (
     if (!audit) logger.error(...line);
   };
   return async (request, context) => {
-    // On a database error an openapi.json reader is served what the reachable
-    // servers list, which is nothing, as it always has been. An audit listing
-    // throws instead: the refresher reports it and keeps the count-only
-    // args_shape, which is better than an empty snapshot replacing the real
-    // one.
+    // A database error fails the listing: an empty schema would tell a reader
+    // the namespace has no tools. An audit listing throws the raw error: the
+    // refresher reports it and keeps the count-only args_shape, which is better
+    // than an empty snapshot replacing the real one.
     let listing: NamespaceListingServers;
     try {
       listing = await getNamespaceListingServers(
@@ -140,7 +141,11 @@ export const createOriginalListToolsHandler = (
         `OpenAPI bridge: could not read the servers of namespace ${context.namespaceUuid} for tools/list:`,
         describeDbError(error),
       );
-      listing = { routable: {}, unsupported: {} };
+      throw new ListingUnavailableError(
+        "The servers of this namespace could not be read: no tools were listed, which is not the same as an empty tool list. Retry shortly.",
+        [],
+        "namespace_lookup_failed",
+      );
     }
     const serverParams = listing.routable;
     // An audit listing's cause for each server it could not list, one INFO
@@ -167,6 +172,17 @@ export const createOriginalListToolsHandler = (
     // degradation was invisible to the Grafana rule that greps
     // "DEGRADED for namespace".
     const failedServers: string[] = [];
+    // The ones left out for their name. They are in the DEGRADED line, but no
+    // retry makes one listable, so they never turn a listing into an error.
+    const misnamedServers = new Set<string>();
+    const skipUnroutableName = (uuid: string, name: string, why: string) => {
+      reportFailure(
+        `Cannot list tools for server ${uuid}: name ${JSON.stringify(name)} ${why}`,
+      );
+      noteAuditSkip(name || uuid, () => `the server name ${why}`);
+      failedServers.push(name || uuid);
+      misnamedServers.add(name || uuid);
+    };
     const allServerEntries = Object.entries(serverParams);
     const auditServerPrefixes = new Map<string, string | undefined>();
     if (audit) {
@@ -187,6 +203,15 @@ export const createOriginalListToolsHandler = (
 
     const listingOutcomes = await Promise.allSettled(
       allServerEntries.map(async ([mcpServerUuid, params]) => {
+        // Judged before connecting, as on the MCP listing: a misnamed server
+        // that is down is misnamed, not one a retry would bring back.
+        const storedDefect = params.name
+          ? serverPrefixDefect(sanitizeName(params.name))
+          : undefined;
+        if (params.name && storedDefect) {
+          skipUnroutableName(mcpServerUuid, params.name, storedDefect);
+          return;
+        }
         const session = await mcpServerPool.getSession(
           context.sessionId,
           mcpServerUuid,
@@ -214,12 +239,9 @@ export const createOriginalListToolsHandler = (
 
         // This prefix must round-trip through the first-'__' call parser,
         // otherwise curation would judge a different server and backend name.
-        if (sanitizeName(serverName).includes("__")) {
-          reportFailure(
-            `Cannot list tools for server ${mcpServerUuid}: name ${JSON.stringify(serverName)} contains the tool-name separator`,
-          );
-          noteAuditSkip(serverName || mcpServerUuid, () => SEPARATOR_CAUSE);
-          failedServers.push(serverName || mcpServerUuid);
+        const nameDefect = serverPrefixDefect(sanitizeName(serverName));
+        if (nameDefect) {
+          skipUnroutableName(mcpServerUuid, serverName, nameDefect);
           return;
         }
 
@@ -371,9 +393,13 @@ export const createOriginalListToolsHandler = (
     }
 
     if (failedServers.length > 0) {
-      // An empty schema would tell readers to discard every operation after
-      // an upgrade that left the namespace's servers on an unsupported type.
-      const refuseEmpty = allTools.length === 0 && unsupported.length > 0;
+      // Nothing listed while a server could not be used is an error, as on the
+      // MCP listing: an empty schema would tell readers to discard every
+      // operation during an outage. A partial listing is still served.
+      const unreachable = failedServers.filter(
+        (name) => !misnamedServers.has(name),
+      );
+      const refuseEmpty = allTools.length === 0 && unreachable.length > 0;
       const outcome = refuseEmpty
         ? "refusing to publish an empty schema"
         : `returning ${allTools.length} tools`;
@@ -384,10 +410,17 @@ export const createOriginalListToolsHandler = (
         `tools/list DEGRADED for namespace ${context.namespaceUuid} (OpenAPI bridge): ${failedServers.length}/${allServerEntries.length + unsupported.length} backend server(s) failed (${failedServers.join(", ")}); ${outcome}`,
       );
       if (refuseEmpty) {
-        throw new McpError(
-          ErrorCode.InternalError,
-          "No tools could be listed because a mounted server uses an unsupported connection type.",
-          { code: "backend_unavailable", servers: failedServers },
+        const unsupportedNames = new Set(
+          unsupported.map(({ uuid, name }) => name || uuid),
+        );
+        const described = unreachable.map((name) =>
+          unsupportedNames.has(name)
+            ? `${JSON.stringify(name)} (its connection type is no longer supported)`
+            : JSON.stringify(name),
+        );
+        throw new ListingUnavailableError(
+          `Could not list ${described.join(", ")}: no tools were listed, which is not the same as an empty tool list. Retry shortly.`,
+          unreachable,
         );
       }
     }
@@ -578,6 +611,7 @@ export const createOriginalCallToolHandler = (): CallToolHandler => {
         );
       } catch (error) {
         if (cancelOn) cancelAfterTotalTimeout(error, abortController);
+        noteToolCallSendFailure(error);
         throw error;
       }
     };

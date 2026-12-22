@@ -134,16 +134,23 @@ describe.each(GETTERS)("OpenAPI configuration failure in %s", (getter) => {
     async (auditListing) => {
       vi.mocked(configService[getter]).mockRejectedValueOnce(failedRead());
 
-      const result = await createOriginalListToolsHandler(false, {
+      // A served listing with nothing in it is refused; the audit one returns.
+      const result: unknown = await createOriginalListToolsHandler(false, {
         audit: auditListing,
       })(
         { method: "tools/list", params: {} },
         { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
-      );
+      ).catch((error: unknown) => error);
 
-      expect(result.tools).toEqual([]);
+      expect(result).toMatchObject(
+        auditListing
+          ? { tools: [] }
+          : { data: { code: "backend_unavailable" } },
+      );
       expect(request).not.toHaveBeenCalled();
       expectSafe(result);
+      // An error's message is not serialized by JSON.stringify.
+      expectSafe(String(result));
       expectSafe(loggedText());
       expect(loggedText()).toContain("DrizzleQueryError");
       expect(loggedText()).toContain("23514");

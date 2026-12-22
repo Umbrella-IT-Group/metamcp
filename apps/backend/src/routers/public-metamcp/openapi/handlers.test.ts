@@ -418,12 +418,22 @@ describe("OpenAPI bridge — tools/list DEGRADED tripwire", () => {
     getSessionMock.mockResolvedValue(null);
 
     const handler = createOriginalListToolsHandler();
-    const result = await handler(
-      { method: "tools/list", params: {} },
-      { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
-    );
+    await expect(
+      handler(
+        { method: "tools/list", params: {} },
+        { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
+      ),
+    ).rejects.toMatchObject({
+      code: ErrorCode.InternalError,
+      message:
+        'Could not list "autotask": no tools were listed, which is not the same as an empty tool list. Retry shortly.',
+      data: {
+        code: "backend_unavailable",
+        servers: ["autotask"],
+        retryable: true,
+      },
+    });
 
-    expect(result.tools).toEqual([]);
     const messages = loggerErrorMock.mock.calls.map((c) => String(c[0]));
     expect(
       messages.some((m) => m.includes("No session for server autotask")),
@@ -431,7 +441,7 @@ describe("OpenAPI bridge — tools/list DEGRADED tripwire", () => {
     expect(
       messages.some((m) =>
         m.includes(
-          "tools/list DEGRADED for namespace ns-1 (OpenAPI bridge): 1/1 backend server(s) failed (autotask); returning 0 tools",
+          "tools/list DEGRADED for namespace ns-1 (OpenAPI bridge): 1/1 backend server(s) failed (autotask); refusing to publish an empty schema",
         ),
       ),
     ).toBe(true);
@@ -444,12 +454,13 @@ describe("OpenAPI bridge — tools/list DEGRADED tripwire", () => {
     getSessionMock.mockResolvedValue(broken);
 
     const handler = createOriginalListToolsHandler();
-    const result = await handler(
-      { method: "tools/list", params: {} },
-      { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
-    );
+    await expect(
+      handler(
+        { method: "tools/list", params: {} },
+        { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
+      ),
+    ).rejects.toMatchObject({ data: { servers: ["autotask"] } });
 
-    expect(result.tools).toEqual([]);
     const messages = loggerErrorMock.mock.calls.map((c) => String(c[0]));
     expect(
       messages.some((m) =>
@@ -532,18 +543,19 @@ describe("OpenAPI bridge — tools/list DEGRADED tripwire", () => {
       );
     });
 
-    it("names a lone rejected server in the DEGRADED line, and the response is unchanged", async () => {
+    it("names a lone rejected server in the DEGRADED line, and refuses the empty listing", async () => {
       getSessionMock.mockRejectedValue(new Error("pool refused"));
 
-      const result = await createOriginalListToolsHandler()(
-        { method: "tools/list", params: {} },
-        { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
-      );
+      await expect(
+        createOriginalListToolsHandler()(
+          { method: "tools/list", params: {} },
+          { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
+        ),
+      ).rejects.toMatchObject({ data: { servers: ["autotask"] } });
 
-      expect(result).toEqual({ tools: [] });
       const messages = loggerErrorMock.mock.calls.map((c) => String(c[0]));
       expect(messages).toContain(
-        "tools/list DEGRADED for namespace ns-1 (OpenAPI bridge): 1/1 backend server(s) failed (autotask); returning 0 tools",
+        "tools/list DEGRADED for namespace ns-1 (OpenAPI bridge): 1/1 backend server(s) failed (autotask); refusing to publish an empty schema",
       );
       expect(loggerInfoMock).not.toHaveBeenCalled();
       expect(loggerWarnMock).not.toHaveBeenCalled();
@@ -559,10 +571,12 @@ describe("OpenAPI bridge — tools/list DEGRADED tripwire", () => {
     spy.mockClear();
     const handler = createOriginalListToolsHandler();
     const list = () =>
-      handler(
-        { method: "tools/list", params: {} },
-        { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
-      );
+      expect(
+        handler(
+          { method: "tools/list", params: {} },
+          { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
+        ),
+      ).rejects.toMatchObject({ data: { code: "backend_unavailable" } });
 
     getSessionMock.mockResolvedValue(null);
     await list();
@@ -802,10 +816,12 @@ describe("OpenAPI bridge: argument shape for callers that never list (n8n)", () 
   it("a served listing writes no audit cause line", async () => {
     getSessionMock.mockRejectedValue(new Error("pool refused"));
 
-    await createOriginalListToolsHandler()(
-      { method: "tools/list", params: {} },
-      { namespaceUuid: "ns-a", sessionId: "openapi_ns-a" },
-    );
+    await expect(
+      createOriginalListToolsHandler()(
+        { method: "tools/list", params: {} },
+        { namespaceUuid: "ns-a", sessionId: "openapi_ns-a" },
+      ),
+    ).rejects.toMatchObject({ data: { code: "backend_unavailable" } });
 
     expect(auditCauses()).toEqual([]);
   });
@@ -870,6 +886,90 @@ describe("OpenAPI bridge: argument shape for callers that never list (n8n)", () 
       ).length;
     expect(listingsOn(first)).toBe(1);
     expect(listingsOn(second)).toBe(1);
+  });
+});
+
+describe("OpenAPI bridge: which empty listings are answered as empty", () => {
+  const list = () =>
+    createOriginalListToolsHandler()(
+      { method: "tools/list", params: {} },
+      { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
+    );
+  const lists = (tools: unknown[]) =>
+    makeFakeSession(vi.fn().mockResolvedValue({ tools }));
+
+  beforeEach(() => {
+    getSessionMock.mockReset();
+    loggerErrorMock.mockReset();
+  });
+
+  it("answers empty when the servers answer and have no tools", async () => {
+    getSessionMock.mockResolvedValue(lists([]));
+    await expect(list()).resolves.toEqual({ tools: [] });
+  });
+
+  it("answers empty when the namespace mounts nothing", async () => {
+    vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+      routable: {},
+      unsupported: {},
+    });
+    await expect(list()).resolves.toEqual({ tools: [] });
+  });
+
+  it.each([
+    ["a__b", "contains the tool-name separator"],
+    ["a_", "ends in an underscore, which runs into the tool-name separator"],
+  ])(
+    "answers empty when the only server left out is named %s, which no retry fixes",
+    async (name, why) => {
+      vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+        routable: { "server-separator": { name } },
+        unsupported: {},
+      } as never);
+      getSessionMock.mockResolvedValue(null);
+
+      await expect(list()).resolves.toEqual({ tools: [] });
+
+      expect(getSessionMock).not.toHaveBeenCalled();
+      expect(loggerErrorMock).toHaveBeenCalledWith(
+        `Cannot list tools for server server-separator: name "${name}" ${why}`,
+      );
+    },
+  );
+
+  it("does not publish the tools of a name that ends in an underscore", async () => {
+    // "a_" + "__x" reads back as server "a", tool "_x".
+    vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+      routable: {
+        "server-autotask": { name: "autotask" },
+        "server-trailing": { name: "a_" },
+      },
+      unsupported: {},
+    } as never);
+    getSessionMock.mockResolvedValue(
+      lists([{ name: "x", inputSchema: { type: "object" } }]),
+    );
+
+    const result = await list();
+
+    expect(result.tools.map((t) => t.name)).toEqual(["autotask__x"]);
+  });
+
+  it("refuses when one server is down and the others list nothing", async () => {
+    vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+      routable: {
+        "server-autotask": { name: "autotask" },
+        "server-other": { name: "other" },
+      },
+      unsupported: {},
+    } as never);
+    getSessionMock.mockImplementation(async (_sid: string, uuid: string) =>
+      uuid === "server-other" ? null : lists([]),
+    );
+
+    await expect(list()).rejects.toMatchObject({
+      data: { code: "backend_unavailable", servers: ["other"] },
+    });
   });
 });
 
@@ -1028,9 +1128,16 @@ describe("OpenAPI bridge: the namespace's servers cannot be read", () => {
     await expect(list(true)).rejects.toThrow("connection terminated");
   });
 
-  it("logs the failed read for a served listing", async () => {
+  it("logs the failed read for a served listing, and refuses an empty one", async () => {
     failRead();
-    await expect(list(false)).resolves.toEqual({ tools: [] });
+    await expect(list(false)).rejects.toMatchObject({
+      data: {
+        code: "backend_unavailable",
+        reason: "namespace_lookup_failed",
+        servers: [],
+        retryable: true,
+      },
+    });
     expect(loggerErrorMock).toHaveBeenCalledTimes(1);
     expect(String(loggerErrorMock.mock.calls[0][0])).toContain(
       "could not read the servers of namespace ns-1",

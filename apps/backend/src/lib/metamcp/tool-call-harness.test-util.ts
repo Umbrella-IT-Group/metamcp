@@ -7,6 +7,9 @@
  * runs for real on both hops. The caller's test file owns the `vi.mock`
  * calls (they are hoisted per file) and passes `createServer` in.
  */
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -21,6 +24,7 @@ import {
   type ServerNotification,
   type ServerRequest,
 } from "@modelcontextprotocol/sdk/types.js";
+import type { ServerParameters } from "@repo/zod-types";
 
 import type { ConnectedClient } from "./client";
 
@@ -277,4 +281,124 @@ export async function makeHttpRefusingBackend(
     requests,
     close: () => client.close(),
   };
+}
+
+/** What the HTTP backend below does with a tools/call once it has read it. */
+export type HttpCallFate =
+  /** Closes the socket without an answer. */
+  | "no_answer"
+  /** Starts the answer stream, then closes the socket. */
+  | "cut_stream"
+  /** Answers HTTP 502. */
+  | "bad_gateway";
+
+/**
+ * A tool server on a real loopback socket, so the failures a caller hears
+ * about are the ones the real SDK transport and network stack raise. Every
+ * answer closes its connection, so after `stop` the next request is refused
+ * rather than written to a dead socket.
+ */
+export async function makeHttpBackend(fate: HttpCallFate): Promise<{
+  url: string;
+  /** The tool names of every tools/call that reached the server. */
+  calls: string[];
+  stop: () => Promise<void>;
+}> {
+  const calls: string[] = [];
+  const server = createHttpServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      res.setHeader("connection", "close");
+      if (req.method !== "POST") {
+        res.writeHead(405).end();
+        return;
+      }
+      const message = JSON.parse(body) as {
+        id?: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (message.id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      if (message.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "ninja", version: "1" },
+            },
+          }),
+        );
+        return;
+      }
+      if (message.method === "tools/list") {
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              tools: [{ name: "long_job", inputSchema: { type: "object" } }],
+            },
+          }),
+        );
+        return;
+      }
+      calls.push(message.params?.name ?? "");
+      if (fate === "no_answer") {
+        req.socket.destroy();
+      } else if (fate === "cut_stream") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(": working\n\n", () => setImmediate(() => res.destroy()));
+      } else {
+        res.writeHead(502).end("upstream-body-text");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  let stopped: Promise<void> | undefined;
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    calls,
+    stop: () =>
+      (stopped ??= new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      })),
+  };
+}
+
+/**
+ * The gateway's own connection to `url`: the test passes
+ * `connectMetaMcpClient` in. A transport drop closes the connection, which is
+ * what the pool does with one (and what fails a call whose stream was cut).
+ */
+export async function connectHttpBackend(
+  connect: (
+    params: ServerParameters,
+    onTransportDrop: () => void,
+  ) => Promise<ConnectedClient | undefined>,
+  url: string,
+): Promise<ConnectedClient> {
+  const session: ConnectedClient | undefined = await connect(
+    {
+      uuid: "server-http",
+      name: "ninja",
+      description: "",
+      type: "STREAMABLE_HTTP",
+      url,
+      created_at: new Date().toISOString(),
+      status: "active",
+      headers: {},
+    },
+    () => void session?.cleanup().catch(() => undefined),
+  );
+  if (!session) throw new Error(`could not connect to ${url}`);
+  return session;
 }

@@ -350,12 +350,19 @@ describe("OpenAPI bridge refused listing logs", () => {
       );
       logs.forEach((fn) => fn.mockClear());
 
-      const result = await createOriginalListToolsHandler(false, { audit })(
+      const listing = createOriginalListToolsHandler(false, { audit })(
         { method: "tools/list", params: {} },
         context,
       );
 
-      expect(result.tools).toEqual([]);
+      // A served listing with nothing in it is refused; the audit one returns.
+      if (audit) {
+        await expect(listing).resolves.toEqual({ tools: [] });
+      } else {
+        await expect(listing).rejects.toMatchObject({
+          data: { code: "backend_unavailable" },
+        });
+      }
       const messages = inspect(
         logs.flatMap((fn) => fn.mock.calls),
         { depth: null },
@@ -381,12 +388,13 @@ describe("OpenAPI bridge does not recover a refused listing", () => {
       );
       logs.forEach((fn) => fn.mockClear());
 
-      const result = await createOriginalListToolsHandler()(
-        { method: "tools/list", params: {} },
-        context,
-      );
+      await expect(
+        createOriginalListToolsHandler()(
+          { method: "tools/list", params: {} },
+          context,
+        ),
+      ).rejects.toMatchObject({ data: { code: "backend_unavailable" } });
 
-      expect(result.tools).toEqual([]);
       expect(made.requests).toEqual(["tools/list"]);
       expect(getSessionMock).toHaveBeenCalledTimes(1);
       expect(mcpServerPool.invalidateServerConnection).not.toHaveBeenCalled();
