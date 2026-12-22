@@ -8,6 +8,8 @@ import path from "node:path";
 
 import express from "express";
 
+import logger from "@/utils/logger";
+
 import { documentHandler, renderDocument } from "./document";
 import { serveStaticFiles } from "./static";
 
@@ -21,20 +23,33 @@ export interface WebRouterOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-/** Throws when the app has not been built. */
+/**
+ * In production a missing build throws: the gateway would otherwise run with
+ * no way to sign in. Elsewhere the development server serves the app, so the
+ * router is left empty.
+ */
 export function createWebRouter({
   frontendDir,
   hasSession,
   env = process.env,
 }: WebRouterOptions): express.Router {
   const production = env.NODE_ENV === "production";
-  const template = readFileSync(
-    path.join(frontendDir, "dist", "index.html"),
-    "utf8",
-  );
   // Its own router, so it needs the setting itself: page and file paths answer
   // only as they are written.
   const router = express.Router({ caseSensitive: true });
+  const index = path.join(frontendDir, "dist", "index.html");
+  let template: string;
+  try {
+    template = readFileSync(index, "utf8");
+  } catch (error) {
+    if (production || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+    logger.warn(
+      `The web app is not built (${index} is missing), so this process serves no pages.`,
+    );
+    return router;
+  }
   router.use(
     documentHandler({
       html: renderDocument(template, env),

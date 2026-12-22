@@ -47,10 +47,9 @@ export function resolveBrandText(
  * Serving a custom image: mount it into the container under
  * `apps/frontend/public/branding/` and point this var at the resulting path
  * (`/branding/<file>`). It has to be under `/branding`: that prefix is served
- * before anyone has signed in, and a logo served from anywhere else would be
- * redirected to a locale page and fail to load. Next enumerates `public/` once
- * at server start, so the file must be present before the container starts (a
- * restart, never a rebuild).
+ * before anyone has signed in, and nothing else under public/ is served unless
+ * the server names it. The file is read when it is asked for, so it needs no
+ * rebuild.
  */
 export function resolveLogoPath(raw: string | undefined | null): string {
   const trimmed = (raw ?? "").trim();

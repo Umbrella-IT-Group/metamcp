@@ -8,8 +8,8 @@ MetaMCP is an aggregator and gateway for the Model Context Protocol (MCP). An ad
 
 The repository is a TypeScript pnpm workspace:
 
-- `apps/backend`: the Express 5 gateway (port 12009). It serves the MCP endpoints, the OAuth 2.1 authorization server for MCP clients, the management API (tRPC), the better-auth sign-in routes, an admin-only proxy used by the Inspector page, and a Microsoft 365 per-user token broker. State is in PostgreSQL through Drizzle.
-- `apps/frontend`: the Next.js management UI (port 12008). It proxies the backend's public paths through rewrites and enforces a nonce-based Content-Security-Policy in middleware.
+- `apps/backend`: the Express 5 gateway, one process listening on port 12008. It serves the MCP endpoints, the OAuth 2.1 authorization server for MCP clients, the management API (tRPC), the better-auth sign-in routes, an admin-only proxy used by the Inspector page, and a Microsoft 365 per-user token broker. State is in PostgreSQL through Drizzle.
+- `apps/frontend`: the management UI, a single page app built into static files with Vite. The backend serves them (`apps/backend/src/web/`): it decides which paths are pages, sends visitors without a session to the sign-in page, and sets a Content-Security-Policy that allows scripts from its own origin only.
 - `packages/trpc` and `packages/zod-types`: the shared tRPC router definitions, role gates and request schemas.
 
 The `umbrella` branch is a hardened downstream of `metatool-ai/metamcp` (`main`). It adds role-based access control, hashed API keys, an OAuth consent and client-approval flow, fail-closed defaults, an append-only audit log, rate limiting, SSRF and CORS policy, and other changes listed under "What the fork hardened".
@@ -77,7 +77,7 @@ Rank by how directly an anonymous or low-privilege caller can reach them.
 7. `apps/backend/src/routers/m365.ts`, `lib/m365/`: the per-user token broker.
 8. `apps/backend/src/db/`: migrations, repositories, raw SQL and constraints.
 
-Less important, still in scope: `apps/frontend` (the UI, middleware and its CSP), logging and audit code, the container and compose files in this repository.
+Less important, still in scope: `apps/frontend` (the UI), `apps/backend/src/web/` (its pages and their CSP), logging and audit code, the container and compose files in this repository.
 
 ## How to exercise it
 
@@ -92,7 +92,7 @@ pnpm -C apps/backend test:integration   # the Postgres-backed suites
 pnpm -C apps/frontend test
 ```
 
-To run the gateway on port 12009, set `DATABASE_URL`, `APP_URL`, `NEXT_PUBLIC_APP_URL`, a random `BETTER_AUTH_SECRET`, an administrator through `BOOTSTRAP_USER_EMAIL`, `BOOTSTRAP_USER_PASSWORD` and `METAMCP_ADMIN_EMAIL` (the same address), then run `pnpm -C apps/backend start`. Sign in with `POST /api/auth/sign-in/email` and an `Origin` header equal to `APP_URL`. Variables are documented in `example.env`. Every hardening above has a test that pins it, so `apps/backend/src/**/*.test.ts` is the best map of intended behaviour, and a test that should fail after you change a guard is a useful signal. Credentials in tests, fixtures and `example.env` are placeholders.
+To run the gateway on port 12008, set `DATABASE_URL`, `APP_URL`, `NEXT_PUBLIC_APP_URL`, a random `BETTER_AUTH_SECRET`, an administrator through `BOOTSTRAP_USER_EMAIL`, `BOOTSTRAP_USER_PASSWORD` and `METAMCP_ADMIN_EMAIL` (the same address), then run `pnpm -C apps/backend start`. Sign in with `POST /api/auth/sign-in/email` and an `Origin` header equal to `APP_URL`. Variables are documented in `example.env`. Every hardening above has a test that pins it, so `apps/backend/src/**/*.test.ts` is the best map of intended behaviour, and a test that should fail after you change a guard is a useful signal. Credentials in tests, fixtures and `example.env` are placeholders.
 
 ## How we rate severity
 

@@ -101,3 +101,15 @@ export function classifyPage(path: string): Page | null {
   if (!page) return null;
   return { kind: "add-locale", to: bare === "/" ? prefix : `${prefix}${bare}` };
 }
+
+/**
+ * The only settings the browser is given. The server writes them into the
+ * document; in development the Vite server does.
+ */
+export const BROWSER_SETTINGS = [
+  "NEXT_PUBLIC_APP_URL",
+  "NEXT_PUBLIC_BRANDING_PRODUCT_NAME",
+  "NEXT_PUBLIC_BRANDING_ORG_NAME",
+  "NEXT_PUBLIC_BRANDING_LOGO_PATH",
+  "NEXT_PUBLIC_BRANDING_DESCRIPTION",
+] as const;

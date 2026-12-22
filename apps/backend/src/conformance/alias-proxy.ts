@@ -42,7 +42,7 @@ const HOP_BY_HOP = [
 ];
 
 export interface AliasProxyOptions {
-  /** Full URL of the gateway's MCP endpoint, e.g. http://127.0.0.1:12009/metamcp/ns/mcp */
+  /** Full URL of the gateway's MCP endpoint, e.g. http://127.0.0.1:12008/metamcp/ns/mcp */
   upstream: string;
   apiKey: string;
   prefix: string;

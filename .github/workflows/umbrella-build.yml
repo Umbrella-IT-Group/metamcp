@@ -10,9 +10,10 @@ name: Umbrella — Build & Push (umbrella branch)
 # that PR is reviewed and merged.
 #
 # Also runs on PRs targeting `umbrella`: the image is built (no login, no push,
-# no registry tag), started on a throwaway database and held to the contract of
-# its public port (.github/contract/run.sh). This is the only build check a PR
-# gets before merge. Until
+# no registry tag), started on a throwaway database, held to the contract of its
+# public port (.github/contract/run.sh) and walked through in headless Chrome
+# (.github/browser/run.sh). This is the only build check a PR gets before merge.
+# Until
 # 2026-07-13 the pull_request trigger below existed but the job's `if` only
 # ever matched push events, so no PR ever ran the build (this is why
 # Dependabot PR #54's break reached the prod image unseen). See
@@ -72,8 +73,10 @@ on:
       - "turbo.json"
       - ".dockerignore"
       - ".github/workflows/umbrella-build.yml"
-      # Pull requests only: the contract harness does not feed the image.
+      # Pull requests only: the contract harness and the browser check do not
+      # feed the image.
       - ".github/contract/**"
+      - ".github/browser/**"
   workflow_dispatch:
 
 # Two pushes to `umbrella` in quick succession used to run fully in
@@ -117,8 +120,8 @@ jobs:
   # these never get noticed there. Tracked as a follow-up — see
   # UMBRELLA_FORK.md "Our own patches" backlog.
 
-  # Pull requests: prove the image still builds and that its public port still
-  # answers as it should, and nothing else. Read-only token, no registry login,
+  # Pull requests: prove the image still builds, that its public port still
+  # answers as it should and that its pages work in a browser, and nothing else. Read-only token, no registry login,
   # no registry tag (`load` keeps the image on the runner), no cache write (a PR
   # build never writes
   # the shared `metamcp-umbrella` GHA cache scope it does not own), no
@@ -160,6 +163,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: bash .github/contract/run.sh metamcp:contract
+
+      # Chrome comes with the runner image, and the script needs no package.
+      - run: bash .github/browser/run.sh metamcp:contract
+        timeout-minutes: 10
 
   # Push to `umbrella`: the full build, then login, tag, push and attest. The
   # only job in this workflow with write access to the registry.

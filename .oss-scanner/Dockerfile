@@ -24,7 +24,6 @@ FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4f
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CI=1 \
-    NEXT_TELEMETRY_DISABLED=1 \
     TURBO_TELEMETRY_DISABLED=1
 
 # postgresql is the server the integration suites and a running gateway need.
@@ -66,7 +65,7 @@ WORKDIR /src
 RUN pnpm install --frozen-lockfile
 
 # The repo's own build: turbo builds @repo/zod-types and @repo/trpc, then the
-# backend (tsup, ESM, unminified, with source maps) and the frontend (Next.js).
+# backend (tsup, ESM, unminified, with source maps) and the frontend (Vite).
 # The workspace packages must be built before the tests: the apps import them
 # through their gitignored dist/.
 RUN pnpm build

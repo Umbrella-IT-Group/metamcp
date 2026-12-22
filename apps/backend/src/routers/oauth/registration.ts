@@ -364,12 +364,11 @@ registrationRouter.post(
       });
 
       // Prepare response according to RFC 7591 with OAuth 2.1 guidance.
-      // getBaseUrl, not `req.get("host")`: every request reaches this router
-      // through the Next.js proxy, so the Host header is the container-internal
-      // `localhost:12009`. Building the advertised endpoints from it both leaked
-      // the internal listener to an anonymous caller and handed registering
-      // clients token/authorize URLs they cannot reach. getBaseUrl prefers
-      // APP_URL, then X-Forwarded-Host.
+      // getBaseUrl, not `req.get("host")`: the Host every handler reads is the
+      // gateway's internal `localhost:12009` (lib/front-door). Building the
+      // advertised endpoints from it handed registering clients token and
+      // authorize URLs they cannot reach. getBaseUrl prefers APP_URL, then
+      // X-Forwarded-Host.
       const baseUrl = getBaseUrl(req);
       const response: any = {
         client_id: clientRegistration.client_id,

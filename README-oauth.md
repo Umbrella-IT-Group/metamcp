@@ -60,7 +60,7 @@ same validator runs again on every authorize request.
 **Self-registered clients** (`POST /oauth/register`, RFC 7591, anonymous):
 
 - Accept only plain-http loopback callbacks: `http://localhost`, `http://127.0.0.1` or
-  `http://[::1]`, on any port except the gateway's internal 12009. Anything else,
+  `http://[::1]`, on any port except 12009. Anything else,
   including `https://localhost`, any hosted callback and a list with one such entry, is
   refused with `400 {"error": "invalid_redirect_uri"}` and nothing is stored. This is a
   rule of the registration endpoint only; it does not change the shared validator above.

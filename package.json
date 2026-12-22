@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "build": "turbo run build",
-    "dev": "dotenv -e .env.local turbo run dev",
+    "dev": "dotenv -e .env.local -v NODE_ENV=development -- turbo run dev",
     "dev:docker": "docker compose -f docker-compose.dev.yml up --build",
     "dev:docker:down": "docker compose -f docker-compose.dev.yml down",
     "dev:docker:clean": "docker compose -f docker-compose.dev.yml down -v --remove-orphans",
@@ -26,6 +26,7 @@
   "pnpm": {
     "overrides": {
       "@eslint/plugin-kit@<0.3.4": "^0.3.4",
+      "better-auth>next": "-",
       "@hono/node-server@<2.1.3": "^2.1.3",
       "@humanfs/node@<0.16.8": "^0.16.8",
       "ajv@6": "^6.14.0",
@@ -52,7 +53,6 @@
       "qs@6": "^6.16.1",
       "rollup@4": "^4.59.0",
       "semver@6": "^6.3.2",
-      "sharp@0": "^0.35.5",
       "source-map-js@1": "^1.2.2",
       "sucrase@3": "^3.35.1",
       "vite@7": "^7.3.8"

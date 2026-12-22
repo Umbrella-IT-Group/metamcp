@@ -27,9 +27,7 @@ FROM base AS dev
 WORKDIR /workspaces/metamcp
 
 # Set development environment variables
-ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=development
-ENV WATCHPACK_POLLING=true
 ENV CHOKIDAR_USEPOLLING=true
 ENV DEBIAN_FRONTEND=noninteractive
 

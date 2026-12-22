@@ -187,9 +187,9 @@ setInterval(
  * keyed per (caller, endpoint).
  *
  * KEYED ON CF-Connecting-IP, not `req.ip`. It used to key on `req.ip`, and
- * behind this deployment that is the same in-container address for every
- * caller — the backend is reached through the frontend's Next.js rewrite, and
- * `trust proxy` is deliberately off (middleware/audit-context.middleware
+ * behind this deployment that is the same address for every caller — the
+ * tunnel in front of the gateway is what connects, and `trust proxy` is
+ * deliberately off (middleware/audit-context.middleware
  * documents why at length). So the budget was ONE bucket per endpoint for the
  * entire world, which inverts what the limiter is for: rather than bounding a
  * brute force, it handed anyone who could reach the endpoint a way to lock out
@@ -309,8 +309,8 @@ export function getPublicOAuthRateLimitIdentifier(
  * (migration 0038), keyed per client IP.
  *
  * Keyed on CF-Connecting-IP like getAuthRateLimitIdentifier, for the same
- * reason: `req.ip` is the same in-container address for every caller behind the
- * Next.js rewrite (`trust proxy` is off), so it would be one shared bucket.
+ * reason: `req.ip` is the same address for every caller behind a tunnel or
+ * reverse proxy (`trust proxy` is off), so it would be one shared bucket.
  *
  * THE NO-HEADER CLASS IS BUCKETED, not exempted, the opposite of
  * trpcRateLimitMiddleware's decision for the same class, and deliberate: this

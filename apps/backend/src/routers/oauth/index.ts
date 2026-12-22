@@ -102,7 +102,7 @@ setInterval(
 // are involved, so the pairing granted nothing and only obscured the fact that
 // no deliberate policy had been chosen. Every browser-driven leg of this flow
 // (the consent screen's `/oauth/consent/info` read, the decision POST) reaches
-// the backend same-origin through the frontend's rewrites, and non-browser MCP
+// the gateway same-origin, and non-browser MCP
 // clients authenticate with an `Authorization` header rather than a cookie —
 // so nothing needs cookies carried here cross-origin.
 const oauthCors = cors({

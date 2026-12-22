@@ -19,9 +19,6 @@
  * second so the RFC 7591 error contract is pinned alongside the rule.
  */
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
 import { afterEach, describe, expect, it } from "vitest";
 
 import { buildClientRegistration } from "./client-registration";
@@ -363,17 +360,13 @@ describe("buildClientRegistration — the redirect_uri gate at the registration 
   });
 });
 
-describe("GATEWAY_INTERNAL_PORT stays in step with the listener", () => {
-  it("matches the port apps/backend/src/index.ts listens on", () => {
-    // The constant is a second copy of a number that lives in index.ts. This
-    // reads the original back rather than trusting the comment next to it —
-    // if the listener ever moves, the loopback port ban would otherwise go on
-    // guarding a port nothing serves.
-    const indexPath = path.resolve(__dirname, "../../index.ts");
-    const source = readFileSync(indexPath, "utf8");
-    const match = source.match(/app\.listen\(\s*(\d+)/);
-
-    expect(match).not.toBeNull();
-    expect(Number(match?.[1])).toBe(GATEWAY_INTERNAL_PORT);
+describe("GATEWAY_INTERNAL_PORT", () => {
+  // The listener moved to the public port and the refusal did not move with
+  // it: refusing 12008 would turn away a client's own callback there.
+  it("stays the port the backend had behind its web server", () => {
+    expect(GATEWAY_INTERNAL_PORT).toBe(12009);
+    expect(isAllowedRedirectUri("http://localhost:12008/callback").ok).toBe(
+      true,
+    );
   });
 });

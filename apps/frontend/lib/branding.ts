@@ -15,19 +15,14 @@ import { env } from "@/lib/runtime-config";
  * Three surfaces are deployment-configurable: the browser-tab title, the org
  * name rendered next to the sidebar logo, and the logo image itself.
  *
- * Read through ./runtime-config, today `next-runtime-env`, which the fork
- * mounts in the root layout (`<PublicEnvScript />`). That matters: every route
- * in this app is dynamically rendered, and next-runtime-env re-reads
- * `process.env` per request on the server and republishes it to `window.__ENV`
- * on the client. So changing a branding var is a container restart, NOT an
- * image rebuild.
+ * Read through ./runtime-config, which takes what the server wrote into the
+ * document at start. So changing a branding var is a container restart, NOT
+ * an image rebuild.
  *
- * Only `NEXT_PUBLIC_`-prefixed vars can cross to the browser (next-runtime-env
- * filters on that prefix), and the sidebar brand is a client component, so the
- * canonical names carry the prefix. `docker-entrypoint.sh` promotes the
- * friendlier unprefixed `BRANDING_*` aliases into the canonical names at
- * container start — before either server process boots, so the server render
- * and the client hydration can never disagree about the brand.
+ * The canonical names keep the `NEXT_PUBLIC_` prefix from the framework that
+ * used to serve these pages, so that no install has to change a setting.
+ * `docker-entrypoint.sh` promotes the friendlier unprefixed `BRANDING_*`
+ * aliases into them before the gateway starts.
  */
 
 // The defaults and the rules for the settings are shared with the server.
@@ -52,9 +47,8 @@ export interface Branding {
 }
 
 /**
- * Resolve the active branding. Safe to call from a server component (reads
- * `process.env`) or a client component (reads the runtime-published
- * `window.__ENV`) — `env()` handles both, so both renders see one value.
+ * Resolve the active branding from the published settings (the process
+ * environment outside a browser).
  */
 export function getBranding(): Branding {
   return {

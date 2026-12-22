@@ -965,6 +965,15 @@ describe("the connection hook's attempts", () => {
     expect(net.closed).toEqual([net.attempts[0]?.client]);
     await hook.unmount();
   });
+
+  it("listens for the page going away without the `unload` event", async () => {
+    const registered = vi.spyOn(window, "addEventListener");
+    const hook = await mounted(TARGET_A);
+    const events = registered.mock.calls.map(([event]) => event);
+    expect(events).toContain("pagehide");
+    expect(events).not.toContain("unload");
+    await hook.unmount();
+  });
 });
 
 // The fake here is the network itself (fetch): the real transports build the

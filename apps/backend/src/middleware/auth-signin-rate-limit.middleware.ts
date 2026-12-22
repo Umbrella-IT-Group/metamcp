@@ -32,8 +32,8 @@ import logger from "@/utils/logger";
  * the failed-auth limiter (`getAuthRateLimitIdentifier`), the registration
  * limiter (`routers/oauth/utils`) and the `/trpc` limiter all key on. `req.ip`
  * is deliberately NOT used: this fork leaves express `trust proxy` unset (see
- * `middleware/audit-context.middleware` for why), so behind the in-container
- * Next.js rewrite `req.ip` is the same loopback address for every human on
+ * `middleware/audit-context.middleware` for why), so behind a tunnel or reverse
+ * proxy `req.ip` is that one address for every human on
  * earth — the identical shared-bucket defect that made better-auth's own
  * limiter unusable here. Cloudflare OVERWRITES CF-Connecting-IP at the edge
  * rather than appending to it, so it is per-caller and not caller-forgeable
@@ -74,9 +74,8 @@ import logger from "@/utils/logger";
  *    small enough to bound guessing would break the UI.
  *  - `sign-out` must never be refused: a user trying to end a session is the
  *    last request to answer with "try again later".
- *  - `/api/auth/register` is RFC 7591 dynamic client registration (the
- *    frontend rewrites `/register` onto it) and is already bounded by
- *    `rateLimitRegistration` in `routers/oauth/utils`. The loopback OAuth
+ *  - `/api/auth/register` is RFC 7591 dynamic client registration and is
+ *    already bounded by `rateLimitRegistration` in `routers/oauth/utils`. The loopback OAuth
  *    flow depends on it.
  *
  * `SIGN_IN_EMAIL_PATH` is imported rather than restated so this set cannot

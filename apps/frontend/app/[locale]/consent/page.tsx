@@ -14,10 +14,9 @@ import { useSearchParams } from "@/lib/navigation";
 /**
  * OAuth consent screen.
  *
- * Lives at /consent rather than /oauth/consent on purpose: next.config.js
- * rewrites /oauth/:path* to the backend, so a page under that prefix would be
- * proxied away and never render. Outside the prefix it also gets the normal
- * middleware session check, which is a second gate on top of the backend's.
+ * Lives at /consent rather than /oauth/consent on purpose: everything under
+ * /oauth is the backend's. Outside that prefix it also gets the session check
+ * of every signed-in page, which is a second gate on top of the backend's.
  *
  * The request details, the warning and the Approve/Deny form are
  * components/consent-decision.tsx; see it for why the warning sits directly

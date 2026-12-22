@@ -31,8 +31,6 @@ RUN npm install -g pnpm@9.0.0
 FROM base AS deps
 WORKDIR /app
 
-ENV NEXT_TELEMETRY_DISABLED 1
-
 # Copy root package files
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY turbo.json ./
@@ -66,9 +64,9 @@ RUN pnpm build
 
 # The backend's production packages, installed from the lockfile into an empty
 # tree: nothing from the builder's node_modules, which hold every build and
-# test tool. apps/frontend is left out on purpose. The web server brings its
-# own packages (Next's standalone output), and with that manifest here pnpm
-# would install the whole frontend as well.
+# test tool. apps/frontend is left out on purpose. Its build is plain files
+# that need no package, and with that manifest here pnpm would install the
+# whole frontend as well.
 FROM base AS prod-deps
 WORKDIR /app
 
@@ -77,7 +75,7 @@ COPY apps/backend/package.json ./apps/backend/
 COPY packages/trpc/package.json ./packages/trpc/
 COPY packages/zod-types/package.json ./packages/zod-types/
 
-# --no-optional: better-auth lists vitest, next and react as optional peers,
+# --no-optional: better-auth lists vitest and react as optional peers,
 # and pnpm fills them in, with everything they need, because the workspace has
 # them. They serve better-auth entry points the backend does not import. The
 # other optional packages this skips are pg-cloudflare (Cloudflare Workers
@@ -128,20 +126,19 @@ COPY --from=builder --chown=nextjs:nodejs /app/packages/zod-types/dist ./package
 COPY --from=builder --chown=nextjs:nodejs /app/apps/backend/dist ./apps/backend/dist
 COPY --from=builder --chown=nextjs:nodejs /app/apps/backend/drizzle ./apps/backend/drizzle
 
-# The web server: Next's standalone output holds the server and the few
-# packages it loads, laid out from the repository root. Next leaves the static
-# files and public/ out of it.
-COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/.next/static ./apps/frontend/.next/static
+# The web app, which the backend serves: the static build, and public/.
+COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/dist ./apps/frontend/dist
 COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/public ./apps/frontend/public
+# The gateway refuses to start in production without it.
+RUN test -f apps/frontend/dist/index.html
 
 # Fail the build if a build tool or package manager got in. The install flags
-# and the trace exclusions in next.config.js report nothing when they stop
-# matching, so look at the files. Extend the list, do not shorten it.
+# report nothing when they stop matching, so look at the files. Extend the
+# list, do not shorten it.
 RUN set -eu; \
     for name in npm corepack pnpm yarn turbo tsup typescript eslint prettier \
         vite vitest rollup sharp '@img/*' esbuild '@esbuild/*' tsx drizzle-kit \
-        '@next/swc-*'; do \
+        next '@next/*' react-dom; do \
         found=$(find / -xdev -path "*/node_modules/$name" -prune -print); \
         if [ -n "$found" ]; then echo "ERROR: $name is in the image: $found" >&2; exit 1; fi; \
     done; \
@@ -171,12 +168,11 @@ RUN chmod +x scripts/*.sh
 
 USER nextjs
 
-# Expose frontend port (Next.js)
+# The gateway: pages, API and MCP on one port
 EXPOSE 12008
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:12008/health || exit 1
 
-# Start both backend and frontend
 CMD ["./docker-entrypoint.sh"] 

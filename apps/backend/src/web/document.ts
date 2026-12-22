@@ -4,6 +4,7 @@
  * headers that page gets.
  */
 import {
+  BROWSER_SETTINGS,
   classifyPage,
   DEFAULT_DESCRIPTION,
   DEFAULT_PRODUCT_NAME,
@@ -17,15 +18,6 @@ import { buildCsp, setBaseHeaders } from "./csp";
 
 /** Where the built index.html takes the title and the settings. */
 const HEAD_MARKER = "<!--app-head-->";
-
-/** The only settings the browser is given. */
-const PUBLISHED = [
-  "NEXT_PUBLIC_APP_URL",
-  "NEXT_PUBLIC_BRANDING_PRODUCT_NAME",
-  "NEXT_PUBLIC_BRANDING_ORG_NAME",
-  "NEXT_PUBLIC_BRANDING_LOGO_PATH",
-  "NEXT_PUBLIC_BRANDING_DESCRIPTION",
-];
 
 const escapeHtml = (value: string) =>
   value
@@ -54,7 +46,7 @@ export function renderDocument(
     DEFAULT_DESCRIPTION,
   );
   const settings = Object.fromEntries(
-    PUBLISHED.flatMap((key) => (env[key] ? [[key, env[key]]] : [])),
+    BROWSER_SETTINGS.flatMap((key) => (env[key] ? [[key, env[key]]] : [])),
   );
   // A data block, which the browser never runs. `<` is escaped so that no
   // value can end the element.

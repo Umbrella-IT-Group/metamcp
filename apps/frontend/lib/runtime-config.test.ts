@@ -1,7 +1,7 @@
-/** The static build reads its settings from the document's data block. */
+/** The app reads its settings from the document's data block. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const load = async () => (await import("./runtime-config.vite")).env;
+const load = async () => (await import("./runtime-config")).env;
 
 const documentWith = (textContent: string | null) => ({
   getElementById: (id: string) =>

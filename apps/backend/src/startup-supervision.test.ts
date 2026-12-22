@@ -1,25 +1,23 @@
 /**
- * A failed backend has to reach the container as a non-zero exit.
+ * A failed gateway has to reach the container as a non-zero exit, and a stop
+ * as a clean one.
  *
- * Two halves, one chain. `src/index.ts` must exit non-zero on a fatal startup
- * error rather than return from the catch with the database pools still
- * holding the event loop open, and `docker-entrypoint.sh` must notice either
- * of its two child processes ending and leave with a failure, so the
- * container never reports ready around a dead backend (or a dead frontend).
+ * `src/index.ts` must exit non-zero on a fatal startup error rather than return
+ * from the catch with the database pools still holding the event loop open,
+ * and `docker-entrypoint.sh` must end by becoming that process, so its exit is
+ * the container's. A stop is handled by the shell before the hand-over, by
+ * scripts/stop-during-start.mjs while the gateway's modules load, and by the
+ * gateway's own handler after that.
  *
- * The first half is read from source because index.ts calls `app.listen()` at
- * module scope and cannot be imported by a test (the constraint stated in
- * x-powered-by.test.ts). The second half runs the entrypoint's own supervision
- * text, extracted from the real file rather than restated here, against real
- * child processes: the whole entrypoint cannot run outside the image (it
- * waits for Postgres and `cd`s into /app), but its trap and supervision loop
- * depend only on the child PIDs.
+ * index.ts is read from source because it calls `app.listen()` at module scope
+ * and cannot be imported by a test. The whole entrypoint cannot run outside
+ * the image (it waits for Postgres and `cd`s into /app), so its trap is run
+ * from the real file, and the preload with a real Node.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, connect } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -45,119 +43,48 @@ describe("fatal startup error in the backend", () => {
   });
 });
 
-describe("docker-entrypoint.sh supervision", () => {
-  const entrypoint = readFileSync(
-    path.join(REPO_ROOT, "docker-entrypoint.sh"),
-    "utf8",
-  );
-  const cleanupAt = entrypoint.indexOf("# Install the trap");
-  const postgresAt = entrypoint.indexOf("# Function to wait for postgres");
-  const tailAt = entrypoint.indexOf("# Supervise both processes");
-
-  /**
-   * Run the entrypoint's cleanup + supervision text with two real children
-   * standing in for the backend and the frontend, and `action` (shell text,
-   * run in the background after a short delay) playing the part of whatever
-   * happens to them.
-   */
-  function run(
-    action: string,
-    [backend, frontend] = ["sleep 60", "sleep 60"],
-  ): Promise<{
-    code: number | null;
-    signal: NodeJS.Signals | null;
-    output: string;
-  }> {
-    const script = [
-      "set -e",
-      entrypoint.slice(cleanupAt, postgresAt),
-      `${backend} &`,
-      "BACKEND_PID=$!",
-      `${frontend} &`,
-      "FRONTEND_PID=$!",
-      `( sleep 0.4; ${action} ) &`,
-      entrypoint.slice(tailAt),
-    ].join("\n");
-    return new Promise((resolve, reject) => {
-      const child = spawn("sh", ["-c", script], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let output = "";
-      child.stdout.on("data", (d) => (output += String(d)));
-      child.stderr.on("data", (d) => (output += String(d)));
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        reject(new Error(`supervision never returned. Output:\n${output}`));
-      }, 15_000);
-      child.on("error", reject);
-      child.on("close", (code, signal) => {
-        clearTimeout(timer);
-        resolve({ code, signal, output });
-      });
+/** Run a command to its end, sending `signal` once it says it is up. */
+function run(
+  command: string,
+  args: string[],
+  signal?: NodeJS.Signals,
+): Promise<{
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  output: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    let sent = false;
+    child.stdout.on("data", (d) => {
+      output += String(d);
+      if (signal && !sent && output.includes("up")) {
+        sent = child.kill(signal);
+      }
     });
-  }
-
-  it("finds the supervision text it is meant to be running", () => {
-    expect(cleanupAt).toBeGreaterThan(-1);
-    expect(postgresAt).toBeGreaterThan(cleanupAt);
-    expect(tailAt).toBeGreaterThan(-1);
-    expect(entrypoint.slice(tailAt)).toContain("kill -0");
+    child.stderr.on("data", (d) => (output += String(d)));
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`still running. Output:\n${output}`));
+    }, 15_000);
+    child.on("error", reject);
+    child.on("close", (code, ended) => {
+      clearTimeout(timer);
+      resolve({ code, signal: ended, output });
+    });
   });
+}
 
-  it("exits non-zero when the backend dies first, and stops the frontend", async () => {
-    const { code, output } = await run("kill $BACKEND_PID");
-    expect(code).toBe(1);
-    expect(output).toContain("Backend server exited");
-    expect(output).toContain("Services stopped");
-  }, 20_000);
-
-  it("exits non-zero when the frontend dies first, and stops the backend", async () => {
-    const { code, output } = await run("kill $FRONTEND_PID");
-    expect(code).toBe(1);
-    expect(output).toContain("Frontend server exited");
-    expect(output).toContain("Services stopped");
-  }, 20_000);
-
-  it("exits zero on a requested shutdown, without calling it a failure", async () => {
-    const { code, output } = await run("kill -TERM $$");
-    expect(code).toBe(0);
-    expect(output).toContain("Services stopped");
-    expect(output).not.toContain("exited!");
-  }, 20_000);
-
-  it("signals the web server only once the backend has gone", async () => {
-    // The web server passes clients through to the backend, so it has to
-    // outlast it. The stand-in backend takes a moment to stop.
-    const dir = mkdtempSync(path.join(tmpdir(), "entrypoint-stop-"));
-    const child = (name: string, onTerm: string) =>
-      `sh -c 'trap "${onTerm}; exit 0" TERM; : > ${dir}/${name}; ` +
-      `while :; do sleep 0.05; done'`;
-    try {
-      const { code, output } = await run(
-        `while [ ! -e ${dir}/api ] || [ ! -e ${dir}/web ]; do sleep 0.05; done; kill -TERM $$`,
-        [
-          child("api", "sleep 0.5; echo backend-gone"),
-          child("web", "echo web-signalled"),
-        ],
-      );
-      expect(code).toBe(0);
-      expect(output).toMatch(/backend-gone[\s\S]*web-signalled/);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }, 20_000);
-});
-
-describe("docker-entrypoint.sh server start", () => {
+describe("docker-entrypoint.sh", () => {
   const entrypoint = readFileSync(
     path.join(REPO_ROOT, "docker-entrypoint.sh"),
     "utf8",
   );
-  const frontend = path.join(REPO_ROOT, "apps/frontend");
   /** The entrypoint without its comment lines, which may name anything. */
   const commands = entrypoint
     .split("\n")
-    .filter((l) => !l.trimStart().startsWith("#"));
+    .filter((l) => l.trim() && !l.trimStart().startsWith("#"));
 
   it("calls no package manager, which the image does not have", () => {
     for (const line of commands) {
@@ -172,28 +99,68 @@ describe("docker-entrypoint.sh server start", () => {
     ).toContain('migrate: "src/db/migrate.ts"');
   });
 
-  it("starts both servers with node, the web server on every address", () => {
-    // Without HOSTNAME the web server binds the name Docker gives the
-    // container, and the health check on localhost gets no answer. Without
-    // NEXT_MANUAL_SIG_HANDLE it waits for every open request before it exits,
-    // and a client's open stream does not end.
-    const starts = commands.filter((l) => /^PORT=.* &$/.test(l));
-    expect(starts).toEqual([
-      "PORT=12009 node dist/index.js &",
-      "PORT=12008 HOSTNAME=0.0.0.0 NEXT_MANUAL_SIG_HANDLE=true node server.js &",
-    ]);
+  it("ends by becoming the gateway", () => {
+    // `exec`: the gateway receives the stop signal itself, and when it exits
+    // the container does, with its status.
+    expect(commands.at(-1)).toBe(
+      "exec node --import /app/scripts/stop-during-start.mjs dist/index.js",
+    );
+    expect(commands.filter((l) => /\bnode\b.*&$/.test(l))).toEqual([]);
+    expect(
+      existsSync(path.join(REPO_ROOT, "scripts/stop-during-start.mjs")),
+    ).toBe(true);
   });
 
-  it("still matches what the installed Next reads", () => {
-    const next = (file: string): string =>
-      readFileSync(path.join(frontend, "node_modules/next/dist", file), "utf8");
-    expect(next("server/lib/start-server.js")).toContain(
-      "process.env.NEXT_MANUAL_SIG_HANDLE",
+  it("exits zero on a stop before the gateway starts", async () => {
+    const trap = commands.findIndex((l) => l.startsWith("trap "));
+    expect(trap).toBeGreaterThan(-1);
+    expect(trap).toBeLessThan(commands.indexOf("wait_for_postgres() {"));
+
+    const ended = await run("sh", [
+      "-c",
+      `${commands[trap]}\nkill -TERM $$\necho survived`,
+    ]);
+
+    expect(ended).toEqual({ code: 0, signal: null, output: "" });
+  });
+});
+
+describe("a stop while the gateway's modules load", () => {
+  const preload = path.join(REPO_ROOT, "scripts/stop-during-start.mjs");
+  /** A process that says it is up, then stays until something ends it. */
+  const UP = 'setInterval(() => {}, 1000); console.log("up");';
+
+  it.each(["SIGTERM", "SIGINT"] as const)(
+    "exits zero on %s with no handler of the gateway's yet",
+    async (signal) => {
+      const ended = await run(
+        process.execPath,
+        ["--import", preload, "-e", UP],
+        signal,
+      );
+
+      expect(ended).toMatchObject({ code: 0, signal: null });
+    },
+  );
+
+  // Without the preload the same process is ended by the signal, which as
+  // process 1 it would not be at all.
+  it("is what makes it a clean exit", async () => {
+    const ended = await run(process.execPath, ["-e", UP], "SIGTERM");
+
+    expect(ended).toMatchObject({ code: null, signal: "SIGTERM" });
+  });
+
+  it("leaves the signal to the gateway's handler once there is one", async () => {
+    const own = `process.on("SIGTERM", () => setTimeout(() => process.exit(7), 100));`;
+
+    const ended = await run(
+      process.execPath,
+      ["--import", preload, "-e", `${own} ${UP}`],
+      "SIGTERM",
     );
-    // The template of the generated server.js.
-    const template = next("build/utils.js");
-    expect(template).toContain("process.env.PORT");
-    expect(template).toContain("process.env.HOSTNAME");
+
+    expect(ended).toMatchObject({ code: 7, signal: null });
   });
 });
 
@@ -203,31 +170,7 @@ describe("idle connections", () => {
   // connection and the caller cannot tell whether it ran.
   const TWO_MINUTES_MS = 120_000;
 
-  it("starts the web server with a two minute idle time", () => {
-    const entrypoint = readFileSync(
-      path.join(REPO_ROOT, "docker-entrypoint.sh"),
-      "utf8",
-    );
-    // Set above the start line: below it, the web server never sees it.
-    expect(entrypoint).toMatch(
-      new RegExp(
-        `^export KEEP_ALIVE_TIMEOUT=${TWO_MINUTES_MS}\nPORT=12008 .* node server\\.js &$`,
-        "m",
-      ),
-    );
-    // Both are Next internals, so a Next upgrade could drop either one.
-    const next = (file: string) =>
-      readFileSync(
-        path.join(REPO_ROOT, "apps/frontend/node_modules/next/dist", file),
-        "utf8",
-      );
-    expect(next("server/lib/start-server.js")).toContain(
-      "server.keepAliveTimeout = keepAliveTimeout",
-    );
-    expect(next("build/utils.js")).toContain("process.env.KEEP_ALIVE_TIMEOUT");
-  });
-
-  it("gives the backend the same idle time, under its header limit", () => {
+  it("gives the gateway that idle time, under its header limit", () => {
     const server = createServer();
     holdIdleConnections(server);
     expect(server.keepAliveTimeout).toBe(TWO_MINUTES_MS);
@@ -235,12 +178,12 @@ describe("idle connections", () => {
     expect(server.headersTimeout).toBeLessThan(server.requestTimeout);
   });
 
-  it("applies it to the server the backend listens with", () => {
+  it("applies it to the server the gateway listens with", () => {
     const source = readFileSync(
       path.join(import.meta.dirname, "index.ts"),
       "utf8",
     );
-    expect(source).toMatch(/const server = app\.listen\(12009,/);
+    expect(source).toMatch(/const server = app\.listen\(port,/);
     expect(source).toMatch(/^ {2}holdIdleConnections\(server\);$/m);
   });
 

@@ -251,10 +251,10 @@ export const AUDIT_IP_MAX = 64;
  * Build the request half of the envelope.
  *
  * `actor_ip` comes from the middleware's CF-Connecting-IP read, NOT from
- * `req.ip`: the backend is reached through the frontend's in-container
- * rewrite, so `req.ip` is the same loopback address for every caller on
- * earth. Nullable rather than "unknown" — a column that says `127.0.0.1`
- * for everyone is worse than one that admits it does not know.
+ * `req.ip`: a tunnel or reverse proxy is what connects, so `req.ip` is its
+ * address for every caller on earth. Nullable rather than "unknown" — a column
+ * that says the same address for everyone is worse than one that admits it
+ * does not know.
  */
 export function auditRequestContext(
   req: express.Request | undefined | null,

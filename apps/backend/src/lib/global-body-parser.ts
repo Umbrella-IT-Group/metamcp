@@ -23,11 +23,9 @@ import { MCP_REQUEST_BODY_LIMIT_BYTES } from "./metamcp/mcp-request-body-limit";
  * `declaredLengthGuard` runs first, on every path and method. A request whose
  * declared Content-Length is over MCP_REQUEST_BODY_LIMIT_BYTES (10 MiB) is
  * answered 413 from its headers, without reading the body. That number is the
- * largest body the frontend forwards: every request reaches this process
- * through a Next.js rewrite, which passes on at most that many bytes of a body
- * and keeps the original Content-Length (lib/metamcp/mcp-request-body-limit).
- * A request declaring more cannot be served in full on any lane, so refusing
- * it at the headers changes no request that can succeed, and it covers every
+ * largest body the gateway takes (lib/metamcp/mcp-request-body-limit). A
+ * request declaring more cannot be served in full on any lane, so refusing it
+ * at the headers changes no request that can succeed, and it covers every
  * named parser below and every router's own parser at once.
  *
  * `globalBodyParser` then picks the lane. It is the FIRST body parser, so the
@@ -71,10 +69,9 @@ import { MCP_REQUEST_BODY_LIMIT_BYTES } from "./metamcp/mcp-request-body-limit";
  * it then reads the rest of the request and only passes the 413 on once the
  * request has ended (`read.js`, the `dump` on error). So a parser limit alone
  * answers only after the whole declared body has arrived. The guard above
- * and the default lane's own check answer from the headers instead, and close
- * the connection after the response (see `refuseDeclaredBody`). Requests with
- * no Content-Length (chunked) have no declared length to check and still go
- * through the bounded parser.
+ * and the default lane's own check answer from the headers instead (see
+ * `refuseDeclaredBody`). Requests with no Content-Length (chunked) have no
+ * declared length to check and still go through the bounded parser.
  */
 
 /**
@@ -132,13 +129,14 @@ function declaredLength(req: express.Request): number {
 }
 
 /**
- * Answer 413 without reading the body, and close the connection after it.
+ * Answer 413 at once, without waiting for the body.
  *
  * The body is the terminal error handler's constant 4xx body, so this refusal
- * reads the same as a parser's 413. `Connection: close` makes Node end the
- * socket once the response has been written, and never before it flushes; the
- * unread remainder of the declared body is then never taken for the start of a
- * next request, and the connection is not reused.
+ * reads the same as a parser's 413. The connection stays open on purpose: a
+ * client that is still sending loses the answer to a write error when the
+ * socket is closed under it (Node's `fetch` did). Node reads the rest of the
+ * declared length and throws it away, so it is never taken for a next request,
+ * and `server.requestTimeout` ends a connection whose body never arrives.
  */
 function refuseDeclaredBody(
   req: express.Request,
@@ -150,11 +148,11 @@ function refuseDeclaredBody(
   logger.debug(
     `Refused ${req.method} ${req.path} declaring ${declaredLength(req)} body bytes, over the ${limit}-byte limit.`,
   );
-  res.status(413).set("Connection", "close").json(BAD_REQUEST_BODY);
+  res.status(413).json(BAD_REQUEST_BODY);
 }
 
 /**
- * Answer any request whose declared body is larger than the frontend forwards
+ * Answer any request whose declared body is larger than the gateway takes
  * with 413, on every path and method. Mounted in index.ts before
  * `globalBodyParser` and every router; see the header.
  *

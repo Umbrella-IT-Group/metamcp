@@ -24,9 +24,9 @@ import { normalizeOrigin, resolveTrustedOrigin } from "./cors-policy";
  * attacker's own `Origin` (refused here) while its GETs carry none (passed).
  * An absent `Origin` always passes, because every non-browser client (Node
  * `fetch`, httpx, curl, n8n) sends none. A `Host` allowlist would catch the GET
- * half; it is not here because which `Host` reaches the backend behind the
- * frontend's rewrite is not verified, and a wrong list would refuse real
- * traffic.
+ * half; it is not here because which `Host` a proxy in front passes on is not
+ * verified, and a wrong list would refuse real traffic. Such a list would have
+ * to read `req.rawHeaders`: `req.headers.host` is replaced (lib/front-door).
  *
  * MODES, `MCP_ORIGIN_POLICY`, the vocabulary `ip_policy_mode` already uses:
  *   audit    (default) every request is served as before; a request whose

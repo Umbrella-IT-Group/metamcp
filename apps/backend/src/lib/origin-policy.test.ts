@@ -753,7 +753,7 @@ describe("boot wiring", () => {
 
   it("index.ts calls logOriginPolicyBootState() before the server listens", () => {
     const call = INDEX.indexOf("\n  logOriginPolicyBootState();");
-    const listen = INDEX.indexOf("app.listen(12009");
+    const listen = INDEX.indexOf("app.listen(port,");
 
     expect(INDEX).toContain(
       'import { logOriginPolicyBootState } from "./lib/origin-policy";',

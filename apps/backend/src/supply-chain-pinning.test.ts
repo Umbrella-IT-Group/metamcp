@@ -502,8 +502,7 @@ describe("supply-chain pinning", () => {
           "/app/packages/zod-types/dist",
           "/app/apps/backend/dist",
           "/app/apps/backend/drizzle",
-          "/app/apps/frontend/.next/standalone",
-          "/app/apps/frontend/.next/static",
+          "/app/apps/frontend/dist",
           "/app/apps/frontend/public",
         ],
         "": ["docker-entrypoint.sh", "scripts"],
@@ -551,7 +550,7 @@ describe("supply-chain pinning", () => {
         "packages/trpc/package.json",
         "packages/zod-types/package.json",
       ]);
-      // --no-optional leaves out better-auth's optional peers (vitest, next).
+      // --no-optional leaves out better-auth's optional peers (vitest, react).
       // --ignore-scripts: an install script could fetch past the lockfile.
       expect(instructions.filter((l) => l.startsWith("RUN "))).toEqual([
         "RUN pnpm install --prod --frozen-lockfile --no-optional --ignore-scripts",
@@ -559,8 +558,8 @@ describe("supply-chain pinning", () => {
     });
 
     it("checks the finished files for build tools and package managers", () => {
-      // The only place that sees what the flags and Next's trace exclusions
-      // really produced: both do nothing, silently, once they stop matching.
+      // The only place that sees what the install flags really produced: they
+      // do nothing, silently, once they stop matching.
       const check = stage("runner").instructions.find((l) =>
         l.includes("*/node_modules/$name"),
       );
@@ -584,7 +583,9 @@ describe("supply-chain pinning", () => {
         "'@esbuild/*'",
         "tsx",
         "drizzle-kit",
-        "'@next/swc-*'",
+        "next",
+        "'@next/*'",
+        "react-dom",
       ]) {
         expect(check?.split(/[ ;]+/), `leak check skips ${name}`).toContain(
           name,
@@ -820,6 +821,17 @@ describe("supply-chain pinning", () => {
   it("watches the docker ecosystem in dependabot so digests get bump PRs", () => {
     const dependabot = readFileSync(DEPENDABOT, "utf8");
     expect(dependabot).toMatch(/package-ecosystem:\s*"docker"/);
+  });
+
+  // The gateway serves its own pages. better-auth lists the web framework the
+  // pages used to run on as an optional peer, so without the root override
+  // pnpm locks it again, and its image library with it.
+  it("keeps the old web framework and its image library out of the lockfile", () => {
+    const locked = [...lockedVersions().keys()];
+    expect(locked).toContain("better-auth");
+    expect(
+      locked.filter((name) => /^(next|sharp|@next\/.*|@img\/.*)$/.test(name)),
+    ).toEqual([]);
   });
 
   describe("locked dependency floors", () => {

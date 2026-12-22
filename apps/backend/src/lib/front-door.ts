@@ -1,8 +1,12 @@
 /**
- * What the web server in front of this process does to a public request, done
- * here too, so that a caller gets the same answer with or without it.
+ * What a public request goes through before anything routes on it. Each step
+ * keeps a behaviour of the web server that used to stand in front of this
+ * process, so that no client notices it is gone.
  */
 import type express from "express";
+
+/** The port the gateway serves everything on. */
+export const GATEWAY_PORT = 12008;
 
 /**
  * Base for the request URLs built in this process to ask better-auth about a
@@ -10,6 +14,47 @@ import type express from "express";
  * authority makes `new URL` throw, and the caller reads that as a failure.
  */
 export const INTERNAL_REQUEST_BASE = "http://localhost:12009";
+
+const INTERNAL_HOST = new URL(INTERNAL_REQUEST_BASE).host;
+
+/**
+ * Give every request the Host that handlers have always been given. Nothing
+ * here decides anything on the caller's Host, and the MCP SDK answers 400 to
+ * one that is missing or does not make a URL (HTTP/1.0 without the header, an
+ * IPv6 literal not in its shortest form), which callers were served with.
+ */
+export function replaceHost(
+  req: express.Request,
+  _res: express.Response,
+  next: express.NextFunction,
+): void {
+  req.headers.host = INTERNAL_HOST;
+  next();
+}
+
+/**
+ * An HTTP/1.0 caller that did not ask to keep the connection may read its
+ * answer until the close. The MCP SDK says keep-alive on its own answers and
+ * Node obeys that over the request, so close the connection here.
+ */
+export function closeAfterHttp10(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+): void {
+  if (
+    req.httpVersion === "1.0" &&
+    !/keep-alive/i.test(req.headers.connection ?? "")
+  ) {
+    res.once("finish", () => req.socket.end());
+  }
+  next();
+}
+
+/** Where to listen. Only the development setup moves it, never `PORT`. */
+export function listenPort(env: NodeJS.ProcessEnv): number {
+  return Number(env.GATEWAY_DEV_PORT) || GATEWAY_PORT;
+}
 
 /**
  * Answer a path holding a backslash, a repeated slash or a trailing slash with

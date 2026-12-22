@@ -39,7 +39,7 @@ RUNNER_JS="$CONF/node_modules/@modelcontextprotocol/conformance/dist/index.js"
 EXPECT_COUNT=32
 FIXTURE_PORT=3901
 PROXY_PORT=3902
-GATEWAY_PORT=12009
+GATEWAY_PORT=12008
 
 # The gateway runs on the Node the image uses; the runner and the harness
 # scripts run on whatever `node` is first on PATH (in CI, the same Node 24
@@ -131,6 +131,8 @@ tools guard-db --url "$DATABASE_URL" ${GUARD_FLAGS[@]+"${GUARD_FLAGS[@]}"} \
 
 [ -f "$RUNNER_JS" ] || abort HARNESS "the conformance runner is not installed (run npm ci in .github/conformance)"
 [ -f "$BACKEND/dist/index.js" ] || abort HARNESS "the backend is not built (run pnpm -C apps/backend build)"
+# The gateway refuses to start in production without the web app.
+[ -f "$ROOT/apps/frontend/dist/index.html" ] || abort HARNESS "the web app is not built (run pnpm -C apps/frontend build)"
 
 for port in "$FIXTURE_PORT" "$PROXY_PORT" "$GATEWAY_PORT"; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then

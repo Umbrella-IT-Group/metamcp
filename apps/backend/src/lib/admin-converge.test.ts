@@ -620,7 +620,7 @@ describe("boot wiring", () => {
     const bootstrap = INDEX.indexOf("await initializeOnStartup();");
     const converge = INDEX.indexOf("await convergeConfiguredAdmins();");
     // The call itself, not the comments above it that mention `app.listen()`.
-    const listen = INDEX.indexOf("app.listen(12009");
+    const listen = INDEX.indexOf("app.listen(port,");
 
     expect(bootstrap).toBeGreaterThan(-1);
     expect(converge).toBeGreaterThan(bootstrap);

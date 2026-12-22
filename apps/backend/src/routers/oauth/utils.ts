@@ -162,15 +162,12 @@ export function validateRedirectUri(
 }
 
 /**
- * The port `apps/backend/src/index.ts` calls `app.listen()` on.
- *
- * Needed here because it is the one loopback port a redirect_uri must NOT use:
- * every request reaches this router through the Next.js rewrite, so
- * `localhost:12009` is the gateway talking to itself. No external OAuth client
- * has a callback listener there, which makes `http://localhost:12009/...` a
- * pure attack shape — the security review run registered exactly that. Kept in step
- * with index.ts by `redirect-uri-allowlist.test.ts`, which reads the literal
- * back out of that file; a bare duplicated number would drift silently.
+ * The one loopback port a redirect_uri must NOT use: the port the gateway's
+ * backend listened on behind its web server, which is still the development
+ * backend's. No external OAuth client has a callback listener there, which
+ * makes `http://localhost:12009/...` a pure attack shape — the security review
+ * run registered exactly that. The public port is not refused: on a caller's
+ * own machine it is just another port.
  */
 export const GATEWAY_INTERNAL_PORT = 12009;
 
@@ -529,7 +526,7 @@ export function getBaseUrl(req: express.Request): string {
     return process.env.APP_URL.replace(/\/+$/, "");
   }
 
-  // Check for forwarded headers from Next.js proxy
+  // Check for forwarded headers from a proxy in front
   const forwardedHost = req.headers["x-forwarded-host"] as string;
   const forwardedProto = req.headers["x-forwarded-proto"] as string;
 

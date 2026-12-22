@@ -3,6 +3,7 @@
   "ui": "tui",
   "globalEnv": [
     "PORT",
+    "GATEWAY_DEV_PORT",
     "APP_URL",
     "DATABASE_URL",
     "RUNTIME_DATABASE_URL",
@@ -128,7 +129,7 @@
     "build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".next/**", "!.next/cache/**", "dist/**"]
+      "outputs": ["dist/**"]
     },
     "lint": {
       "dependsOn": ["^lint"]
@@ -151,7 +152,10 @@
       "dependsOn": ["^build", "^test"],
       "env": ["TEST_DATABASE_URL"]
     },
+    // The Vite config imports @repo/zod-types through its gitignored `dist/`,
+    // so a fresh checkout cannot start without this.
     "dev": {
+      "dependsOn": ["^build"],
       "cache": false,
       "persistent": true
     }

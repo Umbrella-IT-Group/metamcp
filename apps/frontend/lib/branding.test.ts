@@ -11,11 +11,10 @@ import {
   resolveLogoPath,
 } from "./branding";
 
-// getBranding() reads through next-runtime-env's isomorphic `env()`. Mocking
-// that one accessor exercises the real composition against a controlled env
-// source, without dragging a Next request scope into a unit test.
+// getBranding() reads through `env()`. Mocking that one accessor exercises the
+// real composition against a controlled settings source.
 const envValues: Record<string, string | undefined> = {};
-vi.mock("next-runtime-env", () => ({
+vi.mock("@/lib/runtime-config", () => ({
   env: (key: string) => envValues[key],
 }));
 

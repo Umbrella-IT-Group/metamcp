@@ -3,8 +3,8 @@
  *
  * Every refused MCP request emits one INSERT — including the no-credential
  * 401s, which need no credential to provoke — and the failed-attempt rate
- * limiter keys on `req.ip`, which is the same loopback address for every
- * caller behind the in-container Next.js rewrite. So an unauthenticated flood
+ * limiter keys on `req.ip`, which is the same address for every caller behind
+ * a tunnel or reverse proxy. So an unauthenticated flood
  * is a 1:1 request-to-INSERT amplifier with no per-attacker damping. On the
  * shared pool (pg default `max: 10`, no checkout timeout, queues forever)
  * those INSERTs would contend with the session lookups, `users.disabled`

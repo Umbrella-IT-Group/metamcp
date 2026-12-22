@@ -32,33 +32,15 @@ import logger from "@/utils/logger";
  * body is passed, which is every leg here, and that default refused tool calls
  * production was carrying (a base64 upload of about 3 MiB already exceeds it).
  *
- * WHY 10 MiB: it is what reaches this process intact. The container publishes
- * only the frontend's Next.js port, so every request arrives through Next,
- * which rewrites `/metamcp/*` and `/mcp-proxy/*` here
- * (apps/frontend/next.config.js). Next 15 forwards at most
- * `experimental.middlewareClientMaxBodySize` bytes of a rewritten request's
- * body, default 10485760, whether or not middleware runs on the path, and
- * keeps the original Content-Length. Measured against Next 15.5.24 with this
- * SDK transport behind it:
- *
- * - at a 10 MiB cap, a 10485760-byte call returns 200 and a 10485761-byte or
- *   12 MiB call returns a 413 within milliseconds (the declared length is
- *   over the cap, so nothing is read);
- * - at a higher cap, the same over-10-MiB calls do not complete: the transport
- *   waits for bytes Next dropped, and Next's 120 s proxyTimeout eventually
- *   answers 500.
- *
- * So below 10 MiB nothing that works today is refused, and above it a call
- * that already could not succeed now fails at once with a reason. Backends
- * that accept more do exist: autotask `ticket_manage` attachments (10 MiB
- * decoded, about 13.3 MiB of base64 JSON), wordpress `media_manage` uploads
- * (25 MiB decoded, about 33.3 MiB) and m365 `file_manage` uploads (150 MiB
- * decoded). Carrying those means raising this constant and Next's
- * `middlewareClientMaxBodySize` to the same value together, and budgeting the
- * heap: a body costs several times its size while it is read, parsed and
- * re-serialized to the backend, in a container shared with the frontend.
- * `mcp-request-body-limit.test.ts` fails if the two numbers drift apart, and
- * `declaredLengthGuard` reads this constant, so it moves with them.
+ * WHY 10 MiB: it is what callers have always been able to send. The web server
+ * that used to stand in front of this process forwarded at most that many bytes
+ * of a body, so nothing larger ever succeeded. Backends that accept more do
+ * exist: autotask `ticket_manage` attachments (10 MiB decoded, about 13.3 MiB
+ * of base64 JSON), wordpress `media_manage` uploads (25 MiB decoded, about
+ * 33.3 MiB) and m365 `file_manage` uploads (150 MiB decoded). Carrying those
+ * means raising this constant and budgeting the heap: a body costs several
+ * times its size while it is read, parsed and re-serialized to the backend.
+ * `declaredLengthGuard` reads this constant, so it moves with it.
  *
  * No environment override: the other body ceilings
  * (DEFAULT_JSON_BODY_LIMIT_BYTES, AUTH_RELAY_BODY_LIMIT, TRPC_BODY_LIMIT,

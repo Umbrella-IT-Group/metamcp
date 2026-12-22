@@ -22,8 +22,8 @@ import logger from "@/utils/logger";
  * identifiers in `lib/auth-rate-limiter` key on the same edge-supplied client
  * IP, with `req.ip` only as their fallback, for the reasons given here: this
  * fork deliberately leaves express `trust proxy` unset (see
- * `audit-context.middleware` for the reasoning), so behind the in-container
- * Next.js rewrite `req.ip` is the same loopback address for every human on
+ * `audit-context.middleware` for the reasoning), so behind a tunnel or reverse
+ * proxy `req.ip` is that one address for every human on
  * earth. A request-rate limiter on that key is not a limiter, it is a
  * scheduled outage — the first busy admin spends the budget for everyone.
  * `auditClientIp` is `CF-Connecting-IP`, which the Cloudflare edge OVERWRITES
@@ -34,7 +34,7 @@ import logger from "@/utils/logger";
  * THE NO-HEADER CLASS IS EXEMPT, not bucketed together, and this is the
  * decision most worth re-reading before changing it. A request with no
  * `CF-Connecting-IP` did not come through the tunnel: in production that means
- * in-container traffic (the Next.js rewrite's own calls, health checks), and
+ * in-container traffic (health checks), and
  * outside production it means local development. Collapsing all of them into
  * one shared "unknown" key would re-create exactly the failure this limiter
  * exists to avoid — one bucket that any single caller can exhaust on behalf of

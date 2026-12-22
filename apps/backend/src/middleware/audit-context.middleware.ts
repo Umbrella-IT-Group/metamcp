@@ -12,12 +12,12 @@ import { resolveClientIp } from "@/lib/client-ip";
  * WHY A CLIENT IP NEEDS ITS OWN MIDDLEWARE. Nothing in this gateway could
  * previously name the caller of a request. `req.ip` is read in three places
  * (`auth-rate-limiter.ts`, `oauth/utils.ts` twice) and in production it is the
- * same loopback address for every human on earth, because the backend is
- * reached through the frontend's in-container Next.js rewrite —
- * `oauth/utils.ts` already documents that for the consent limiter. An audit
- * log whose `actor_ip` column says `127.0.0.1` on every row does not answer
- * the one question a responder asks first, so this reads
- * `CF-Connecting-IP` instead.
+ * same address for every human on earth, because whatever connects to this
+ * process is the tunnel or reverse proxy in front of it — `oauth/utils.ts`
+ * already documents that for the consent limiter. An audit log whose
+ * `actor_ip` column holds the proxy's address on every row does not answer the
+ * one question a responder asks first, so this reads `CF-Connecting-IP`
+ * instead.
  *
  * TRUST ASSUMPTION, stated because it is load-bearing: `CF-Connecting-IP` is
  * written by the Cloudflare edge and OVERWRITTEN (not appended to) on every
@@ -37,9 +37,8 @@ import { resolveClientIp } from "@/lib/client-ip";
  * limiters. With it on, `req.ip` becomes an entry from `X-Forwarded-For`, and
  * unlike `CF-Connecting-IP` that header is APPENDED to — Cloudflare preserves
  * whatever the client sent and adds to it. Which entry express picks depends
- * on the exact hop count of `client → Cloudflare → cloudflared → Next.js
- * rewrite → express`, including whether the Next.js proxy appends a hop of
- * its own. Guess that number too high and the auth rate limiter keys on a
+ * on the exact hop count of `client → Cloudflare → cloudflared → express`.
+ * Guess that number too high and the auth rate limiter keys on a
  * caller-supplied string, i.e. a brute-force limiter an attacker can evade by
  * rotating a header — strictly worse than today's single shared bucket.
  * Settling it requires one header dump from the live gateway (log the raw

@@ -3,7 +3,13 @@
  * answer carries, and that every other request passes through untouched. Run
  * over a real socket, with the request path sent exactly as written.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -17,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { normalisePath } from "@/lib/front-door";
 
 import { createWebRouter } from "./index";
+import { ROOT_FILES } from "./static";
 
 vi.mock("@/utils/logger", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -41,8 +48,9 @@ file("dist/assets/index-abc123.css", "body{color:red}");
 file("public/umbrella-bug.png", "png-bytes");
 file("public/locales/en/common.json", '{"loading":"Loading..."}');
 file("public/branding/logo.png", "mounted-logo");
-file("app/favicon.ico", "ico-bytes");
-file("app/icon.png", "icon-bytes");
+file("public/favicon.ico", "ico-bytes");
+file("public/icon.png", "icon-bytes");
+file("public/theme-init.js", "theme-script");
 file("secret.txt", "outside public");
 
 const sessions = vi.fn(async (cookie: string | undefined) =>
@@ -298,13 +306,36 @@ describe("documents", () => {
     await new Promise((resolve) => development.close(resolve));
   });
 
-  it("refuses to start without a build", () => {
+  it("refuses to start in production without a build", () => {
     expect(() =>
       createWebRouter({
         frontendDir: path.join(ROOT, "nothing"),
         hasSession: sessions,
+        env: ENV,
       }),
     ).toThrow(/index\.html/);
+  });
+
+  it("starts without a build elsewhere, and serves no pages", async () => {
+    const app = express();
+    app.use(
+      createWebRouter({
+        frontendDir: path.join(ROOT, "nothing"),
+        hasSession: sessions,
+        env: { NODE_ENV: "development" },
+      }),
+    );
+    app.get("/health", (_req, res) => {
+      res.json({ status: "ok" });
+    });
+    const unbuilt = await new Promise<http.Server>((resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    });
+    const on = (unbuilt.address() as AddressInfo).port;
+
+    expect((await get("/en/login", { on })).status).toBe(404);
+    expect((await get("/health", { on })).status).toBe(200);
+    await new Promise((resolve) => unbuilt.close(resolve));
   });
 });
 
@@ -344,6 +375,7 @@ describe("files", () => {
   it.each([
     ["/favicon.ico", "ico-bytes"],
     ["/icon.png", "icon-bytes"],
+    ["/theme-init.js", "theme-script"],
     ["/umbrella-bug.png", "png-bytes"],
     ["/locales/en/common.json", '{"loading":"Loading..."}'],
     ["/branding/logo.png", "mounted-logo"],
@@ -356,6 +388,19 @@ describe("files", () => {
       ...BASE_HEADERS,
       "cache-control": "public, max-age=0",
     });
+  });
+
+  it("names every file at the top of public/", () => {
+    // A file that is not named there answers 404.
+    const shipped = readdirSync(
+      path.resolve(import.meta.dirname, "../../../frontend/public"),
+      { withFileTypes: true },
+    )
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name);
+
+    expect(shipped).toContain("theme-init.js");
+    expect([...ROOT_FILES].sort()).toEqual(shipped.sort());
   });
 
   it("serves a logo mounted after the start", async () => {
