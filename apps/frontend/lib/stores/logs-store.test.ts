@@ -15,6 +15,8 @@ vi.mock("@/lib/trpc", () => ({
 }));
 
 beforeEach(() => {
+  vi.resetModules();
+  query.mockClear();
   vi.useFakeTimers();
   vi.stubGlobal("window", { addEventListener: vi.fn() });
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
@@ -42,6 +44,18 @@ describe("the log store", () => {
 
     await vi.advanceTimersByTimeAsync(2000);
     expect(query).toHaveBeenCalledTimes(3);
+  });
+
+  it("works in a browser that refuses storage", async () => {
+    const refuse = () => {
+      throw new DOMException("The operation is insecure.", "SecurityError");
+    };
+    vi.stubGlobal("localStorage", { getItem: refuse, setItem: refuse });
+
+    const { useLogsStore } = await import("./logs-store");
+    expect(useLogsStore.getState().isAutoRefreshing).toBe(true);
+    useLogsStore.getState().stopAutoRefresh();
+    expect(useLogsStore.getState().isAutoRefreshing).toBe(false);
   });
 
   // The sidebar's own content is not mounted on a small screen until it is

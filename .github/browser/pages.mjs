@@ -254,19 +254,20 @@ try {
 
   step = "the sidebar";
   const loaded = documents.length;
-  for (const page of [
-    "mcp-servers",
-    "namespaces",
-    "endpoints",
-    "api-keys",
-    "oauth-clients",
-    "settings",
+  // By its own heading: the sidebar has one that is always there.
+  for (const [page, heading] of [
+    ["mcp-servers", "MCP Servers"],
+    ["namespaces", "MetaMCP Namespaces"],
+    ["endpoints", "MetaMCP Endpoints"],
+    ["api-keys", "API Keys"],
+    ["oauth-clients", "OAuth Clients"],
+    ["settings", "Settings"],
   ]) {
     step = `the ${page} page`;
     await click(element(`a[href="/${page}"]`));
     await until(
       "heading",
-      `${at(`/en/${page}`)} && document.querySelector("h1, h2")?.innerText.trim()`,
+      `${at(`/en/${page}`)} && [...document.querySelectorAll("h1, h2")].some((h) => h.innerText.trim() === ${JSON.stringify(heading)})`,
     );
     await settle();
     done("shown");
@@ -287,7 +288,7 @@ try {
   await goto("/en/endpoints");
   await until(
     "the page, dark before the app ran",
-    `window.themeBeforeTheApp === "dark" && document.querySelector("h1, h2")`,
+    `window.themeBeforeTheApp === "dark" && [...document.querySelectorAll("h1, h2")].some((h) => h.innerText.trim() === "MetaMCP Endpoints")`,
   );
   await settle();
   done("theme-init.js applied it, and a signed-in reload stays on its page");
