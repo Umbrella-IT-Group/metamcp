@@ -23,7 +23,7 @@ FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4f
 # (supply-chain-pinning.test.ts keeps the two equal). A newer pnpm than that
 # field makes pnpm fetch the version the field names on its own, into the home
 # directory, on every build step and on every container start (the entrypoint
-# runs `pnpm exec` and `pnpm start`), so the version actually used would
+# runs `pnpm exec` for migrations), so the version actually used would
 # depend on the network at start time and the image would not be what was
 # built. Matching them means the install here is the only pnpm download there
 # is. 9.0.0 predates that self-switch entirely. The same release runs the
