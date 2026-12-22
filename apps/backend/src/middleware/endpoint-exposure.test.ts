@@ -104,6 +104,10 @@ const { AuthRateLimiter } = await import("../lib/auth-rate-limiter");
 const { __resetEndpointAccessCacheForTesting } = await import(
   "../lib/endpoint-access-control"
 );
+const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
+const { __resetAnonymousDenialBudgetForTesting } = await import(
+  "@/lib/audit/anonymous-denial-budget"
+);
 
 const ENDPOINT_UUID = "11111111-1111-4111-8111-111111111111";
 const API_KEY = "sk_mt_livekey000000";
@@ -976,4 +980,88 @@ describe("over HTTP: one address, many callers", () => {
       expect(loggerMock.error).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("past the limit the address policy of a key is still asked", async () => {
+    const address = await addressOverLimit();
+    validateApiKeyMock.mockClear();
+
+    await call("real-key", bearer("sk_mt_wrong_address"), address);
+
+    expect(validateApiKeyMock).toHaveBeenCalledTimes(1);
+    expect(validateApiKeyMock).toHaveBeenCalledWith("sk_mt_wrong_address", {
+      clientIp: address,
+      surface: "data_plane",
+      audit: expect.objectContaining({ actor_ip: address }),
+    });
+  });
+
+  describe("the audit row past the limit", () => {
+    let rows: Record<string, unknown>[];
+
+    /** The rows one call writes, once the detached emit has run. */
+    async function rowsOf(
+      name: string,
+      headers: Record<string, string>,
+      address: string,
+    ) {
+      __resetAnonymousDenialBudgetForTesting();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      rows = [];
+      expect((await call(name, headers, address)).status).toBe(429);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return rows;
+    }
+
+    beforeEach(() => {
+      rows = [];
+      setAuditSinkForTesting(async (event) => {
+        rows.push(event as unknown as Record<string, unknown>);
+      });
+    });
+    afterEach(() => {
+      setAuditSinkForTesting(undefined);
+      __resetAnonymousDenialBudgetForTesting();
+    });
+
+    it.each([
+      ["a made-up key", "sk_mt_made_up"],
+      ["a made-up token", "mcp_token_made_up"],
+    ])(
+      "%s leaves one, on a real and an invented name",
+      async (_name, token) => {
+        const address = await addressOverLimit();
+
+        for (const name of ["real-both", "invented"]) {
+          const written = await rowsOf(name, bearer(token), address);
+          expect(written).toHaveLength(1);
+          expect(written[0]).toMatchObject({
+            action: "mcp.auth.ratelimited",
+            outcome: "denied",
+            actor_type: "anonymous",
+            actor_ip: address,
+            http_status: 429,
+            target_id: null,
+            detail: {
+              reason: "too_many_failed_attempts",
+              endpoint_name: null,
+              credential: { last4: token.slice(-4) },
+            },
+          });
+          expect(JSON.stringify(written)).not.toContain(token);
+        }
+      },
+    );
+
+    it("a caller with no credential leaves none", async () => {
+      const address = await addressOverLimit();
+      expect(await rowsOf("real-both", {}, address)).toEqual([]);
+    });
+
+    it("a key refused for its address leaves none here, the policy writes its own", async () => {
+      const address = await addressOverLimit();
+      expect(
+        await rowsOf("real-both", bearer("sk_mt_wrong_address"), address),
+      ).toEqual([]);
+    });
+  });
 });

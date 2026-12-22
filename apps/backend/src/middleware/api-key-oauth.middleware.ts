@@ -221,7 +221,11 @@ function extractAuthToken(req: express.Request): {
  *
  * The key's IP policy is evaluated, so a key refused for its address counts as
  * `none` and is not stamped as used. No endpoint is known yet, so an audit row
- * the policy writes from here names none.
+ * written from here names none.
+ *
+ * A credential that is not accepted leaves the row the limiter's 429 always
+ * leaves. Without it, someone holding a list of keys could use up the name
+ * limit first and then try the list here unseen.
  */
 export async function identifyCredential(
   req: express.Request,
@@ -238,7 +242,17 @@ export async function identifyCredential(
     surface: "data_plane",
     audit: auditRequestContext(req),
   });
-  return apiKeyResult?.valid ? "live" : "none";
+  if (apiKeyResult?.valid) return "live";
+  // The caller is answered 429, so the row says that. A key refused for its
+  // address already has its own.
+  if (!apiKeyResult?.ip_denied) {
+    emitMcpAuthDenial(req, undefined, {
+      httpStatus: 429,
+      reason: "too_many_failed_attempts",
+      presentedToken: token,
+    });
+  }
+  return "none";
 }
 
 /**

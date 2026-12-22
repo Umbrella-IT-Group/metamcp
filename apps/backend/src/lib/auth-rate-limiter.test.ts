@@ -403,7 +403,7 @@ describe("recordDistinctFailure", () => {
     expect(limiter.isCurrentlyLimited("b")).toBe(false);
   });
 
-  it("starts from nothing in the next window", () => {
+  it("starts from nothing in the next window, and refuses in it again", () => {
     vi.useFakeTimers();
     try {
       const limiter = new AuthRateLimiter(2, WINDOW_MS);
@@ -417,6 +417,9 @@ describe("recordDistinctFailure", () => {
       expect(limiter.isCurrentlyLimited("a")).toBe(false);
       limiter.recordDistinctFailure("a", "one");
       expect(limiter.isCurrentlyLimited("a")).toBe(false);
+      // The new window counts and refuses like the first one.
+      limiter.recordDistinctFailure("a", "two");
+      expect(limiter.isCurrentlyLimited("a")).toBe(true);
     } finally {
       vi.useRealTimers();
     }
