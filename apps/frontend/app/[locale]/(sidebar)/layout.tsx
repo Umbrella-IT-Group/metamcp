@@ -37,6 +37,7 @@ import { authClient } from "@/lib/auth-client";
 import { getBranding } from "@/lib/branding";
 import { getLocalizedPath, SupportedLocale } from "@/lib/i18n";
 import { Link } from "@/lib/navigation";
+import { startLogsPolling } from "@/lib/stores/logs-store";
 
 // Menu items function - now takes locale parameter
 const getMenuItems = (t: (key: string) => string, locale: SupportedLocale) => [
@@ -215,6 +216,12 @@ export default function SidebarLayout({
   const { t, locale } = useTranslations();
   const items = getMenuItems(t, locale);
   const { orgName, logoPath } = getBranding();
+
+  // Here and not in the indicator: on a small screen the sidebar's content is
+  // not mounted until someone opens it.
+  useEffect(() => {
+    startLogsPolling();
+  }, []);
 
   return (
     <SidebarProvider>

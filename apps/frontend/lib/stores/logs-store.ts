@@ -132,9 +132,18 @@ export const useLogsStore = create<LogsState>()(
   })),
 );
 
-// Initialize auto-refresh based on stored preference
-if (typeof window !== "undefined") {
-  // Only start in browser environment and if user previously enabled it
+let started = false;
+
+/**
+ * Start fetching the logs, once per page load. The sidebar layout calls this,
+ * so that importing the store fetches nothing: a build with one bundle loads it
+ * on the sign-in page too, where the refused fetch would turn auto refresh off.
+ */
+export function startLogsPolling(): void {
+  if (started) return;
+  started = true;
+
+  // Only start the interval if the user previously enabled it
   setTimeout(() => {
     const shouldAutoRefresh = getStoredAutoRefreshState();
     if (shouldAutoRefresh) {
@@ -143,10 +152,8 @@ if (typeof window !== "undefined") {
     // Always fetch logs once when the page loads
     useLogsStore.getState().fetchLogs();
   }, 100);
-}
 
-// Cleanup on page unload
-if (typeof window !== "undefined") {
+  // Cleanup on page unload
   window.addEventListener("beforeunload", () => {
     if (refreshInterval) {
       clearInterval(refreshInterval);

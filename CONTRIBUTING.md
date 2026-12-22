@@ -121,6 +121,7 @@ Enable debug logging by setting the auth logger level in `apps/backend/src/auth.
    pnpm --filter @repo/trpc build
    pnpm -C apps/backend test
    pnpm -C apps/frontend test
+   pnpm -C apps/frontend build:spa
    pnpm check-types
    ```
    `pnpm lint` is not part of CI. Both apps run it with `--max-warnings 0` and the frontend currently fails on existing warnings, so treat it as advisory for now.
