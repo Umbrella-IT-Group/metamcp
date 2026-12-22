@@ -9,7 +9,10 @@
  * require a live DATABASE_URL and so maxAttempts is deterministic.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ServerParameters } from "@repo/zod-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -458,9 +461,7 @@ describe("connectMetaMcpClient: a broker refusal on an established connection is
   it.each([
     new Error("connect ECONNREFUSED 172.18.0.3:3000"),
     new Error("Connection closed"),
-    Object.assign(new Error("Error POSTing to endpoint: bad gateway"), {
-      code: 502,
-    }),
+    new StreamableHTTPError(502, "Failed to open SSE stream: Bad Gateway"),
   ])("a genuine transport failure (%s) still drops", async (failure) => {
     const onTransportDrop = vi.fn();
     const transport = await connectEstablished(onTransportDrop);
