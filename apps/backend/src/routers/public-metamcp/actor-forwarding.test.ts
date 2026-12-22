@@ -8,9 +8,7 @@
 import type { Server } from "node:http";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -118,7 +116,6 @@ import type { ConnectedClient } from "../../lib/metamcp/client";
 import { createMetaMcpClient } from "../../lib/metamcp/client";
 import { createServer } from "../../lib/metamcp/metamcp-proxy";
 import { toolsSyncCache } from "../../lib/metamcp/tools-sync-cache";
-import sseRouter from "./sse";
 import streamableHttpRouter, { cleanupSession } from "./streamable-http";
 
 interface SeenRequest {
@@ -187,7 +184,7 @@ beforeEach(async () => {
     }
     res.json({ jsonrpc: "2.0", id: message?.id, result });
   });
-  app.use("/metamcp", sseRouter, streamableHttpRouter);
+  app.use("/metamcp", streamableHttpRouter);
   await new Promise<void>((resolve) => {
     httpServer = app.listen(0, "127.0.0.1", resolve);
   });
@@ -245,57 +242,47 @@ afterEach(async () => {
   });
 });
 
-describe.each(["SSE", "STREAMABLE_HTTP"] as const)(
-  "%s public endpoint actor forwarding",
-  (type) => {
-    it("attributes concurrent callers and a later unlabelled call on one pooled connection", async () => {
-      async function consumer(actor: string | undefined) {
-        const state = { actor };
-        const send = (url: string | URL, init?: RequestInit) => {
-          const headers = new Headers(init?.headers);
-          if (state.actor) headers.set("X-MCP-Actor", state.actor);
-          return fetch(url, { ...init, headers });
-        };
-        const transport: Transport =
-          type === "SSE"
-            ? new SSEClientTransport(new URL(`${baseUrl}/metamcp/actors/sse`), {
-                fetch: send,
-              })
-            : new StreamableHTTPClientTransport(
-                new URL(`${baseUrl}/metamcp/actors/mcp`),
-                { fetch: send },
-              );
-        const client = new Client({ name: "operator", version: "1.0.0" });
-        consumers.push(client);
-        await client.connect(transport);
-        await client.listTools();
-        return { client, state };
-      }
-
-      // The first listing cold-connects the backend inside caller one's
-      // scope. Later tool calls must not inherit that connection's label.
-      const first = await consumer(" tech.one@example.com ");
-      const second = await consumer("tech.two@example.com");
-      const call = (client: Client, callId: string) =>
-        client.callTool({ name: "actors__echo", arguments: { callId } });
-      const results = await Promise.all([
-        call(first.client, "one"),
-        call(second.client, "two"),
-      ]);
-      first.state.actor = undefined;
-      results.push(await call(first.client, "none"));
-      for (const result of results) expect(result.isError).toBeFalsy();
-
-      expect(seen.filter((r) => r.rpcMethod === "initialize")).toHaveLength(1);
-      const calls = seen.filter((r) => r.rpcMethod === "tools/call");
-      expect(calls).toHaveLength(3);
-      expect(Object.fromEntries(calls.map((r) => [r.callId, r.actor]))).toEqual(
-        {
-          one: "tech.one@example.com",
-          two: "tech.two@example.com",
-          none: undefined,
-        },
+describe("public endpoint actor forwarding", () => {
+  it("attributes concurrent callers and a later unlabelled call on one pooled connection", async () => {
+    async function consumer(actor: string | undefined) {
+      const state = { actor };
+      const send = (url: string | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        if (state.actor) headers.set("X-MCP-Actor", state.actor);
+        return fetch(url, { ...init, headers });
+      };
+      const transport = new StreamableHTTPClientTransport(
+        new URL(`${baseUrl}/metamcp/actors/mcp`),
+        { fetch: send },
       );
+      const client = new Client({ name: "operator", version: "1.0.0" });
+      consumers.push(client);
+      await client.connect(transport);
+      await client.listTools();
+      return { client, state };
+    }
+
+    // The first listing cold-connects the backend inside caller one's
+    // scope. Later tool calls must not inherit that connection's label.
+    const first = await consumer(" tech.one@example.com ");
+    const second = await consumer("tech.two@example.com");
+    const call = (client: Client, callId: string) =>
+      client.callTool({ name: "actors__echo", arguments: { callId } });
+    const results = await Promise.all([
+      call(first.client, "one"),
+      call(second.client, "two"),
+    ]);
+    first.state.actor = undefined;
+    results.push(await call(first.client, "none"));
+    for (const result of results) expect(result.isError).toBeFalsy();
+
+    expect(seen.filter((r) => r.rpcMethod === "initialize")).toHaveLength(1);
+    const calls = seen.filter((r) => r.rpcMethod === "tools/call");
+    expect(calls).toHaveLength(3);
+    expect(Object.fromEntries(calls.map((r) => [r.callId, r.actor]))).toEqual({
+      one: "tech.one@example.com",
+      two: "tech.two@example.com",
+      none: undefined,
     });
-  },
-);
+  });
+});

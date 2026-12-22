@@ -547,8 +547,8 @@ describe("classification of real MCP SDK failures", () => {
   });
 
   it("a real SSE 404 'Session not found' is session-lost and replay-safe", async () => {
-    // SSE session routing belongs to the app, and the gateway's own SSE
-    // routers answer an unknown session with a plain-text 404. Mirror that.
+    // SSE session routing belongs to the backend's app, which commonly answers
+    // an unknown session with a plain-text 404. Mirror that.
     let sessionKnown = true;
     let serverTransport: SSEServerTransport | undefined;
     const base = await listen((req, res) => {

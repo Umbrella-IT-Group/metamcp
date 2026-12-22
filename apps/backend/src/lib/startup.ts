@@ -119,9 +119,8 @@ export async function initializeIdleServers() {
     // would serve INACTIVE backends' tools to the first public session
     // per namespace after every boot — for the session's whole lifetime
     // under persistent sessions. Every consumer that converts idle
-    // servers (sse.ts, streamable-http.ts, getOpenApiServer) asks for
-    // false; nothing in the codebase consumes a true-flavored idle
-    // server.
+    // servers (streamable-http.ts, getOpenApiServer) asks for false;
+    // nothing in the codebase consumes a true-flavored idle server.
     if (namespaceUuids.length > 0) {
       await metaMcpServerPool.ensureIdleServers(namespaceUuids, false);
       console.log(

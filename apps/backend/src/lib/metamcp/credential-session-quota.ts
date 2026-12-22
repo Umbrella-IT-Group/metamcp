@@ -13,12 +13,12 @@ import { SessionIdentity } from "./session-auth";
  * outage). This bounds how many concurrent sessions a single credential can
  * hold, enforced at session CREATION.
  *
- * WHY THE COUNT IS DERIVED, NOT MAINTAINED. Sessions live in two managers
- * (streamable-http + sse), each private to its router. Rather than each
- * creation/cleanup path incrementing and decrementing a counter here, where a
- * single missed decrement would leak the count upward and eventually LOCK OUT
- * a legitimate credential, turning an abuse guard into an availability bug,
- * the count is summed on demand across whatever managers register as counters.
+ * WHY THE COUNT IS DERIVED, NOT MAINTAINED. Sessions live in a manager private
+ * to the public router. Rather than each creation/cleanup path incrementing
+ * and decrementing a counter here, where a single missed decrement would leak
+ * the count upward and eventually LOCK OUT a legitimate credential, turning an
+ * abuse guard into an availability bug, the count is summed on demand across
+ * whatever managers register as counters.
  * The managers delete a session's binding on removeSession, so the derived
  * count is self-healing: it falls the moment a session ends, through every
  * cleanup path, without this module having to be told. The one maintained
@@ -42,8 +42,7 @@ export interface IdentitySessionCounter {
    * recovered session can be admitted at the ceiling (see
    * `checkConcurrentSessionCeiling`'s `evictIdle` and
    * `checkConcurrentSessionCeilingForRecovery`). Only a counter that has this
-   * hook AND a lister can ever have a session chosen; the SSE manager has
-   * neither eviction nor idle tracking, so its sessions are never candidates.
+   * hook AND a lister can ever have a session chosen.
    *
    * Contract, which the admission and recovery paths depend on:
    *  - Before returning, the session is gone from `countSessionsForIdentity`
@@ -62,14 +61,14 @@ export interface IdentitySessionCounter {
 
 /**
  * Read-only activity of one session, from whichever component tracks it.
- * Undefined means "not tracked here" (an SSE session, or one already gone).
+ * Undefined means "not tracked here" (not yet tracked, or already gone).
  */
 export type SessionActivityProbe = (
   sessionId: string,
 ) => { idleMs: number; inFlight: boolean } | undefined;
 
 // Chosen well above real single-credential concurrency. A desktop connector
-// holds one or two sessions; an SSE stream one; an automation host a handful.
+// holds one or two sessions; an automation host a handful.
 // Even with the 24h idle-retention window (PUBLIC_SESSION_TTL_SECONDS) and a
 // client that reconnects without a clean DELETE, a legitimate consumer stays in
 // the low tens, so 100 leaves large headroom while still bounding a runaway
@@ -357,7 +356,7 @@ export interface EvictionCandidate {
  *  - in-flight sessions: a request is running, or an open standalone GET
  *    stream is held, which is how a live Claude Code process looks;
  *  - sessions no probe tracks, and every session of a counter without an
- *    evictor (SSE): with no activity there is nothing to say they are idle;
+ *    evictor: with no activity there is nothing to say they are idle;
  *  - sessions idle for less than `minIdleMs`.
  *
  * Read-only and synchronous: it decides, the caller evicts. Never throws; a
@@ -496,7 +495,7 @@ export interface CredentialSessionSummary {
   idle: number;
   /** Longest idle time among idle sessions, whole seconds; null when none. */
   oldestIdleSeconds: number | null;
-  /** Sessions no probe tracks (SSE, or untracked): neither idle nor in flight. */
+  /** Sessions no probe tracks: neither idle nor in flight. */
   untracked: number;
   /** A lister fault omitted sessions; do not publish the remaining counts as complete. */
   incomplete?: true;

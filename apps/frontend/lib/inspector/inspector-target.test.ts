@@ -287,10 +287,10 @@ describe("inspectorConnectionOptions", () => {
     });
     expect(options).toEqual({
       mcpServerUuid: NS_A.uuid,
-      transportType: "SSE",
+      transportType: "STREAMABLE_HTTP",
       command: "",
       args: "",
-      url: `/mcp-proxy/metamcp/${NS_A.uuid}/sse`,
+      url: `/mcp-proxy/metamcp/${NS_A.uuid}/mcp`,
       isMetaMCP: true,
       includeInactiveServers: false,
       targetEnabled: true,
@@ -301,7 +301,7 @@ describe("inspectorConnectionOptions", () => {
 
   it("matches the route the backend serves", () => {
     // /mcp-proxy is mounted in index.ts, /metamcp under it in mcp-proxy.ts,
-    // and the stream is GET /:uuid/sse in mcp-proxy/metamcp.ts.
+    // and the session opens at POST /:uuid/mcp in mcp-proxy/metamcp.ts.
     const index = readFileSync(path.join(BACKEND_SRC, "index.ts"), "utf8");
     const proxy = readFileSync(
       path.join(BACKEND_SRC, "routers", "mcp-proxy.ts"),
@@ -313,7 +313,7 @@ describe("inspectorConnectionOptions", () => {
     );
     expect(index).toContain('app.use("/mcp-proxy", mcpProxyRouter)');
     expect(proxy).toContain('mcpProxyRouter.use("/metamcp", metamcpRoutes)');
-    expect(route).toContain('metamcpRouter.get("/:uuid/sse"');
+    expect(route).toContain('metamcpRouter.post("/:uuid/mcp"');
 
     const { url } = inspectorConnectionOptions({
       kind: "namespace",
@@ -321,7 +321,7 @@ describe("inspectorConnectionOptions", () => {
       label: NS_A.name,
     });
     expect(url).toBe(
-      "/mcp-proxy/metamcp/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/sse",
+      "/mcp-proxy/metamcp/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/mcp",
     );
   });
 
@@ -330,7 +330,7 @@ describe("inspectorConnectionOptions", () => {
       isAdmin: true,
     });
     const options = inspectorConnectionOptions(target);
-    expect(options.url).toBe(`/mcp-proxy/metamcp/${NS_B.uuid}/sse`);
+    expect(options.url).toBe(`/mcp-proxy/metamcp/${NS_B.uuid}/mcp`);
     expect(options.mcpServerUuid).toBe(NS_B.uuid);
     expect(options.isMetaMCP).toBe(true);
     expect(options.url).not.toContain(EP_2.uuid);
@@ -345,7 +345,7 @@ describe("inspectorConnectionOptions", () => {
       namespaceUuid: "a/b?c#d",
       label: "odd",
     });
-    expect(options.url).toBe("/mcp-proxy/metamcp/a%2Fb%3Fc%23d/sse");
+    expect(options.url).toBe("/mcp-proxy/metamcp/a%2Fb%3Fc%23d/mcp");
   });
 
   it("includes inactive servers only when asked", () => {

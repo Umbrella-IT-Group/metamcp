@@ -53,7 +53,7 @@ function classifyDiscoveryRequest(
     return { kind: "unscoped" };
   }
 
-  // A suffix that is not EXACTLY `/metamcp/<name>/(mcp|sse|api)` names no
+  // A suffix that is not EXACTLY `/metamcp/<name>/(mcp|api)` names no
   // resource this server can answer for. Treated as unknown rather than
   // falling back to the unscoped document, so a junk suffix cannot be used to
   // fish the metadata out of a deployment whose real endpoints are all

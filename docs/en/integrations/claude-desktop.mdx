@@ -18,7 +18,7 @@ Before starting, ensure you have:
 
 ### Using mcp-proxy (Recommended)
 
-Since MetaMCP endpoints are remote only (SSE, Streamable HTTP), Claude Desktop needs a local proxy to connect. Based on testing, `mcp-proxy` is the recommended solution for API key authentication.
+Since MetaMCP endpoints are remote only, Claude Desktop needs a local proxy to connect. Based on testing, `mcp-proxy` is the recommended solution for API key authentication.
 
 <CodeGroup>
 ```json Streamable HTTP (Recommended)
@@ -31,23 +31,6 @@ Since MetaMCP endpoints are remote only (SSE, Streamable HTTP), Claude Desktop n
         "--transport",
         "streamablehttp",
         "http://localhost:12008/metamcp/your-endpoint-name/mcp"
-      ],
-      "env": {
-        "API_ACCESS_TOKEN": "sk_mt_your_api_key_here"
-      }
-    }
-  }
-}
-```
-
-```json SSE (Alternative)
-{
-  "mcpServers": {
-    "MetaMCP": {
-      "command": "uvx",
-      "args": [
-        "mcp-proxy",
-        "http://localhost:12008/metamcp/your-endpoint-name/sse"
       ],
       "env": {
         "API_ACCESS_TOKEN": "sk_mt_your_api_key_here"
@@ -76,7 +59,9 @@ Since MetaMCP endpoints are remote only (SSE, Streamable HTTP), Claude Desktop n
       "command": "uvx",
       "args": [
         "mcp-proxy",
-        "http://localhost:12008/metamcp/research-tools/sse"
+        "--transport",
+        "streamablehttp",
+        "http://localhost:12008/metamcp/research-tools/mcp"
       ],
       "env": {
         "API_ACCESS_TOKEN": "sk_mt_research_key"
@@ -131,7 +116,9 @@ Edit Claude Desktop's configuration file at:
           "command": "uvx",
           "args": [
             "mcp-proxy",
-            "http://localhost:12008/metamcp/public-tools/sse"
+            "--transport",
+            "streamablehttp",
+            "http://localhost:12008/metamcp/public-tools/mcp"
           ]
         }
       }
@@ -167,6 +154,6 @@ For remote MetaMCP instances, simply replace the localhost URL:
 
 - **Replace** `your-endpoint-name` with your actual endpoint name
 - **Replace** `sk_mt_your_api_key_here` with your MetaMCP API key
-- **mcp-proxy** handles the protocol conversion between stdio and HTTP/SSE
+- **mcp-proxy** handles the protocol conversion between stdio and Streamable HTTP
 - **Environment variables** are the secure way to pass API keys
 - For detailed troubleshooting, see [issue #76](https://github.com/metatool-ai/metamcp/issues/76) 

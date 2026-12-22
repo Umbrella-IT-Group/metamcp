@@ -41,8 +41,8 @@ export const executeToolWithMiddleware = async (
     // request, plus the consumer's label and account email. Resolved per call,
     // from this request, because the OpenAPI session id is shared across every
     // consumer of the namespace and therefore identifies nobody. It is built
-    // by `callerBinding`, the same function the Streamable-HTTP and SSE legs
-    // use, so the three transports cannot describe one credential differently.
+    // by `callerBinding`, the same function the Streamable-HTTP legs use, so
+    // the two transports cannot describe one credential differently.
     const caller = callerBinding(req, clientIdentity);
 
     // Create middleware-enabled handlers

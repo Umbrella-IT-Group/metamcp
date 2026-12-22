@@ -14,7 +14,7 @@ import type { Translate } from "./translate";
  *
  * A target is a registered server (reached through the proxy's per-server
  * routes, as before), or, for administrators, a namespace or an endpoint
- * through the gateway's admin namespace route (`/mcp-proxy/metamcp/<uuid>/sse`).
+ * through the gateway's admin namespace route (`/mcp-proxy/metamcp/<uuid>/mcp`).
  *
  * An endpoint target is a PREVIEW OF THAT ENDPOINT'S NAMESPACE. The admin route
  * has no endpoint concept: it serves a namespace to a signed-in administrator.
@@ -163,10 +163,10 @@ export function inspectorConnectionOptions(
     case "endpoint":
       return {
         mcpServerUuid: target.namespaceUuid,
-        transportType: McpServerTypeEnum.enum.SSE,
+        transportType: McpServerTypeEnum.enum.STREAMABLE_HTTP,
         command: "",
         args: "",
-        url: `/mcp-proxy/metamcp/${encodeURIComponent(target.namespaceUuid)}/sse`,
+        url: `/mcp-proxy/metamcp/${encodeURIComponent(target.namespaceUuid)}/mcp`,
         isMetaMCP: true,
         includeInactiveServers: includeInactive,
         targetEnabled: true,

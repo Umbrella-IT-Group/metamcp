@@ -161,23 +161,6 @@ export function EndpointsList({ onRefresh }: EndpointsListProps) {
             <div className="text-xs text-muted-foreground space-y-1">
               <div className="flex items-center gap-2">
                 <span>
-                  SSE: {getAppUrl()}/metamcp/{endpoint.name}/sse
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-2 w-2 p-0 hover:bg-muted"
-                  onClick={() => {
-                    const url = `${getAppUrl()}/metamcp/${endpoint.name}/sse`;
-                    navigator.clipboard.writeText(url);
-                    toast.success(t("endpoints:list.sseUrlCopied"));
-                  }}
-                >
-                  <Copy className="h-2 w-2" />
-                </Button>
-              </div>
-              <div className="flex items-center gap-2">
-                <span>
                   Streamable HTTP: {getAppUrl()}/metamcp/{endpoint.name}/mcp
                 </span>
                 <Button
@@ -317,12 +300,6 @@ export function EndpointsList({ onRefresh }: EndpointsListProps) {
       cell: ({ row }) => {
         const endpoint = row.original;
 
-        const copyFullSseUrl = () => {
-          const baseUrl = `${getAppUrl()}/metamcp/${endpoint.name}/sse`;
-          navigator.clipboard.writeText(baseUrl);
-          toast.success(t("endpoints:list.sseUrlCopied"));
-        };
-
         const copyFullShttpUrl = () => {
           const baseUrl = `${getAppUrl()}/metamcp/${endpoint.name}/mcp`;
           navigator.clipboard.writeText(baseUrl);
@@ -350,13 +327,6 @@ export function EndpointsList({ onRefresh }: EndpointsListProps) {
         // just 401, so the URL is copied with the placeholder for the
         // operator to substitute with a key they hold.
         const getApiKey = () => "YOUR_API_KEY";
-
-        const copyFullSseUrlWithApiKey = () => {
-          const apiKey = getApiKey();
-          const baseUrl = `${getAppUrl()}/metamcp/${endpoint.name}/sse?api_key=${apiKey}`;
-          navigator.clipboard.writeText(baseUrl);
-          toast.success(t("endpoints:list.sseUrlWithApiKeyCopied"));
-        };
 
         const copyFullShttpUrlWithApiKey = () => {
           const apiKey = getApiKey();
@@ -402,10 +372,6 @@ export function EndpointsList({ onRefresh }: EndpointsListProps) {
                 <Copy className="mr-2 h-4 w-4" />
                 {t("endpoints:list.copyEndpointUuid")}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={copyFullSseUrl}>
-                <Link className="mr-2 h-4 w-4" />
-                {t("endpoints:list.copyFullSseUrl")}
-              </DropdownMenuItem>
               <DropdownMenuItem onClick={copyFullShttpUrl}>
                 <Link className="mr-2 h-4 w-4" />
                 {t("endpoints:list.copyFullShttpUrl")}
@@ -420,10 +386,6 @@ export function EndpointsList({ onRefresh }: EndpointsListProps) {
               </DropdownMenuItem>
               {endpoint.use_query_param_auth && (
                 <>
-                  <DropdownMenuItem onClick={copyFullSseUrlWithApiKey}>
-                    <Link className="mr-2 h-4 w-4" />
-                    {t("endpoints:list.copySseUrlWithApiKey")}
-                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={copyFullShttpUrlWithApiKey}>
                     <Link className="mr-2 h-4 w-4" />
                     {t("endpoints:list.copyShttpUrlWithApiKey")}

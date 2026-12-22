@@ -78,9 +78,9 @@ export function cancelPassthroughEnabled(
  * transport merely closes. Returns an unlink function.
  *
  * Why the difference matters: cancelling a backend request interrupts a call
- * that may be a write. A dropped connection (the legacy /sse endpoint closes
- * a session's handlers on any stream drop and has no keepalive) is not a
- * decision to stop, and the gateway has always let such a call finish.
+ * that may be a write. A closed transport (a dropped connection, a DELETE, a
+ * reaped or evicted session) is not a decision to stop, and the gateway has
+ * always let such a call finish.
  *
  * The SDK aborts a handler's signal for two reasons that cannot be told apart
  * by the signal's reason: `_oncancel` (the consumer's notification) and

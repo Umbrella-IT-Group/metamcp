@@ -2,7 +2,7 @@
  * `GET /metamcp/` — the unauthenticated estate listing.
  *
  * The handler returned every endpoint's name, description, namespace and all
- * four URL forms (mcp / sse / api / openapi.json) to any caller who could
+ * URL form (mcp / api / openapi.json) to any caller who could
  * reach the host: a directory of the whole integration estate, and a ready
  * target list for the auth-gated MCP legs. It is the same topology disclosure
  * `/health/upstream` was gated for (`servers[]` there), served by a second
@@ -17,7 +17,7 @@
  *  - the endpoints repository — asserting it stays UNCALLED for an anonymous
  *    request is half the point: the gate runs before the query, so the public
  *    path no longer reaches postgres at all.
- *  - the four sub-routers, replaced by empty routers, so importing this
+ *  - the three sub-routers, replaced by empty routers, so importing this
  *    module does not drag in the MCP transports, the pool, or `@/db`.
  */
 import type { Server } from "node:http";
@@ -65,9 +65,6 @@ vi.mock("./public-metamcp/openapi", async () => ({
 // this stub only keeps `@/db` out of this file's import graph and asserts
 // nothing about those routes.
 vi.mock("./public-metamcp/admin", async () => ({
-  default: (await import("express")).Router(),
-}));
-vi.mock("./public-metamcp/sse", async () => ({
   default: (await import("express")).Router(),
 }));
 vi.mock("./public-metamcp/streamable-http", async () => ({
@@ -157,7 +154,7 @@ describe("GET /metamcp/ — estate listing is admin-only", () => {
     expect(h.findAllWithNamespaces).not.toHaveBeenCalled();
   });
 
-  it("gives an admin the full listing with all four URL forms", async () => {
+  it("gives an admin the full listing with all three URL forms", async () => {
     h.isAdminHealthRequest.mockResolvedValue(true);
 
     const response = await fetch(`${baseUrl}/metamcp/`);
@@ -172,7 +169,6 @@ describe("GET /metamcp/ — estate listing is admin-only", () => {
         namespace: "umbrella-internal",
         endpoints: {
           mcp: "/metamcp/autotask/mcp",
-          sse: "/metamcp/autotask/sse",
           api: "/metamcp/autotask/api",
           openapi: "/metamcp/autotask/api/openapi.json",
         },
@@ -183,7 +179,6 @@ describe("GET /metamcp/ — estate listing is admin-only", () => {
         namespace: "umbrella-internal",
         endpoints: {
           mcp: "/metamcp/m365/mcp",
-          sse: "/metamcp/m365/sse",
           api: "/metamcp/m365/api",
           openapi: "/metamcp/m365/api/openapi.json",
         },
@@ -228,7 +223,6 @@ describe("buildPublicEndpointsBody", () => {
         namespace: "ns",
         endpoints: {
           mcp: "/metamcp/autotask/mcp",
-          sse: "/metamcp/autotask/sse",
           api: "/metamcp/autotask/api",
           openapi: "/metamcp/autotask/api/openapi.json",
         },

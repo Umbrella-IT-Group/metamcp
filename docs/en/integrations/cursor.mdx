@@ -70,27 +70,15 @@ Create or edit your `mcp.json` file in Cursor's configuration directory:
 
 ### Transport Types
 
-MetaMCP supports different transport protocols. **Streamable HTTP is recommended** for Cursor:
+MetaMCP endpoints speak **Streamable HTTP**:
 
 <AccordionGroup>
-  <Accordion title="Streamable HTTP (Recommended)">
+  <Accordion title="Streamable HTTP">
     ```json
     {
       "mcpServers": {
         "MetaMCP": {
           "url": "http://localhost:12008/metamcp/your-endpoint-name/mcp"
-        }
-      }
-    }
-    ```
-  </Accordion>
-
-  <Accordion title="SSE (Alternative)">
-    ```json
-    {
-      "mcpServers": {
-        "MetaMCP": {
-          "url": "http://localhost:12008/metamcp/your-endpoint-name/sse"
         }
       }
     }
@@ -125,7 +113,7 @@ MetaMCP supports different transport protocols. **Streamable HTTP is recommended
     {
       "mcpServers": {
         "MetaMCP": {
-          "url": "http://localhost:12008/metamcp/public-tools/sse"
+          "url": "http://localhost:12008/metamcp/public-tools/mcp"
         }
       }
     }

@@ -6,7 +6,7 @@
  * `audit-emitter` is mocked at the module seam — it reaches `audit-log.repo`
  * and therefore `db/index`, which throws without DATABASE_URL. Only the
  * envelope this module builds is under test here; that it lands on the right
- * legs is pinned at the route level in `streamable-http.test.ts` / `sse.test.ts`.
+ * legs is pinned at the route level in `streamable-http.test.ts`.
  */
 
 import type { DatabaseEndpoint } from "@repo/zod-types";

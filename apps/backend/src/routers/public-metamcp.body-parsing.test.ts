@@ -17,8 +17,8 @@
  *  - the streamable-HTTP router, replaced by a controlled first child that
  *    reports whether the body reached it unread (only for requests carrying
  *    the probe header; everything else falls through),
- *  - the SSE and admin routers, replaced by empty routers so `@/db` stays out
- *    of the import graph (the admin router's own parser is pinned elsewhere),
+ *  - the admin router, replaced by an empty router so `@/db` stays out of the
+ *    import graph (the admin router's own parser is pinned elsewhere),
  *  - the repositories the lookup and the API-key check read,
  *  - the tool executor, which records the body it was handed.
  */
@@ -116,9 +116,6 @@ vi.mock("./public-metamcp/streamable-http", async () => {
   });
   return { default: router };
 });
-vi.mock("./public-metamcp/sse", async () => ({
-  default: (await import("express")).Router(),
-}));
 vi.mock("./public-metamcp/admin", async () => ({
   default: (await import("express")).Router(),
 }));

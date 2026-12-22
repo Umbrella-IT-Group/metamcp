@@ -119,14 +119,11 @@ vi.mock("../lib/health-upstream", () => ({
 
 // Empty stand-ins so importing the public router does not pull in the MCP
 // transports or the server pool; the CORS middleware under test runs ahead of
-// all four.
+// all three.
 vi.mock("./public-metamcp/openapi", async () => ({
   openApiRouter: (await import("express")).Router(),
 }));
 vi.mock("./public-metamcp/admin", async () => ({
-  default: (await import("express")).Router(),
-}));
-vi.mock("./public-metamcp/sse", async () => ({
   default: (await import("express")).Router(),
 }));
 vi.mock("./public-metamcp/streamable-http", async () => ({

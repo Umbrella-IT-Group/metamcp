@@ -272,12 +272,12 @@ describe("listSessionsForIdentity feeds the ceiling summary", () => {
 });
 
 describe("ceiling summary, end to end with the real manager and sweeper", () => {
-  it("names the endpoints, splits in-flight from idle, and counts SSE-style sessions as untracked", () => {
+  it("names the endpoints, splits in-flight from idle, and counts untracked sessions", () => {
     resetSessionCountersForTests();
     const streamable = new SessionLifetimeManagerImpl<{ id: string }>("http");
-    const sse = new SessionLifetimeManagerImpl<{ id: string }>("sse");
+    const second = new SessionLifetimeManagerImpl<{ id: string }>("second");
     registerSessionCounter(streamable);
-    registerSessionCounter(sse);
+    registerSessionCounter(second);
 
     let clock = 1_000_000;
     const sweeper = new PublicSessionSweeper(
@@ -303,8 +303,8 @@ describe("ceiling summary, end to end with the real manager and sweeper", () => 
     sweeper.touch("h1");
     sweeper.markInFlight("h3");
     clock += 5_000;
-    // One SSE session the sweeper does not track.
-    sse.addSession("s1", { id: "s1" }, bind("ninja"));
+    // One session the sweeper does not track.
+    second.addSession("s1", { id: "s1" }, bind("ninja"));
     // Another credential's session must not appear.
     streamable.addSession(
       "x1",

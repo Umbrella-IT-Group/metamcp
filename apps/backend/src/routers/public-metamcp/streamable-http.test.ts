@@ -1766,13 +1766,12 @@ describe("m365 identity gate (via dispatchTracked) — oauth + acts-as api keys 
     expect(context).toBeUndefined();
   });
 
-  it("SSE and the OpenAPI bridge stay fail-closed BY DESIGN — no m365 context wiring exists there", () => {
+  it("the OpenAPI bridge stays fail-closed BY DESIGN — no m365 context wiring exists there", () => {
     // Source-level pin (there is no express harness in this repo's test
     // setup): the identity gate must exist ONLY in streamable-http.ts.
     // If this fails, someone wired delegated identity into another
     // transport — that needs its own security review, not a silent pass.
     const files = [
-      "sse.ts",
       join("openapi", "routes.ts"),
       join("openapi", "handlers.ts"),
       join("openapi", "tool-execution.ts"),

@@ -3,7 +3,7 @@ title: "General Stdio Integration using `mcp-remote` with OAuth"
 description: "Configure any stdio-based MCP client to connect to MetaMCP endpoints using mcp-remote with OAuth authentication"
 ---
 
-**General Stdio Integration with OAuth** allows any MCP client that supports stdio servers to connect to MetaMCP's remote endpoints using OAuth authentication. Since MetaMCP endpoints are remote-only (SSE, Streamable HTTP), you'll need a local proxy to bridge the connection.
+**General Stdio Integration with OAuth** allows any MCP client that supports stdio servers to connect to MetaMCP's remote endpoints using OAuth authentication. Since MetaMCP endpoints are remote-only, you'll need a local proxy to bridge the connection.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ Before starting, ensure you have:
 
 ### Using mcp-remote (Required)
 
-Since MetaMCP endpoints are remote only, you need `mcp-remote` to convert between stdio and HTTP/SSE protocols with OAuth authentication.
+Since MetaMCP endpoints are remote only, you need `mcp-remote` to convert between stdio and Streamable HTTP with OAuth authentication.
 
 <CodeGroup>
 ```json Basic OAuth Configuration
@@ -81,7 +81,7 @@ When you first connect, `mcp-remote` will:
 
 - **Use** `http://localhost:12008/metamcp/your-endpoint-name/mcp` for OAuth authentication
 - **Replace** `your-endpoint-name` with your actual endpoint name for public endpoints
-- **mcp-remote** handles the protocol conversion between stdio and HTTP/SSE
+- **mcp-remote** handles the protocol conversion between stdio and Streamable HTTP
 - **OAuth flow** requires browser interaction on first connection
 - **No manual OAuth setup** required - MetaMCP handles it automatically
 

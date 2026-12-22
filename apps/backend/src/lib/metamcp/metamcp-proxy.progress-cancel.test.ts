@@ -695,8 +695,8 @@ describe("a closed consumer transport is not a cancel", () => {
     await flush();
     expect(target.calls).toHaveLength(1);
 
-    // The legacy SSE transport reports a dropped stream through onclose and
-    // never calls close() (the SDK's server/sse.js).
+    // A transport can report a dropped stream through onclose without close()
+    // ever being called on it.
     transport.drop();
     await flush();
 

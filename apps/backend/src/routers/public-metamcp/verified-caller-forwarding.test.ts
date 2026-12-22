@@ -15,9 +15,7 @@
 import type { Server } from "node:http";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -195,7 +193,6 @@ import { createMetaMcpClient } from "../../lib/metamcp/client";
 import { createServer } from "../../lib/metamcp/metamcp-proxy";
 import { toolsSyncCache } from "../../lib/metamcp/tools-sync-cache";
 import { openApiRouter } from "./openapi";
-import sseRouter from "./sse";
 import streamableHttpRouter, { cleanupSession } from "./streamable-http";
 
 interface SeenRequest {
@@ -288,7 +285,7 @@ beforeEach(async () => {
     }
     res.json({ jsonrpc: "2.0", id: message?.id, result });
   });
-  app.use("/metamcp", sseRouter, streamableHttpRouter, openApiRouter);
+  app.use("/metamcp", streamableHttpRouter, openApiRouter);
   await new Promise<void>((resolve) => {
     httpServer = app.listen(0, "127.0.0.1", resolve);
   });
@@ -353,77 +350,67 @@ afterEach(async () => {
   }
 });
 
-describe.each(["SSE", "STREAMABLE_HTTP"] as const)(
-  "%s public endpoint verified caller",
-  (type) => {
-    it("each consumer's tool calls name its verified identity, never the id it forged", async () => {
-      async function consumer(credential: string) {
-        const send = (url: string | URL, init?: RequestInit) => {
-          const headers = new Headers(init?.headers);
-          headers.set("Authorization", `Bearer ${credential}`);
-          // Every consumer claims to be the same victim.
-          headers.set("X-Umbrella-User-Id", "user-victim");
-          return fetch(url, { ...init, headers });
-        };
-        const transport: Transport =
-          type === "SSE"
-            ? new SSEClientTransport(new URL(`${baseUrl}/metamcp/team/sse`), {
-                fetch: send,
-              })
-            : new StreamableHTTPClientTransport(
-                new URL(`${baseUrl}/metamcp/team/mcp`),
-                { fetch: send },
-              );
-        const client = new Client({ name: "teammate", version: "1.0.0" });
-        consumers.push(client);
-        await client.connect(transport);
-        await client.listTools();
-        return client;
-      }
+describe("public endpoint verified caller", () => {
+  it("each consumer's tool calls name its verified identity, never the id it forged", async () => {
+    async function consumer(credential: string) {
+      const send = (url: string | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Authorization", `Bearer ${credential}`);
+        // Every consumer claims to be the same victim.
+        headers.set("X-Umbrella-User-Id", "user-victim");
+        return fetch(url, { ...init, headers });
+      };
+      const transport = new StreamableHTTPClientTransport(
+        new URL(`${baseUrl}/metamcp/team/mcp`),
+        { fetch: send },
+      );
+      const client = new Client({ name: "teammate", version: "1.0.0" });
+      consumers.push(client);
+      await client.connect(transport);
+      await client.listTools();
+      return client;
+    }
 
-      // The first listing cold-connects the backend inside the first
-      // consumer's scope; the handshake must still name nobody.
-      const owner = await consumer("key-owner");
-      const actsAs = await consumer("key-acts-as");
-      const oauth = await consumer("oauth-token");
-      const ownerless = await consumer("key-ownerless");
-      const call = (client: Client, callId: string) =>
-        client.callTool({ name: "team__echo", arguments: { callId } });
-      const results = await Promise.all([
-        call(owner, "owner"),
-        call(actsAs, "acts-as"),
-        call(oauth, "oauth"),
-        call(ownerless, "ownerless"),
-      ]);
-      for (const result of results) expect(result.isError).toBeFalsy();
+    // The first listing cold-connects the backend inside the first
+    // consumer's scope; the handshake must still name nobody.
+    const owner = await consumer("key-owner");
+    const actsAs = await consumer("key-acts-as");
+    const oauth = await consumer("oauth-token");
+    const ownerless = await consumer("key-ownerless");
+    const call = (client: Client, callId: string) =>
+      client.callTool({ name: "team__echo", arguments: { callId } });
+    const results = await Promise.all([
+      call(owner, "owner"),
+      call(actsAs, "acts-as"),
+      call(oauth, "oauth"),
+      call(ownerless, "ownerless"),
+    ]);
+    for (const result of results) expect(result.isError).toBeFalsy();
 
-      const calls = seen.filter((r) => r.rpcMethod === "tools/call");
-      expect(calls).toHaveLength(4);
-      expect(
-        Object.fromEntries(calls.map((r) => [r.callId, r.userId])),
-      ).toEqual({
-        owner: "user-owner",
-        "acts-as": "user-bound",
-        oauth: "user-oauth",
-        ownerless: undefined,
-      });
-
-      // Handshake, listing and stream traffic carry no identity.
-      expect(seen.filter((r) => r.rpcMethod === "initialize")).toHaveLength(1);
-      for (const r of seen.filter((r) => r.rpcMethod !== "tools/call")) {
-        expect([r.method, r.rpcMethod, r.userId]).toEqual([
-          r.method,
-          r.rpcMethod,
-          undefined,
-        ]);
-      }
-      // Neither forged value reached the backend on any request.
-      const values = seen.map((r) => r.userId);
-      expect(values).not.toContain("user-victim");
-      expect(values).not.toContain("user-stored");
+    const calls = seen.filter((r) => r.rpcMethod === "tools/call");
+    expect(calls).toHaveLength(4);
+    expect(Object.fromEntries(calls.map((r) => [r.callId, r.userId]))).toEqual({
+      owner: "user-owner",
+      "acts-as": "user-bound",
+      oauth: "user-oauth",
+      ownerless: undefined,
     });
-  },
-);
+
+    // Handshake, listing and stream traffic carry no identity.
+    expect(seen.filter((r) => r.rpcMethod === "initialize")).toHaveLength(1);
+    for (const r of seen.filter((r) => r.rpcMethod !== "tools/call")) {
+      expect([r.method, r.rpcMethod, r.userId]).toEqual([
+        r.method,
+        r.rpcMethod,
+        undefined,
+      ]);
+    }
+    // Neither forged value reached the backend on any request.
+    const values = seen.map((r) => r.userId);
+    expect(values).not.toContain("user-victim");
+    expect(values).not.toContain("user-stored");
+  });
+});
 
 /** The identifying pair and the email from a recorded `X-Umbrella-Caller`. */
 function callerSeen(r: SeenRequest): {
@@ -446,7 +433,6 @@ function callerSeen(r: SeenRequest): {
 
 /** A consumer that presents `credential` and also sends both identity headers itself. */
 async function consumerSendingIdentityHeaders(
-  type: "SSE" | "STREAMABLE_HTTP",
   credential: string,
 ): Promise<Client> {
   const send = (url: string | URL, init?: RequestInit) => {
@@ -456,15 +442,10 @@ async function consumerSendingIdentityHeaders(
     headers.set("X-Umbrella-Caller", "v1.c3VwcGxpZWQ");
     return fetch(url, { ...init, headers });
   };
-  const transport: Transport =
-    type === "SSE"
-      ? new SSEClientTransport(new URL(`${baseUrl}/metamcp/team/sse`), {
-          fetch: send,
-        })
-      : new StreamableHTTPClientTransport(
-          new URL(`${baseUrl}/metamcp/team/mcp`),
-          { fetch: send },
-        );
+  const transport = new StreamableHTTPClientTransport(
+    new URL(`${baseUrl}/metamcp/team/mcp`),
+    { fetch: send },
+  );
   const client = new Client({ name: "teammate", version: "1.0.0" });
   consumers.push(client);
   await client.connect(transport);
@@ -472,81 +453,78 @@ async function consumerSendingIdentityHeaders(
   return client;
 }
 
-describe.each(["SSE", "STREAMABLE_HTTP"] as const)(
-  "%s public endpoint verified credential",
-  (type) => {
-    it("each consumer's tool calls carry its own credential and account email in X-Umbrella-Caller, never one the consumer sent", async () => {
-      const names = [
-        "key-owner",
-        "key-owner-second",
-        "key-acts-as",
-        "oauth-token",
-        "oauth-token-other-client",
-        "key-ownerless",
-      ];
-      const clients: Client[] = [];
-      for (const name of names)
-        clients.push(await consumerSendingIdentityHeaders(type, name));
-      const results = await Promise.all(
-        clients.map((client, index) =>
-          client.callTool({
-            name: "team__echo",
-            arguments: { callId: names[index] },
-          }),
-        ),
-      );
-      for (const result of results) expect(result.isError).toBeFalsy();
+describe("public endpoint verified credential", () => {
+  it("each consumer's tool calls carry its own credential and account email in X-Umbrella-Caller, never one the consumer sent", async () => {
+    const names = [
+      "key-owner",
+      "key-owner-second",
+      "key-acts-as",
+      "oauth-token",
+      "oauth-token-other-client",
+      "key-ownerless",
+    ];
+    const clients: Client[] = [];
+    for (const name of names)
+      clients.push(await consumerSendingIdentityHeaders(name));
+    const results = await Promise.all(
+      clients.map((client, index) =>
+        client.callTool({
+          name: "team__echo",
+          arguments: { callId: names[index] },
+        }),
+      ),
+    );
+    for (const result of results) expect(result.isError).toBeFalsy();
 
-      const calls = seen.filter((r) => r.rpcMethod === "tools/call");
-      expect(calls).toHaveLength(names.length);
-      expect(
-        Object.fromEntries(calls.map((r) => [r.callId, callerSeen(r)])),
-      ).toEqual({
-        "key-owner": {
-          pair: "user-owner api_key:00000000-0000-4000-8000-0000000000c1",
-          email: "owner@example.com",
-          label: "label for user-owner",
-        },
-        "key-owner-second": {
-          pair: "user-owner api_key:00000000-0000-4000-8000-0000000000c2",
-          email: "owner@example.com",
-          label: "label for user-owner",
-        },
-        // The acts-as user's email could not be read: null, never the key
-        // owner's.
-        "key-acts-as": {
-          pair: "user-bound api_key:00000000-0000-4000-8000-0000000000c3",
-          email: null,
-          label: "label for user-bound",
-        },
-        "oauth-token": {
-          pair: "user-oauth oauth:mcp_client_first",
-          email: "oauth.user@example.com",
-          label: "label for user-oauth",
-        },
-        "oauth-token-other-client": {
-          pair: "user-oauth oauth:mcp_client_second",
-          email: "oauth.user@example.com",
-          label: "label for user-oauth",
-        },
-        "key-ownerless": null,
-      });
-
-      // Handshake, listing and stream traffic carry no caller header, and
-      // the values the consumer sent or the row stores reached the backend on
-      // no request.
-      for (const r of seen.filter((r) => r.rpcMethod !== "tools/call")) {
-        expect([r.method, r.rpcMethod, r.caller]).toEqual([
-          r.method,
-          r.rpcMethod,
-          undefined,
-        ]);
-      }
-      expect(seen.map((r) => r.caller)).not.toContain("v1.c3VwcGxpZWQ");
-      expect(seen.map((r) => r.userId)).not.toContain("user-supplied");
+    const calls = seen.filter((r) => r.rpcMethod === "tools/call");
+    expect(calls).toHaveLength(names.length);
+    expect(
+      Object.fromEntries(calls.map((r) => [r.callId, callerSeen(r)])),
+    ).toEqual({
+      "key-owner": {
+        pair: "user-owner api_key:00000000-0000-4000-8000-0000000000c1",
+        email: "owner@example.com",
+        label: "label for user-owner",
+      },
+      "key-owner-second": {
+        pair: "user-owner api_key:00000000-0000-4000-8000-0000000000c2",
+        email: "owner@example.com",
+        label: "label for user-owner",
+      },
+      // The acts-as user's email could not be read: null, never the key
+      // owner's.
+      "key-acts-as": {
+        pair: "user-bound api_key:00000000-0000-4000-8000-0000000000c3",
+        email: null,
+        label: "label for user-bound",
+      },
+      "oauth-token": {
+        pair: "user-oauth oauth:mcp_client_first",
+        email: "oauth.user@example.com",
+        label: "label for user-oauth",
+      },
+      "oauth-token-other-client": {
+        pair: "user-oauth oauth:mcp_client_second",
+        email: "oauth.user@example.com",
+        label: "label for user-oauth",
+      },
+      "key-ownerless": null,
     });
-  },
-);
+
+    // Handshake, listing and stream traffic carry no caller header, and
+    // the values the consumer sent or the row stores reached the backend on
+    // no request.
+    for (const r of seen.filter((r) => r.rpcMethod !== "tools/call")) {
+      expect([r.method, r.rpcMethod, r.caller]).toEqual([
+        r.method,
+        r.rpcMethod,
+        undefined,
+      ]);
+    }
+    expect(seen.map((r) => r.caller)).not.toContain("v1.c3VwcGxpZWQ");
+    expect(seen.map((r) => r.userId)).not.toContain("user-supplied");
+  });
+});
 
 /**
  * One OpenAPI bridge call (`POST /metamcp/<endpoint>/api/<tool>`), as n8n and
@@ -602,7 +580,7 @@ const BRIDGE_EXPECTED: Record<
     label: "label for user-oauth",
   },
   // A key with no owner resolves no user id: the backend sees no identity at
-  // all, exactly as on Streamable HTTP and SSE, and never a supplied one.
+  // all, exactly as on Streamable HTTP, and never a supplied one.
   "key-ownerless": null,
 };
 

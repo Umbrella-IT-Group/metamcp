@@ -73,7 +73,7 @@ describe("inspectorCaller", () => {
  *
  * `inspectorCaller` being correct is worth nothing if nothing calls it. The
  * tests above build a caller and assert its shape; every one of them stays
- * green if all three `runWithCallerContext` wraps are deleted, because the
+ * green if both `runWithCallerContext` wraps are deleted, because the
  * function itself is untouched by that deletion. What the deletion actually
  * does is silent: the auditing middleware falls back to reading a store no
  * request entered, so Inspector tool calls resume writing the fully
@@ -89,11 +89,11 @@ describe("Inspector caller-context wiring", () => {
 
   const occurrences = (pattern: RegExp) => source.match(pattern)?.length ?? 0;
 
-  it("wraps all three tool-carrying dispatches, not merely one of them", () => {
-    // A `toContain` would go green with two of the three deleted, which is
-    // most of the hole. The count is the assertion.
+  it("wraps both tool-carrying dispatches, not merely one of them", () => {
+    // A `toContain` would go green with one of the two deleted, which is half
+    // the hole. The count is the assertion.
     expect(occurrences(/runWithCallerContext\(inspectorCaller\(req\)/g)).toBe(
-      3,
+      2,
     );
   });
 
@@ -105,10 +105,6 @@ describe("Inspector caller-context wiring", () => {
     [
       "POST /:uuid/mcp, existing session",
       /runWithCallerContext\(inspectorCaller\(req\),\s*\(\)\s*=>\s*\(transport as StreamableHTTPServerTransport\)\.handleRequest\(req, res\)/,
-    ],
-    [
-      "POST /:uuid/message, SSE transport",
-      /runWithCallerContext\(inspectorCaller\(req\),\s*\(\)\s*=>\s*transport\.handlePostMessage\(req, res\)/,
     ],
   ])("keeps the wrap on the %s dispatch", (_label, pattern) => {
     // Structural rather than a bare count: without these, someone could
@@ -122,9 +118,9 @@ describe("Inspector caller-context wiring", () => {
     // server-to-client stream and carries no `tools/call`, so there is no
     // audit row for a caller context to attribute. Pinning the TOTAL is what
     // makes that exclusion explicit instead of assumed. A future route that
-    // adds a fourth dispatch turns this red and has to decide, rather than
+    // adds another dispatch turns this red and has to decide, rather than
     // inheriting an un-attributed path by default.
-    expect(occurrences(/\.handleRequest\(|\.handlePostMessage\(/g)).toBe(4);
+    expect(occurrences(/\.handleRequest\(|\.handlePostMessage\(/g)).toBe(3);
   });
 });
 
