@@ -20,10 +20,9 @@ import { resolveClientIp } from "./client-ip";
  * This is the module `createContext` reaches through a LAZY dynamic import, the
  * same way it reaches the disabled-account check: it touches the repositories
  * and thus `db/index`, so a top-level import here would make `trpc.ts`
- * un-loadable without a database, and error-formatter.test.ts imports `trpc.ts`
- * with `../auth` mocked precisely because the tRPC instance is independent of
- * all that. Deferring the import keeps that true; the database is touched when a
- * BEARER request arrives, not when the router is defined.
+ * unloadable without a database. Deferring the import keeps that from
+ * happening; the database is touched when a BEARER request arrives, not when
+ * the module is loaded.
  *
  * WHY A SYNTHETIC SESSION IS SAFE. Nothing downstream reads a session field:
  * protectedProcedure only tests `!ctx.session` for truthiness, and no impl reads

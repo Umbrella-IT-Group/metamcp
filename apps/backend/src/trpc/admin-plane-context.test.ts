@@ -7,7 +7,7 @@
  * resolution leaves the request unauthenticated, that a non-Bearer Authorization
  * header never reaches the resolver, and — the DB-loadable invariant the lazy
  * import exists for — that this module imports with `../auth` mocked and NO
- * database, exactly as error-formatter.test.ts relies on.
+ * database.
  *
  * `../auth` is mocked (it throws at load without secrets and pulls a live pg
  * Pool); the disabled-account lookup and the admin-plane resolver are mocked at
@@ -281,7 +281,7 @@ describe("createContext: admin-plane key refused by its IP policy (migration 004
   it("answers HTTP 403 through the real tRPC request handler, for any procedure", async () => {
     resolveMock.mockResolvedValue({ ipDenied: true });
     const { router, protectedProcedure, publicProcedure } = await import(
-      "../trpc"
+      "@repo/trpc"
     );
     const { fetchRequestHandler } = await import("@trpc/server/adapters/fetch");
     const appRouter = router({

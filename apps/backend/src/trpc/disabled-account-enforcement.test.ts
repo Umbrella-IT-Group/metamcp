@@ -20,7 +20,7 @@
  *
  * `../auth` is mocked so this file can drive createContext without a live
  * better-auth instance, and the users repository is mocked so it needs no
- * database — the same pattern error-formatter.test.ts uses.
+ * database — the same pattern admin-plane-context.test.ts uses.
  */
 
 import type { Request, Response } from "express";

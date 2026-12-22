@@ -10,8 +10,8 @@ import logger from "@/utils/logger";
  * POST of malformed JSON to any non-proxy route —
  * `curl -X POST .../trpc/x -H 'Content-Type: application/json' --data-binary '{bad'`
  * — came back with a full stack trace. `express.json()` rejects the body
- * BEFORE tRPC is ever reached, so neither tRPC errorFormatter (the one in
- * `packages/trpc/src/trpc.ts` or the backend's own) was on that path, and
+ * BEFORE tRPC is ever reached, so the tRPC errorFormatter (in
+ * `packages/trpc/src/trpc.ts`) was not on that path, and
  * nothing else was: the response was written by Express's built-in final
  * handler, which serialises `err.stack` whenever NODE_ENV is not
  * "production". The production `Dockerfile` used to set no NODE_ENV (its
