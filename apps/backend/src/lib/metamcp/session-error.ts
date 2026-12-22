@@ -264,6 +264,10 @@ export function isMcpErrorShape(error: Error): boolean {
   );
 }
 
+// What the SDK transport writes before the body of an HTTP error answer to a
+// POST. A refused stream reads "Failed to open SSE stream" there instead.
+const POST_ERROR_PREFIX = "Streamable HTTP error: Error POSTing to endpoint: ";
+
 function isHttpSessionNotFoundError(error: Error): boolean {
   if (!error.message.includes(SESSION_NOT_FOUND)) {
     return false;
@@ -273,12 +277,39 @@ function isHttpSessionNotFoundError(error: Error): boolean {
   // Match the transport's own POST error, never a status quoted in the body.
   // A 5xx can relay "HTTP 404: Session not found" from a downstream service
   // after performing a side effect; replaying that request executes it twice.
-  return (
-    status === 404 &&
-    error.message.startsWith(
-      "Streamable HTTP error: Error POSTing to endpoint: ",
-    )
-  );
+  return status === 404 && error.message.startsWith(POST_ERROR_PREFIX);
+}
+
+// How a tool server that does not use 404 says in a 400 that it does not know
+// our session: "No valid session ID provided" (the TypeScript SDK's example
+// servers), "Server not initialized" (its transport after a restart).
+const SESSION_GONE_IN_400 = /session|not initialized/i;
+
+/**
+ * The status of an HTTP 4xx or 5xx answer to one POST, when that is all it is:
+ * the answer to that request. Undefined for every other error, and for an
+ * answer that says the server no longer knows our session (any 404, a 400 that
+ * names it, and what {@link isBackendSessionLostError} recognises). A server
+ * that was replaced has forgotten every session, so that one concerns every
+ * connection to it.
+ *
+ * Read only from the transport's own error, whose `.code` is the status.
+ */
+export function refusedPostStatus(error: Error): number | undefined {
+  const status = (error as { code?: unknown }).code;
+  if (
+    typeof status !== "number" ||
+    status < 400 ||
+    status > 599 ||
+    !error.message.startsWith(POST_ERROR_PREFIX)
+  ) {
+    return undefined;
+  }
+  const sessionGone =
+    status === 404 ||
+    (status === 400 && SESSION_GONE_IN_400.test(error.message)) ||
+    isBackendSessionLostError(error);
+  return sessionGone ? undefined : status;
 }
 
 /**

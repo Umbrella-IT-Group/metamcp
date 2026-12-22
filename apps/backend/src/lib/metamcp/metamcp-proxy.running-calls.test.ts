@@ -355,6 +355,19 @@ describe.each([
     expect(backend.runs.get("bad")).toBeUndefined();
   });
 
+  it.each([500, 400])(
+    "outlives an HTTP %i answer to another caller, and every connection stays",
+    async (status) => {
+      const sessions = await withRunningCall();
+      backend.faults.set("bad", refuse(status, "no"));
+
+      expect(await outcome(call(sessions.a, "bad"))).toBeInstanceOf(Error);
+      await expectSurvived(sessions, `HTTP ${status}`);
+      expect(connectionOf("session-b")).toBe(sessions.oldConnection);
+      expect(backend.ended).toEqual([]);
+    },
+  );
+
   it.each([
     ["404", refuse(404, "Session not found")],
     [
