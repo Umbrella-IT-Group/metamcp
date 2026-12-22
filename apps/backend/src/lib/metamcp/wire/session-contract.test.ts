@@ -69,6 +69,15 @@ it("answers server/discover inside a session with method not found", async () =>
   expect(answer.error).toEqual({ code: -32601, message: "Method not found" });
 });
 
+it("sends the first bytes of a listening stream when it opens", async () => {
+  const caller = await gateway.connect();
+
+  const stream = await caller.listen();
+
+  // The SDK's own first bytes are its keepalive, 15 s after the opening.
+  await eventually(() => expect(stream.text).toBe(": open\n\n"));
+});
+
 it("refuses a second listening stream of a session with HTTP 409", async () => {
   const caller = await gateway.connect();
   const first = await caller.listen();
