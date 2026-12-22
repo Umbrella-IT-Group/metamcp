@@ -279,10 +279,9 @@ describe("ApiKeysRepository.validateApiKey — the lookup is by HASH, not by key
   });
 
   it("hashes the presented value EXACTLY as received — no trimming, no case folding", async () => {
-    // The middleware passes the x-api-key header raw while the OAuth
-    // introspection route trims it. That asymmetry decides which
-    // whitespace-padded credentials authenticate, and it is the callers' to
-    // own: normalising here would silently change the answer for both.
+    // The middleware passes the x-api-key header raw. Which whitespace-padded
+    // credentials authenticate is the caller's to own: normalising here would
+    // silently change the answer.
     const padded = "  sk_mt_padded  ";
 
     await repo.validateApiKey(padded);

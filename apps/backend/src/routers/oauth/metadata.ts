@@ -204,9 +204,6 @@ const protectedResourceHandler: express.RequestHandler = async (req, res) => {
         // Supported token formats
         token_types_supported: ["Bearer"],
 
-        // Token introspection support (proxied through frontend)
-        introspection_endpoint: `${baseUrl}/oauth/introspect`,
-
         // Revocation support (proxied through frontend)
         revocation_endpoint: `${baseUrl}/oauth/revoke`,
       },
@@ -271,7 +268,6 @@ const authorizationServerHandler: express.RequestHandler = async (req, res) => {
       ...(getOAuthDcrMode() === "off"
         ? {}
         : { registration_endpoint: `${baseUrl}/oauth/register` }),
-      userinfo_endpoint: `${baseUrl}/oauth/userinfo`,
 
       // Advertised ONLY while OAUTH_CIMD_ALLOWED_CLIENTS lists something.
       // The flag tells a client it may use an https URL as its client id

@@ -357,6 +357,17 @@ describe("self-registration accepts loopback callbacks only", () => {
     expect(JSON.stringify(denied[0])).not.toContain("auth_callback");
   });
 
+  it("hands out the authorize, token and revocation endpoints and no userinfo", async () => {
+    const res = await postRegister({
+      redirect_uris: ["http://localhost:53682/callback"],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body).toHaveProperty("authorization_endpoint");
+    expect(res.body).toHaveProperty("token_endpoint");
+    expect(res.body).toHaveProperty("revocation_endpoint");
+    expect(res.body).not.toHaveProperty("userinfo_endpoint");
+  });
+
   it("ignores status and approver fields a caller sends", async () => {
     const res = await postRegister({
       client_name: "Claude Code",

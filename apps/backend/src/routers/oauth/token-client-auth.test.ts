@@ -79,13 +79,6 @@ vi.mock("../../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-vi.mock("./introspection-auth", () => ({
-  requireIntrospectionCredential: vi.fn(async () => ({
-    ok: true,
-    userId: null,
-  })),
-}));
-
 const { default: tokenRouter } = await import("./token");
 // Dynamic for the same reason as in token.test.ts: a static import of ./utils
 // would pull the logger in before the hoisted mock's object exists.

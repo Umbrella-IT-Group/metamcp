@@ -394,7 +394,6 @@ registrationRouter.post(
         // Endpoint information for the client
         authorization_endpoint: `${baseUrl}/oauth/authorize`,
         token_endpoint: `${baseUrl}/oauth/token`,
-        userinfo_endpoint: `${baseUrl}/oauth/userinfo`,
         revocation_endpoint: `${baseUrl}/oauth/revoke`,
       };
 

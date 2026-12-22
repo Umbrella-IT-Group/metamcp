@@ -73,17 +73,6 @@ vi.mock("../../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-// The RFC 7662 credential gate on /oauth/introspect lives in its own module
-// and has its own tests (./introspection-auth.test.ts). Stubbed to "authorized"
-// here so the branches this file was written for stay reachable — without it
-// every introspect assertion below would collapse into the same 401.
-vi.mock("./introspection-auth", () => ({
-  requireIntrospectionCredential: vi.fn(async () => ({
-    ok: true,
-    userId: null,
-  })),
-}));
-
 const { default: tokenRouter } = await import("./token");
 const { armUserLockFakes, FAKE_OAUTH_TX } = await import(
   "./user-lock-test-fakes"
@@ -562,70 +551,6 @@ describe("POST /oauth/token — disabled account is refused on both grants", () 
 
     expect(grantBody(await refresh()).access_token).toMatch(/^mcp_token_/);
     expect(grantBody(await exchange()).access_token).toMatch(/^mcp_token_/);
-  });
-});
-
-describe("POST /oauth/introspect — a disabled account's token is not active", () => {
-  const accessToken = "mcp_token_introspectme";
-
-  const introspect = () => post({ token: accessToken }, "/oauth/introspect");
-
-  beforeEach(() => {
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: accessToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      expires_at: new Date(Date.now() + 60 * 60 * 1000),
-      created_at: new Date(Date.now() - 60 * 1000),
-    });
-  });
-
-  it("answers active:false and nothing else once the account is disabled", async () => {
-    // RFC 7662 §2.2: an inactive token gets `active` and no other member. The
-    // members withheld here are the ones that matter — `sub` confirms the
-    // account exists, `client_id` and `scope` describe the grant.
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
-
-    const res = await introspect();
-
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toEqual({ active: false });
-    expect(usersRepositoryMock.isDisabled).toHaveBeenCalledWith(USER_ID);
-  });
-
-  it("leaves the token row in place — disable is reversible, revoke is not", async () => {
-    // The expiry branch deletes; this one must not. Deleting here would turn
-    // Disable into a revocation that outlives Enable.
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
-
-    await introspect();
-
-    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
-  });
-
-  it("logs reason=disabled without echoing the token", async () => {
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
-
-    await introspect();
-
-    const logged = allLoggedText();
-    expect(logged).toContain("reason=disabled");
-    expect(logged).toContain(`user=${USER_ID}`);
-    expect(logged).not.toContain(accessToken);
-  });
-
-  it("still reports an ENABLED account's token as active (regression guard)", async () => {
-    usersRepositoryMock.isDisabled.mockResolvedValue(false);
-
-    const res = await introspect();
-
-    expect(res.body).toMatchObject({
-      active: true,
-      sub: USER_ID,
-      scope: SCOPE,
-      client_id: CLIENT_ID,
-    });
   });
 });
 

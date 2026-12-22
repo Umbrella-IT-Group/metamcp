@@ -220,19 +220,18 @@ export function getAuthRateLimitIdentifier(
 }
 
 /**
- * Rate-limit identifier for the public OAuth token endpoints /oauth/introspect
- * and /oauth/revoke, keyed per (edge client address, route).
+ * Rate-limit identifier for the public OAuth revocation endpoint,
+ * /oauth/revoke, keyed per edge client address.
  *
  * KEYED ON CF-Connecting-IP, with `req.ip`, then the socket address, then a
  * literal as the fallback chain: the same keying getAuthRateLimitIdentifier
- * above and userinfoRateLimitIdentifier in routers/oauth/userinfo use. This
- * fork deliberately does not set express `trust proxy` (see
+ * above uses. This fork deliberately does not set express `trust proxy` (see
  * middleware/audit-context.middleware for why), so behind the tunnel `req.ip`
- * is one in-container address shared by every caller. These two routes used to
- * key on it alone, which made each route's failure budget a single bucket for
- * the whole deployment; the edge address gives each client its own. The
- * fallback keeps direct-to-origin and local-development traffic in one shared
- * bucket per route, as before, and never throws on an auth-failure path.
+ * is one in-container address shared by every caller, and keying on it alone
+ * would make the failure budget a single bucket for the whole deployment; the
+ * edge address gives each client its own. The fallback keeps direct-to-origin
+ * and local-development traffic in one shared bucket, and never throws on an
+ * auth-failure path.
  *
  * The trust assumption is the one the module header on
  * getAuthRateLimitIdentifier states: Cloudflare overwrites CF-Connecting-IP at
@@ -240,30 +239,26 @@ export function getAuthRateLimitIdentifier(
  * ingress. Re-check it before any change to how this service is published.
  *
  * FAILURE-ONLY, and that stays a hard requirement. A legitimate caller presents
- * a token this server previously issued and never scores; only invented,
- * expired or wrong-client tokens accumulate. Counting successes would let a
- * busy client behind a shared egress address (an office NAT) refuse its
- * neighbours. Revocation remains unauthenticated for secretless public PKCE
- * clients; introspection separately requires a credential (see
- * routers/oauth/introspection-auth). A client that has spent its own budget
- * is refused for the rest of the window even when it then presents
- * a valid token; that is accepted, and it is now confined to that client's
- * address.
+ * a token this server previously issued and never scores; only invented or
+ * wrong-client tokens accumulate. Counting successes would let a busy client
+ * behind a shared egress address (an office NAT) refuse its neighbours.
+ * Revocation remains unauthenticated for secretless public PKCE clients. A
+ * client that has spent its own budget is refused for the rest of the window
+ * even when it then presents a valid token; that is accepted, and it is
+ * confined to that client's address.
  *
- * Keyed per route so failures at one endpoint cannot spend the other's budget,
- * and namespaced away from the endpoint data plane's and userinfo's
- * identifiers so they cannot spend those either.
+ * Namespaced away from the endpoint data plane's identifiers so failures here
+ * cannot spend those budgets.
  */
 export function getPublicOAuthRateLimitIdentifier(
   req: express.Request,
-  route: "introspect" | "revoke",
 ): string {
   const ip =
     resolveClientIp(req.headers) ||
     req.ip ||
     req.socket?.remoteAddress ||
     "unknown";
-  return `oauth-public:${route}:${ip}`;
+  return `oauth-public:revoke:${ip}`;
 }
 
 /**

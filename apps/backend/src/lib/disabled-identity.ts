@@ -16,16 +16,11 @@
  * enabled admin must not keep acting AS someone who was just locked out.
  *
  * Returns the first disabled account id so the caller can name it in the log.
- *
- * Shared with POST /oauth/introspect's key check (routers/oauth/introspection-auth),
- * so a key refused here is refused there too.
  */
 export async function findDisabledIdentity(
   candidateUserIds: Array<string | null | undefined>,
-  // Injected rather than imported: this module is shared by the data plane and
-  // the OAuth introspection gate, which reach the users repository through
-  // different import paths (and different test seams). Passing the check keeps
-  // it free of a database import, so loading it never needs DATABASE_URL.
+  // Injected rather than imported: passing the check keeps this module free of
+  // a database import, so loading it never needs DATABASE_URL.
   isDisabled: (userId: string) => Promise<boolean>,
 ): Promise<string | undefined> {
   for (const userId of candidateUserIds) {

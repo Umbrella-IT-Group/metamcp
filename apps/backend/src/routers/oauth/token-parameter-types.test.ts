@@ -66,13 +66,6 @@ vi.mock("../../db/repositories", () => ({
   oauthRepository: oauthRepositoryMock,
   usersRepository: usersRepositoryMock,
 }));
-vi.mock("./introspection-auth", () => ({
-  requireIntrospectionCredential: vi.fn(async () => ({
-    ok: true,
-    userId: null,
-  })),
-}));
-
 const { default: tokenRouter } = await import("./token");
 const utils = await import("./utils");
 const { armUserLockFakes } = await import("./user-lock-test-fakes");

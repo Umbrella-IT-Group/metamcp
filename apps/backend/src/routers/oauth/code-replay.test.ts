@@ -78,13 +78,6 @@ vi.mock("../../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-vi.mock("./introspection-auth", () => ({
-  requireIntrospectionCredential: vi.fn(async () => ({
-    ok: true,
-    userId: null,
-  })),
-}));
-
 const {
   default: tokenRouter,
   resolveCodeReplayMode,

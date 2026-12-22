@@ -562,7 +562,7 @@ describe("OAuth discovery and endpoints still answer any origin", () => {
     ["/oauth/authorize", "OPTIONS"],
     ["/oauth/token", "OPTIONS"],
     ["/oauth/register", "OPTIONS"],
-    ["/oauth/userinfo", "OPTIONS"],
+    ["/oauth/revoke", "OPTIONS"],
   ])("%s still answers with a wildcard grant", async (path, method) => {
     // Breaking this takes down every MCP client that discovers this gateway:
     // these paths are read by clients the deployment has never seen, so an

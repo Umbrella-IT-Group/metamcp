@@ -16,14 +16,6 @@
  *
  * Same harness as `token.test.ts`: the router driven as express middleware
  * against fake req/res, repositories mocked so `db/index.ts` never loads.
- *
- * `GET /oauth/userinfo` is exercised here too, even though it lives in its own
- * router and has its own suite. The property under test is the one this file
- * exists for — a rejection that DESTROYS a credential must leave a row, and
- * that row must hold a fingerprint rather than the credential — and the audit
- * sink seam plus the `serialized()` negative that enforce it live here.
- * Duplicating the seam into `userinfo.test.ts` would fork the discipline
- * across two files instead of pinning it in one.
  */
 
 import { createHash, randomBytes } from "crypto";
@@ -79,23 +71,8 @@ vi.mock("../../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-// The RFC 7662 credential gate on /oauth/introspect lives in its own module
-// and has its own tests (./introspection-auth.test.ts). Stubbed to "authorized"
-// here so the branches this file was written for stay reachable — without it
-// every introspect assertion below would collapse into the same 401.
-vi.mock("./introspection-auth", () => ({
-  requireIntrospectionCredential: vi.fn(async () => ({
-    ok: true,
-    userId: null,
-  })),
-}));
-
 const { default: tokenRouter } = await import("./token");
-const { default: userinfoRouter } = await import("./userinfo");
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
-const { resetExpiredTokenGateForTesting } = await import(
-  "@/lib/audit/expired-token-gate"
-);
 const { armUserLockFakes, FAKE_OAUTH_TX } = await import(
   "./user-lock-test-fakes"
 );
@@ -200,35 +177,6 @@ async function post(
   return res;
 }
 
-async function getUserinfo(token: string): Promise<FakeRes> {
-  ipCounter += 1;
-  const req = {
-    method: "GET",
-    url: "/oauth/userinfo",
-    originalUrl: "/oauth/userinfo",
-    baseUrl: "",
-    // Same hand-stamped attribution as makeReq: the audit-context middleware
-    // is mounted on the app, not on this router.
-    auditRequestId: REQUEST_ID,
-    auditClientIp: CLIENT_IP,
-    headers: { authorization: `Bearer ${token}`, "user-agent": "Claude/1.0" },
-    ip: `10.3.0.${ipCounter}`,
-    socket: { remoteAddress: `10.3.0.${ipCounter}` },
-  } as unknown as express.Request;
-  const res = makeRes();
-
-  await new Promise<void>((resolve, reject) => {
-    (userinfoRouter as unknown as express.RequestHandler)(
-      req,
-      res as unknown as express.Response,
-      (err?: unknown) => (err ? reject(err) : resolve()),
-    );
-    res.settled.then(resolve);
-  });
-
-  return res;
-}
-
 function grantBody(res: FakeRes): Record<string, string> {
   if (!res.body) throw new Error("token endpoint settled without a JSON body");
   return res.body;
@@ -240,7 +188,6 @@ const sha256 = (value: string) =>
 beforeEach(() => {
   vi.clearAllMocks();
   rows = [];
-  resetExpiredTokenGateForTesting();
   setAuditSinkForTesting(async (event) => {
     rows.push(event as AuditRow);
   });
@@ -618,7 +565,7 @@ describe("oauth.token.refresh — an EXPIRED refresh token is destroyed, loudly"
   });
 });
 
-describe("oauth.token.revoke / introspect — only for tokens that exist", () => {
+describe("oauth.token.revoke — only for tokens that exist", () => {
   const liveToken = "mcp_token_still_valid_value";
 
   it("records a revocation of a real access token", async () => {
@@ -656,9 +603,9 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
   it("writes NOTHING for an unknown token — the unauthenticated write amplifier", async () => {
     // RFC 7009 requires a 200 for garbage, so one row per invented string
     // would be an attacker-controlled INSERT into a table nobody can prune,
-    // recording only a value the caller made up. The failure-only limiter now
-    // on both endpoints bounds the RATE of those requests but not the row
-    // count, so this decision is unchanged. See token.ts.
+    // recording only a value the caller made up. The failure-only limiter on
+    // /oauth/revoke bounds the RATE of those requests but not the row count.
+    // See token.ts.
     oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
     oauthRepositoryMock.getByRefreshToken.mockResolvedValue(null);
 
@@ -669,33 +616,10 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
     expect(rows).toEqual([]);
   });
 
-  it("writes NOTHING for an ACTIVE introspection — the replayable branch", async () => {
-    // Introspection does not consume the token, so unlike revoke it is
-    // unbounded: whoever holds one stolen credential can replay it forever,
-    // each replay a permanent row on an endpoint with no rate limiter. And
-    // `oauth.token.issue` already recorded that this credential exists under
-    // the same fingerprint, so the row adds almost nothing. Documented
-    // decision, see emitTokenLifecycle in token.ts.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: liveToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      expires_at: new Date(Date.now() + 3600000),
-      created_at: new Date(),
-    });
-
-    const res = await post({ token: liveToken }, "/oauth/introspect");
-    await flush();
-
-    expect(grantBody(res).active).toBe(true);
-    expect(rows).toEqual([]);
-  });
-
   it("DOES record a revocation refused because the client does not match", async () => {
-    // The highest-signal event either endpoint produces: someone presenting a
+    // The highest-signal event this endpoint produces: someone presenting a
     // REAL, currently-issued token while naming a client it was not issued to.
-    // Bounded like the other two emitting branches — it cannot be reached with
+    // Bounded like the other emitting branches — it cannot be reached with
     // an invented string — so it is not the replay amplifier the unknown-token
     // branch would be.
     oauthRepositoryMock.getAccessToken.mockResolvedValue({
@@ -805,265 +729,6 @@ describe("oauth.token.revoke / introspect — only for tokens that exist", () =>
 
     expect(rows).toHaveLength(1);
     expect(rows[0].outcome).toBe("success");
-  });
-
-  it("DOES record an introspection refused because the account is disabled", async () => {
-    // Bounded by the same argument in reverse: it needs a real token that
-    // belongs to a locked-out account, i.e. a credential an administrator has
-    // already acted against — and a relying party still asking about it is
-    // exactly what a responder wants to see.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: liveToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      expires_at: new Date(Date.now() + 3600000),
-      created_at: new Date(),
-    });
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
-
-    await post({ token: liveToken }, "/oauth/introspect");
-    await flush();
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: "oauth.token.introspect",
-      outcome: "failure",
-      actor_id: USER_ID,
-    });
-    expect(rows[0].detail).toMatchObject({
-      active: false,
-      reason: "disabled",
-      token_sha256: sha256(liveToken),
-    });
-    expect(serialized()).not.toContain(liveToken);
-  });
-
-  it("writes ONE row however often a disabled account's token is introspected", async () => {
-    // The disabled branch destroys nothing, so without the gate a relying
-    // party polling one locked-out account's token would write a permanent
-    // row per request.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: liveToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      expires_at: new Date(Date.now() + 3600000),
-      created_at: new Date(),
-    });
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
-
-    for (let i = 0; i < 5; i += 1) {
-      const res = await post({ token: liveToken }, "/oauth/introspect");
-      expect(grantBody(res)).toEqual({ active: false });
-    }
-    await flush();
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0].detail).toMatchObject({ reason: "disabled" });
-    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
-  });
-
-  it("records an introspection that finds an EXPIRED token and keeps its row", async () => {
-    // The expired access token is answered inactive, but the row it sits in
-    // also holds a refresh token that must keep working, so nothing is
-    // deleted. The row is bounded by the once-per-credential gate instead
-    // (next test), unlike the ACTIVE branch above, which is replayable.
-    const expiredToken = "mcp_token_aged_out_value";
-    const issuedAt = new Date(Date.now() - 2 * 86400000);
-    const accessExpiredAt = new Date(Date.now() - 86400000);
-    const refreshExpiresAt = new Date(Date.now() + 300 * 86400000);
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: expiredToken,
-      refresh_token: "mcp_refresh_still_alive",
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      created_at: issuedAt,
-      expires_at: accessExpiredAt,
-      refresh_token_expires_at: refreshExpiresAt,
-    });
-
-    const res = await post({ token: expiredToken }, "/oauth/introspect");
-    await flush();
-
-    expect(grantBody(res).active).toBe(false);
-    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
-    expect(oauthRepositoryMock.deleteAccessTokenByHash).not.toHaveBeenCalled();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: "oauth.token.introspect",
-      outcome: "failure",
-      actor_id: USER_ID,
-      target_id: CLIENT_ID,
-      // RFC 7662 answers an inactive token with 200, so the row must say 200.
-      http_status: 200,
-    });
-    expect(rows[0].detail).toMatchObject({
-      active: false,
-      reason: "access_token_expired",
-      token_type: "access_token",
-      token_sha256: sha256(expiredToken),
-      created_at: issuedAt.toISOString(),
-      expires_at: accessExpiredAt.toISOString(),
-      // How long the refresh token stored with this row stays usable.
-      refresh_token_expires_at: refreshExpiresAt.toISOString(),
-    });
-    expect(serialized()).not.toContain(expiredToken);
-    expect(serialized()).not.toContain("mcp_refresh_still_alive");
-  });
-
-  it("writes ONE row however often the same expired token is introspected", async () => {
-    // With no delete there is no destroy bound, so a replay of one aged-out
-    // token would otherwise write a permanent row per request.
-    const expiredToken = "mcp_token_aged_out_value";
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: expiredToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      created_at: new Date(Date.now() - 2 * 86400000),
-      expires_at: new Date(Date.now() - 86400000),
-      refresh_token_expires_at: null,
-    });
-
-    for (let i = 0; i < 5; i += 1) {
-      const res = await post({ token: expiredToken }, "/oauth/introspect");
-      expect(grantBody(res).active).toBe(false);
-    }
-    await flush();
-
-    expect(rows).toHaveLength(1);
-  });
-
-  it("still answers inactive on introspect when the sink REJECTS", async () => {
-    setAuditSinkForTesting(async () => {
-      throw new Error("connection pool exhausted");
-    });
-    const expiredToken = "mcp_token_aged_out_value";
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: expiredToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      created_at: new Date(Date.now() - 2 * 86400000),
-      expires_at: new Date(Date.now() - 86400000),
-      refresh_token_expires_at: null,
-    });
-
-    const res = await post({ token: expiredToken }, "/oauth/introspect");
-    await flush();
-
-    expect(grantBody(res).active).toBe(false);
-    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
-  });
-});
-
-describe("oauth.token.userinfo — an expired access token keeps its row", () => {
-  const expiredToken = "mcp_token_userinfo_aged_out";
-  const issuedAt = new Date(Date.now() - 2 * 86400000);
-  const accessExpiredAt = new Date(Date.now() - 86400000);
-  const refreshExpiresAt = new Date(Date.now() + 300 * 86400000);
-
-  beforeEach(() => {
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: expiredToken,
-      refresh_token: "mcp_refresh_still_alive",
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      created_at: issuedAt,
-      expires_at: accessExpiredAt,
-      refresh_token_expires_at: refreshExpiresAt,
-    });
-  });
-
-  it("records the presentation, answers 401 and keeps the row", async () => {
-    const res = await getUserinfo(expiredToken);
-    await flush();
-
-    expect(res.statusCode).toBe(401);
-    // The refresh token in the same row stays usable; cleanupExpired reaps it.
-    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      action: "oauth.token.userinfo",
-      outcome: "failure",
-      actor_type: "user",
-      actor_id: USER_ID,
-      actor_ip: CLIENT_IP,
-      request_id: REQUEST_ID,
-      target_type: "oauth_client",
-      target_id: CLIENT_ID,
-      http_status: 401,
-    });
-    expect(rows[0].detail).toMatchObject({
-      reason: "access_token_expired",
-      token_type: "access_token",
-      token_sha256: sha256(expiredToken),
-      token_last4: expiredToken.slice(-4),
-      created_at: issuedAt.toISOString(),
-      expires_at: accessExpiredAt.toISOString(),
-      refresh_token_expires_at: refreshExpiresAt.toISOString(),
-    });
-    expect(serialized()).not.toContain(expiredToken);
-    expect(serialized()).not.toContain("mcp_refresh_still_alive");
-  });
-
-  it("writes NOTHING when the token is simply unknown", async () => {
-    // The unbounded case: an invented bearer value costs an anonymous caller
-    // one request and would cost the append-only table one permanent row.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
-
-    const res = await getUserinfo("mcp_token_invented_by_the_caller");
-    await flush();
-
-    expect(res.statusCode).toBe(401);
-    expect(rows).toEqual([]);
-  });
-
-  it("writes NOTHING when the account is disabled — the row survives", async () => {
-    // Disable is a reversible lockout, so this branch destroys nothing and is
-    // therefore not self-limiting. It keeps its logger.warn and no row.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue({
-      access_token: expiredToken,
-      client_id: CLIENT_ID,
-      user_id: USER_ID,
-      scope: SCOPE,
-      created_at: issuedAt,
-      expires_at: new Date(Date.now() + 3600000),
-      refresh_token_expires_at: refreshExpiresAt,
-    });
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
-
-    const res = await getUserinfo(expiredToken);
-    await flush();
-
-    expect(res.statusCode).toBe(401);
-    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
-    expect(rows).toEqual([]);
-  });
-
-  it("writes ONE row however often the same expired token is presented", async () => {
-    for (let i = 0; i < 5; i += 1) {
-      const res = await getUserinfo(expiredToken);
-      expect(res.statusCode).toBe(401);
-    }
-    await flush();
-
-    expect(rows).toHaveLength(1);
-  });
-
-  it("still answers 401 when the sink REJECTS", async () => {
-    setAuditSinkForTesting(async () => {
-      throw new Error("connection pool exhausted");
-    });
-
-    const res = await getUserinfo(expiredToken);
-    await flush();
-
-    expect(res.statusCode).toBe(401);
-    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
   });
 });
 

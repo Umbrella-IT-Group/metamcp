@@ -1,14 +1,12 @@
 /**
- * /oauth/introspect and /oauth/revoke — failure-only rate limiting, and the
- * RFC 7009 client match on revocation.
+ * /oauth/revoke — failure-only rate limiting and the RFC 7009 client match.
  *
  * THE REGRESSION TEST IS THE POINT OF THIS FILE. Revocation takes no
- * credential and introspection's credential check runs after the limiter, so
- * the limiter is what bounds unresolvable tokens. It counts only tokens that
- * resolve to nothing, so a caller holding a real token can call either
- * endpoint indefinitely and must never see a 429. That is asserted first, from
- * a SINGLE address, because many requests sharing one bucket is exactly the
- * condition under which a request-counting limiter fails.
+ * credential, so the limiter is what bounds unresolvable tokens. It counts only
+ * requests that resolve to nothing, so a caller holding a real token can call
+ * the endpoint indefinitely and must never see a 429. That is asserted first,
+ * from a SINGLE address, because many requests sharing one bucket is exactly
+ * the condition under which a request-counting limiter fails.
  *
  * The budget is keyed per edge client address (CF-Connecting-IP), falling back
  * to `req.ip` when that header is absent or blank; see
@@ -64,22 +62,10 @@ vi.mock("../../db/repositories", () => ({
   usersRepository: usersRepositoryMock,
 }));
 
-// The RFC 7662 credential gate on /oauth/introspect lives in its own module
-// and has its own tests (./introspection-auth.test.ts). Stubbed to "authorized"
-// here so the branches this file was written for stay reachable — without it
-// every introspect assertion below would collapse into the same 401.
-vi.mock("./introspection-auth", () => ({
-  requireIntrospectionCredential: vi.fn(async () => ({
-    ok: true,
-    userId: null,
-  })),
-}));
-
 const { default: tokenRouter } = await import("./token");
 const { armUserLockFakes, FAKE_OAUTH_TX } = await import(
   "./user-lock-test-fakes"
 );
-const { requireIntrospectionCredential } = await import("./introspection-auth");
 
 const CLIENT_ID = "mcp_client_test";
 const OTHER_CLIENT_ID = "mcp_client_someone_else";
@@ -184,142 +170,14 @@ const liveAccessTokenRow = (overrides: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   freshIp();
-  usersRepositoryMock.isDisabled.mockResolvedValue(false);
   oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
   oauthRepositoryMock.getByRefreshToken.mockResolvedValue(null);
   oauthRepositoryMock.getRotatedRefreshToken.mockResolvedValue(null);
   armUserLockFakes(oauthRepositoryMock);
 });
 
-// 20 failures per minute per (address, route) is the limiter's budget; well
-// past it.
+// 20 failures per minute per address is the limiter's budget; well past it.
 const OVER_THE_LIMIT = 25;
-
-describe("POST /oauth/introspect — a real token is never throttled", () => {
-  it("answers 200 active:true to the SAME token from the SAME ip 25 times", async () => {
-    // The success-path guard. Every OAuth-authenticated MCP request used to
-    // introspect, many of them from one address, so a limiter that counted
-    // successes would have refused the gateway's own traffic.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
-
-    const statuses: number[] = [];
-    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      const res = await post({ token: LIVE_TOKEN }, "/oauth/introspect");
-      statuses.push(res.statusCode);
-      expect(res.body).toMatchObject({ active: true, sub: USER_ID });
-    }
-
-    expect(statuses).toEqual(Array(OVER_THE_LIMIT).fill(200));
-    expect(statuses).not.toContain(429);
-  });
-
-  it("leaves the bucket empty, so a later wrong guess is not already refused", async () => {
-    // The success path must not merely avoid 429 for itself — it must leave
-    // NOTHING behind. A limiter whose successes accumulated silently would
-    // pass the assertion above and still refuse the next caller on the same
-    // address. Proved by spending only ONE failure afterwards and expecting it
-    // to be answered normally.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
-    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      await post({ token: LIVE_TOKEN }, "/oauth/introspect");
-    }
-
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
-    const res = await post({ token: "mcp_token_wrong" }, "/oauth/introspect");
-
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toEqual({ active: false });
-  });
-
-  it("ACCEPTED TRADEOFF: a real token IS refused from an ip already over budget", async () => {
-    // Stated as a test rather than left implicit, because it is the one way
-    // this limiter can refuse a legitimate token: the bucket is per address,
-    // so once an address has spent its budget, every request from it is
-    // refused for the rest of the window. It is tolerable because the
-    // gateway's own traffic no longer arrives here at all — the middleware
-    // reads the token row in-process (api-key-oauth.middleware.ts) — so
-    // nothing on the MCP data plane depends on this endpoint answering.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
-    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      await post({ token: `mcp_token_invented_${i}` }, "/oauth/introspect");
-    }
-
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
-    const res = await post({ token: LIVE_TOKEN }, "/oauth/introspect");
-
-    expect(res.statusCode).toBe(429);
-  });
-
-  it("does not count a DISABLED account's token against the budget", async () => {
-    // A real credential, refused for a reason that is not the caller's doing.
-    // Counting it would let one locked-out account's still-running client
-    // spend the budget of everyone sharing its address.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
-    usersRepositoryMock.isDisabled.mockResolvedValue(true);
-
-    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      const res = await post({ token: LIVE_TOKEN }, "/oauth/introspect");
-      expect(res.statusCode).toBe(200);
-      expect(res.body).toEqual({ active: false });
-    }
-  });
-});
-
-describe("POST /oauth/introspect — invented tokens are bounded", () => {
-  it("answers 429 once a caller has sprayed unresolvable tokens", async () => {
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
-
-    const statuses: number[] = [];
-    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      const res = await post(
-        { token: `mcp_token_invented_${i}` },
-        "/oauth/introspect",
-      );
-      statuses.push(res.statusCode);
-    }
-
-    expect(statuses).toContain(429);
-    // The first attempts still answer normally: the limiter bounds abuse, it
-    // does not refuse a first wrong guess.
-    expect(statuses[0]).toBe(200);
-    expect(statuses[statuses.length - 1]).toBe(429);
-  });
-
-  it("stops touching the database once the caller is over budget", async () => {
-    // The check runs before the lookup, so refusing costs nothing. A limiter
-    // that still queried would leave the amplifier it was added to remove.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
-
-    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      await post({ token: `mcp_token_invented_${i}` }, "/oauth/introspect");
-    }
-    const callsBefore = oauthRepositoryMock.getAccessToken.mock.calls.length;
-
-    const res = await post({ token: "mcp_token_more" }, "/oauth/introspect");
-
-    expect(res.statusCode).toBe(429);
-    expect(oauthRepositoryMock.getAccessToken.mock.calls.length).toBe(
-      callsBefore,
-    );
-  });
-
-  it("keeps introspect and revoke on separate budgets", async () => {
-    // Spam at one endpoint must not refuse a legitimate caller at the other.
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
-    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      await post({ token: `mcp_token_invented_${i}` }, "/oauth/introspect");
-    }
-
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
-    const res = await post({ token: LIVE_TOKEN }, "/oauth/revoke");
-
-    expect(res.statusCode).toBe(200);
-    expect(oauthRepositoryMock.deleteAccessToken).toHaveBeenCalledWith(
-      LIVE_TOKEN,
-      FAKE_OAUTH_TX,
-    );
-  });
-});
 
 describe("POST /oauth/revoke — a real token is never throttled", () => {
   it("answers 200 to 25 revocations of real tokens from one ip", async () => {
@@ -334,6 +192,41 @@ describe("POST /oauth/revoke — a real token is never throttled", () => {
 
     expect(statuses).toEqual(Array(OVER_THE_LIMIT).fill(200));
     expect(statuses).not.toContain(429);
+  });
+
+  it("leaves the bucket empty, so a later wrong guess is not already refused", async () => {
+    // The success path must not merely avoid 429 for itself — it must leave
+    // NOTHING behind. A limiter whose successes accumulated silently would
+    // pass the assertion above and still refuse the next caller on the same
+    // address. Proved by spending only ONE failure afterwards and expecting it
+    // to be answered normally.
+    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
+    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
+      await post({ token: LIVE_TOKEN }, "/oauth/revoke");
+    }
+
+    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
+    const res = await post({ token: "mcp_token_wrong" }, "/oauth/revoke");
+
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("ACCEPTED TRADEOFF: a real token IS refused from an ip already over budget", async () => {
+    // Stated as a test rather than left implicit, because it is the one way
+    // this limiter can refuse a legitimate token: the bucket is per address,
+    // so once an address has spent its budget, every request from it is
+    // refused for the rest of the window. It is tolerable because nothing on
+    // the MCP data plane depends on this endpoint answering.
+    oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
+    for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
+      await post({ token: `mcp_token_invented_${i}` }, "/oauth/revoke");
+    }
+
+    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
+    const res = await post({ token: LIVE_TOKEN }, "/oauth/revoke");
+
+    expect(res.statusCode).toBe(429);
+    expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
   });
 
   it("answers 429 once a caller has sprayed tokens that do not exist", async () => {
@@ -452,7 +345,7 @@ describe("POST /oauth/revoke — RFC 7009 client match", () => {
  * pinned exactly (twenty failures answered, the twenty-first refused) because
  * re-keying is only useful if the per-client allowance stays where it was.
  */
-describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge client address", () => {
+describe("POST /oauth/revoke: budgets keyed on the edge client address", () => {
   /** The in-container address every tunnelled request arrives from. */
   const TUNNEL_IP = "127.0.0.1";
   const BUDGET = 20;
@@ -469,45 +362,30 @@ describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge cl
     ip: TUNNEL_IP,
   });
 
-  /** One failed lookup on `route` from `edgeIp`; returns the status. */
+  /** One failed lookup from `options`; returns the status. */
   const failOnce = async (
-    route: "/oauth/introspect" | "/oauth/revoke",
     options: { headers?: Record<string, string>; ip?: string },
     n: number,
   ): Promise<number> => {
     oauthRepositoryMock.getAccessToken.mockResolvedValue(null);
     oauthRepositoryMock.getByRefreshToken.mockResolvedValue(null);
-    return (await post({ token: `mcp_token_unknown_${n}` }, route, options))
-      .statusCode;
+    return (
+      await post({ token: `mcp_token_unknown_${n}` }, "/oauth/revoke", options)
+    ).statusCode;
   };
-
-  it("gives two edge addresses sharing one req.ip separate introspect budgets", async () => {
-    const first = fromEdge(freshEdgeIp());
-    const second = fromEdge(freshEdgeIp());
-
-    for (let i = 0; i < BUDGET; i += 1) {
-      expect(await failOnce("/oauth/introspect", first, i)).toBe(200);
-    }
-    expect(await failOnce("/oauth/introspect", first, BUDGET)).toBe(429);
-
-    // The other client on the same req.ip is untouched: its first failure is
-    // answered normally and its real token is served.
-    expect(await failOnce("/oauth/introspect", second, 0)).toBe(200);
-    oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
-    const live = await post({ token: LIVE_TOKEN }, "/oauth/introspect", second);
-    expect(live.statusCode).toBe(200);
-    expect(live.body).toMatchObject({ active: true, sub: USER_ID });
-  });
 
   it("gives two edge addresses sharing one req.ip separate revoke budgets", async () => {
     const first = fromEdge(freshEdgeIp());
     const second = fromEdge(freshEdgeIp());
 
     for (let i = 0; i < BUDGET; i += 1) {
-      expect(await failOnce("/oauth/revoke", first, i)).toBe(200);
+      expect(await failOnce(first, i)).toBe(200);
     }
-    expect(await failOnce("/oauth/revoke", first, BUDGET)).toBe(429);
+    expect(await failOnce(first, BUDGET)).toBe(429);
 
+    // The other client on the same req.ip is untouched: its first failure is
+    // answered normally and its real token is revoked.
+    expect(await failOnce(second, 0)).toBe(200);
     oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
     const live = await post({ token: LIVE_TOKEN }, "/oauth/revoke", second);
     expect(live.statusCode).toBe(200);
@@ -517,49 +395,24 @@ describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge cl
     );
   });
 
-  it.each(["/oauth/introspect", "/oauth/revoke"] as const)(
-    "%s answers the 20th failure from one edge address and refuses the 21st",
-    async (route) => {
-      const client = fromEdge(freshEdgeIp());
-
-      for (let i = 0; i < BUDGET - 1; i += 1) {
-        expect(await failOnce(route, client, i)).toBe(200);
-      }
-      // The 20th is still inside the budget; refusing it would be the
-      // double-count off-by-one the limiter's read-only check exists to avoid.
-      expect(await failOnce(route, client, BUDGET - 1)).toBe(200);
-      expect(await failOnce(route, client, BUDGET)).toBe(429);
-      // And it stays refused for the rest of the window.
-      expect(await failOnce(route, client, BUDGET + 1)).toBe(429);
-    },
-  );
-
-  it("does no credential or database work for a refused introspect", async () => {
+  it("answers the 20th failure from one edge address and refuses the 21st", async () => {
     const client = fromEdge(freshEdgeIp());
-    for (let i = 0; i < BUDGET; i += 1) {
-      await failOnce("/oauth/introspect", client, i);
+
+    for (let i = 0; i < BUDGET - 1; i += 1) {
+      expect(await failOnce(client, i)).toBe(200);
     }
-    vi.mocked(requireIntrospectionCredential).mockClear();
-    oauthRepositoryMock.getAccessToken.mockClear();
-    usersRepositoryMock.isDisabled.mockClear();
-
-    const refused = await post(
-      { token: "mcp_token_after_budget" },
-      "/oauth/introspect",
-      client,
-    );
-
-    expect(refused.statusCode).toBe(429);
-    expect(refused.body).toMatchObject({ error: "too_many_requests" });
-    expect(requireIntrospectionCredential).not.toHaveBeenCalled();
-    expect(oauthRepositoryMock.getAccessToken).not.toHaveBeenCalled();
-    expect(usersRepositoryMock.isDisabled).not.toHaveBeenCalled();
+    // The 20th is still inside the budget; refusing it would be the
+    // double-count off-by-one the limiter's read-only check exists to avoid.
+    expect(await failOnce(client, BUDGET - 1)).toBe(200);
+    expect(await failOnce(client, BUDGET)).toBe(429);
+    // And it stays refused for the rest of the window.
+    expect(await failOnce(client, BUDGET + 1)).toBe(429);
   });
 
   it("does no database work for a refused revoke", async () => {
     const client = fromEdge(freshEdgeIp());
     for (let i = 0; i < BUDGET; i += 1) {
-      await failOnce("/oauth/revoke", client, i);
+      await failOnce(client, i);
     }
     oauthRepositoryMock.getAccessToken.mockClear();
     oauthRepositoryMock.getByRefreshToken.mockClear();
@@ -572,6 +425,7 @@ describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge cl
     );
 
     expect(refused.statusCode).toBe(429);
+    expect(refused.body).toMatchObject({ error: "too_many_requests" });
     expect(oauthRepositoryMock.getAccessToken).not.toHaveBeenCalled();
     expect(oauthRepositoryMock.getByRefreshToken).not.toHaveBeenCalled();
     expect(oauthRepositoryMock.deleteAccessToken).not.toHaveBeenCalled();
@@ -580,38 +434,19 @@ describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge cl
     expect(oauthRepositoryMock.withUserLock).not.toHaveBeenCalled();
   });
 
-  it("keeps introspect and revoke on separate budgets for one edge address", async () => {
-    const client = fromEdge(freshEdgeIp());
-    for (let i = 0; i < BUDGET; i += 1) {
-      await failOnce("/oauth/introspect", client, i);
-    }
-    expect(await failOnce("/oauth/introspect", client, BUDGET)).toBe(429);
-
-    // The same client's revoke budget is untouched, in both directions.
-    for (let i = 0; i < BUDGET; i += 1) {
-      expect(await failOnce("/oauth/revoke", client, i)).toBe(200);
-    }
-    expect(await failOnce("/oauth/revoke", client, BUDGET)).toBe(429);
-  });
-
   it("does not count successes: a client's real tokens leave its whole budget intact", async () => {
     const client = fromEdge(freshEdgeIp());
     oauthRepositoryMock.getAccessToken.mockResolvedValue(liveAccessTokenRow());
     for (let i = 0; i < OVER_THE_LIMIT; i += 1) {
-      const res = await post(
-        { token: LIVE_TOKEN },
-        "/oauth/introspect",
-        client,
-      );
+      const res = await post({ token: LIVE_TOKEN }, "/oauth/revoke", client);
       expect(res.statusCode).toBe(200);
-      expect(res.body).toMatchObject({ active: true });
     }
 
     // All twenty failures are still available after the successes.
     for (let i = 0; i < BUDGET; i += 1) {
-      expect(await failOnce("/oauth/introspect", client, i)).toBe(200);
+      expect(await failOnce(client, i)).toBe(200);
     }
-    expect(await failOnce("/oauth/introspect", client, BUDGET)).toBe(429);
+    expect(await failOnce(client, BUDGET)).toBe(429);
   });
 
   it("falls back to req.ip when the edge header is absent", async () => {
@@ -620,20 +455,15 @@ describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge cl
     // separate budgets, and a request on the same req.ip shares the spent one.
     const spentIp = currentIp;
     for (let i = 0; i < BUDGET; i += 1) {
-      await failOnce("/oauth/introspect", { ip: spentIp }, i);
+      await failOnce({ ip: spentIp }, i);
     }
-    expect(await failOnce("/oauth/introspect", { ip: spentIp }, BUDGET)).toBe(
-      429,
-    );
+    expect(await failOnce({ ip: spentIp }, BUDGET)).toBe(429);
 
-    expect(await failOnce("/oauth/introspect", { ip: "192.0.2.200" }, 0)).toBe(
-      200,
-    );
+    expect(await failOnce({ ip: "192.0.2.200" }, 0)).toBe(200);
     // An edge-attributed request on the spent req.ip keys on its edge
     // address, not on req.ip, so it is not refused.
     expect(
       await failOnce(
-        "/oauth/introspect",
         { headers: { "cf-connecting-ip": freshEdgeIp() }, ip: spentIp },
         0,
       ),
@@ -644,7 +474,6 @@ describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge cl
     const spentIp = currentIp;
     for (let i = 0; i < BUDGET; i += 1) {
       await failOnce(
-        "/oauth/revoke",
         { headers: { "cf-connecting-ip": "   " }, ip: spentIp },
         i,
       );
@@ -652,10 +481,9 @@ describe("POST /oauth/introspect and /oauth/revoke: budgets keyed on the edge cl
 
     // The blank-header failures landed in the req.ip bucket: a header-less
     // request on the same req.ip is now refused with them.
-    expect(await failOnce("/oauth/revoke", { ip: spentIp }, BUDGET)).toBe(429);
+    expect(await failOnce({ ip: spentIp }, BUDGET)).toBe(429);
     expect(
       await failOnce(
-        "/oauth/revoke",
         { headers: { "cf-connecting-ip": "" }, ip: spentIp },
         BUDGET + 1,
       ),

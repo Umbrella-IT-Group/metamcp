@@ -16,10 +16,8 @@
  *    delegation stays wired, which is the thing a future edit could undo.
  *
  * 2. The hash must be computed over the input EXACTLY as given. The
- *    middleware passes the API-key header raw and the OAuth introspection
- *    route trims it; that asymmetry decides which whitespace-padded
- *    credentials authenticate, and normalising it here would change the
- *    answer for both callers at once.
+ *    middleware passes the API-key header raw, so normalising it here would
+ *    change which whitespace-padded credentials authenticate.
  */
 import { describe, expect, it } from "vitest";
 
