@@ -50,7 +50,6 @@ export {
   createAccessGroupsRouter,
   createApiKeysRouter,
   createAuditRouter,
-  createEndpointPresentationRouter,
   createEndpointsRouter,
   createNamespacesRouter,
   createConfigRouter,

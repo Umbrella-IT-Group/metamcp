@@ -115,7 +115,7 @@ export function describeDbError(error: unknown): string {
     return parts.join(" <- ");
   } catch {
     // A thrown value can have getters or be a proxy. Failure reporting must
-    // not itself reject the audit's detached catch or the presentation save.
+    // not itself reject the audit's detached catch.
     // Do not inspect this second error: it can hold the same private data.
     return "Error (summary unavailable)";
   }

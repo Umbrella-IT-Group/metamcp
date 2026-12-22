@@ -18,10 +18,9 @@ import type { Translate } from "./translate";
  *
  * An endpoint target is a PREVIEW OF THAT ENDPOINT'S NAMESPACE. The admin route
  * has no endpoint concept: it serves a namespace to a signed-in administrator.
- * So nothing configured on the endpoint itself is applied (its presentation,
- * its authentication, its access groups, its rate limits). The labels, the
- * help text and the tests all say so; do not let a change here suggest
- * otherwise.
+ * So nothing configured on the endpoint itself is applied (its authentication,
+ * its access groups). The labels, the help text and the tests
+ * all say so; do not let a change here suggest otherwise.
  */
 
 export interface ResolvableNamespace {

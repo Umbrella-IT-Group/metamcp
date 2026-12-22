@@ -380,8 +380,6 @@ export const ADMIN_PLANE_HUMAN_ONLY_PROCEDURES: ReadonlySet<string> = new Set([
   "frontend.config.setSessionLifetime",
   "frontend.config.setSignupDisabled",
   "frontend.config.setSsoSignupDisabled",
-  "frontend.endpointPresentation.get",
-  "frontend.endpointPresentation.set",
   "frontend.endpoints.delete",
   "frontend.endpoints.get",
   "frontend.endpoints.listAll",

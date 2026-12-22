@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { compareToolNames, sortToolsByName } from "./tool-order";
+import { sortToolsByName } from "./tool-order";
 
 const named = (...names: string[]) => names.map((name) => ({ name }));
 
@@ -33,9 +33,14 @@ describe("sortToolsByName", () => {
     expect(sorted.filter((t) => t.name === "dup")).toEqual([first, second]);
   });
 
-  it("compares equal names as 0", () => {
-    expect(compareToolNames({ name: "a" }, { name: "a" })).toBe(0);
-    expect(compareToolNames({ name: "a" }, { name: "b" })).toBeLessThan(0);
-    expect(compareToolNames({ name: "b" }, { name: "a" })).toBeGreaterThan(0);
+  it("gives two names the same order from either input order", () => {
+    expect(sortToolsByName(named("a", "b")).map((t) => t.name)).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(sortToolsByName(named("b", "a")).map((t) => t.name)).toEqual([
+      "a",
+      "b",
+    ]);
   });
 });

@@ -26,9 +26,9 @@ import type { DbTransaction } from "./db-executor";
  * Lock order (db/repositories/admin-plane-locks): after the change budget lock
  * (1), an endpoint or namespace removal takes the endpoint gate lock of the
  * namespace concerned (3), then the target row FOR UPDATE (endpoint 5, then
- * its remaining namespace guard, if needed, and presentation row; namespace
- * row after 5, then its own mounts and tool rows in uuid order). A server
- * removal takes the server row FOR UPDATE (9b),
+ * its remaining namespace guard, if needed; namespace row after 5, then its
+ * own mounts and tool rows in uuid order). A server removal takes the server
+ * row FOR UPDATE (9b),
  * then its tool catalog rows FOR UPDATE in uuid order (9c) and its OAuth
  * session FOR KEY SHARE (9d).
  *
@@ -150,18 +150,6 @@ async function endpointState(
     unrestrictRefused = sibling === undefined;
   }
 
-  const cascades: TopologyCascadeRow[] = (
-    await rows(
-      executor,
-      sql`SELECT endpoint_uuid, xmin::text AS version
-          FROM endpoint_presentation WHERE endpoint_uuid = ${uuid}${forUpdate(lock)}`,
-    )
-  ).map((r) => ({
-    kind: "endpoint_presentation",
-    key: text(r.endpoint_uuid),
-    version: text(r.version),
-  }));
-
   const blockers: TopologyBlocker[] = [
     // Every key, active or not: the database would delete each with the
     // endpoint. Keys are listed to an operator in full (apiKeys.listAll), so
@@ -226,7 +214,7 @@ async function endpointState(
     fields,
     unrestrict_refused: unrestrictRefused,
     blockers,
-    cascades,
+    cascades: [],
     live_sessions: count(sessions?.n),
   };
 }

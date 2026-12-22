@@ -277,6 +277,49 @@ describe("recoverPersistedSession — succeeds against a row reapIdleSession lea
     expect(publicSessionSweeper.getLastActivity(sessionId)).toBeDefined();
   });
 
+  it("recovers a row that holds settings an earlier version pinned, as an ordinary session", async () => {
+    const sessionId = "sess-recover-old-pin";
+    const rawToken = "test-api-key-value";
+
+    (
+      mcpSessionsRepository.findById as ReturnType<typeof vi.fn>
+    ).mockResolvedValueOnce({
+      session_id: sessionId,
+      namespace_uuid: "ns-1",
+      endpoint_name: "ep-1",
+      auth_principal: hashAuthPrincipal(rawToken, "api_key"),
+      auth_method: "api_key",
+      init_params: { presentation: { v: 1, lean: true, omit: true } },
+      created_at: new Date(),
+      last_seen_at: new Date(),
+      gateway_boot_id: GATEWAY_BOOT_ID,
+      capability_hash: GATEWAY_CAPABILITY_HASH,
+    });
+    (
+      metaMcpServerPool.getServer as ReturnType<typeof vi.fn>
+    ).mockResolvedValueOnce({
+      server: { connect: vi.fn().mockResolvedValue(undefined) },
+      cleanup: vi.fn().mockResolvedValue(undefined),
+      handlerContext: {} as Record<string, unknown>,
+    });
+
+    const result = await recoverPersistedSession(
+      sessionId,
+      fakeAuthReq({
+        namespaceUuid: "ns-1",
+        endpointName: "ep-1",
+        authMethod: "api_key",
+        headers: { "x-api-key": rawToken },
+      }),
+    );
+
+    expect(result.status).toBe("recovered");
+    expect(metaMcpServerPool.getServer).toHaveBeenLastCalledWith(
+      sessionId,
+      "ns-1",
+    );
+  });
+
   it("refuses recovery when no row exists (e.g. an explicit client DELETE already removed it)", async () => {
     (
       mcpSessionsRepository.findById as ReturnType<typeof vi.fn>

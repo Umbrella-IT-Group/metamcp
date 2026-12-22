@@ -35,9 +35,9 @@ import { ENDPOINT_GATE_REFUSALS } from "./endpoint-namespace-gate";
  *    whether the row names the server directly or names one of its tools (the
  *    two foreign keys of a tool row are independent and can disagree).
  *
- * What a removal still takes with it is the row's own content: an endpoint's
- * presentation row; a namespace's own mounts and tool rows (the servers stay);
- * a server's tool catalog and its upstream OAuth session row. That content is
+ * What a removal still takes with it is the row's own content: a namespace's
+ * own mounts and tool rows (the servers stay); a server's tool catalog and its
+ * upstream OAuth session row. That content is
  * counted in the impact and the audit snapshot and bound by the fingerprint.
  *
  * The caller confirms the row's current name and the fingerprint of its
@@ -328,7 +328,6 @@ export function hiddenDependents(
 }
 
 const CASCADE_ORDER: readonly TopologyRemovalCascade["kind"][] = [
-  "endpoint_presentation",
   "namespace_server_mapping",
   "namespace_tool_mapping",
   "tool",

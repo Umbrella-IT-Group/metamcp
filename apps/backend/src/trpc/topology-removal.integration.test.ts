@@ -4,8 +4,8 @@
  * `.remove`, called with the operator-scope admin-plane key.
  *
  *  - Each removes one public row nothing depends on, with its own content
- *    (presentation; mounts and tool rows; tool catalog and OAuth session),
- *    and writes one success audit row with the snapshot, in one transaction.
+ *    (mounts and tool rows; tool catalog and OAuth session), and writes one
+ *    success audit row with the snapshot, in one transaction.
  *  - Each blocker refuses (a key of either state, a group mapping, an
  *    endpoint, a mount of either status, a tool row by either of its two
  *    server references, a private dependant), leaves the rows and a denied
@@ -265,8 +265,10 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
 
   // ---------------------------------------------------------------------------
   describe("endpoints", () => {
-    it("removes a public endpoint nothing depends on, with its presentation row, in one transaction with its audit row", async () => {
+    it("removes a public endpoint nothing depends on, in one transaction with its audit row", async () => {
       const { ns, ep } = await lonelyEndpoint("ep-ok");
+      // A row an earlier version stored. It is not listed as content of the
+      // endpoint, and the foreign key drops it with the endpoint.
       await one(
         `INSERT INTO endpoint_presentation (endpoint_uuid, title) VALUES ($1, 'A title')`,
         [ep],
@@ -280,7 +282,7 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
         blocked_by: [],
         dependents: [],
         hidden_dependents: [],
-        cascades: [{ kind: "endpoint_presentation", count: 1 }],
+        cascades: [],
         live_sessions: 0,
       });
       expect(impact.snapshot).toMatchObject({
@@ -290,7 +292,7 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
         namespace_uuid: ns,
         restricted: false,
       });
-      // No free text of the presentation or the endpoint reaches the snapshot.
+      // No free text of the old row or the endpoint reaches the snapshot.
       expect(JSON.stringify(impact.snapshot)).not.toContain("A title");
 
       const reply = await remove(

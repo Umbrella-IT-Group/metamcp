@@ -34,8 +34,8 @@ import type { DbTransaction } from "./db-executor";
  *        `m365_user_tokens` row (`M365TokensRepository.enrollUnderLocks`).
  *  5. Endpoint rows (FOR UPDATE for a write, FOR SHARE for a key mint or a
  *     key re-activation). A removal can then share-lock a remaining restricted
- *     sibling (under the same namespace gate), then lock its own presentation
- *     row FOR UPDATE (db/repositories/topology-removal.repo).
+ *     sibling under the same namespace gate
+ *     (db/repositories/topology-removal.repo).
  *     5a. Namespace rows (FOR UPDATE for a tool policy change, a namespace
  *     update or a removal), then, for a removal, the namespace's own mounts
  *     and tool rows FOR UPDATE in uuid order. An endpoint create or move

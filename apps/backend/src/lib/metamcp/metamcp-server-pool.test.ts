@@ -157,6 +157,47 @@ describe("MetaMcpServerPool.createIdleServer — in-flight guard + generation (F
   });
 });
 
+describe("MetaMcpServerPool.getServer", () => {
+  let pool: MetaMcpServerPool;
+  let internals: PoolInternals;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createServerMock.mockImplementation(async () => makeInstance());
+    pool = new PoolConstructor();
+    internals = pool as never;
+  });
+
+  /** Let the pool's fire-and-forget idle replacement run to completion. */
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  it("converts the idle shell and builds only its replacement", async () => {
+    const idle = makeInstance();
+    internals.idleServers["ns-1"] = idle;
+
+    const served = await pool.getServer("sess-1", "ns-1");
+    await settle();
+
+    expect(served?.server).toBe(idle.server);
+    expect(internals.activeServers["sess-1"]).toBe(served);
+    expect(createServerMock.mock.calls).toEqual([
+      ["ns-1", expect.stringMatching(/^idle_/), false],
+    ]);
+  });
+
+  it("builds a proxy when there is no idle shell, and hands the same one back to the session", async () => {
+    const first = await pool.getServer("sess-1", "ns-1");
+    await settle();
+    expect(createServerMock).toHaveBeenCalledWith("ns-1", "sess-1", false);
+
+    createServerMock.mockClear();
+    const second = await pool.getServer("sess-1", "ns-1");
+
+    expect(second).toBe(first);
+    expect(createServerMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("MetaMcpServerPool.invalidateOpenApiSessions — backend layer cleanup (F2)", () => {
   let pool: MetaMcpServerPool;
   let internals: PoolInternals;

@@ -10,7 +10,6 @@ export * from "./metamcp.zod";
 export * from "./api-keys.zod";
 export * from "./config.zod";
 export * from "./users.zod";
-export * from "./endpoint-presentation.zod";
 export * from "./audit.zod";
 export * from "./topology-removal.zod";
 export * from "./upstream-auth-error.zod";
