@@ -371,12 +371,25 @@ export const createOriginalListToolsHandler = (
     }
 
     if (failedServers.length > 0) {
+      // An empty schema would tell readers to discard every operation after
+      // an upgrade that left the namespace's servers on an unsupported type.
+      const refuseEmpty = allTools.length === 0 && unsupported.length > 0;
+      const outcome = refuseEmpty
+        ? "refusing to publish an empty schema"
+        : `returning ${allTools.length} tools`;
       // Same log shape as metamcp-proxy.ts so the Grafana alert rule
       // (`|= "DEGRADED for namespace"`) catches both consumer paths;
       // the "OpenAPI bridge" suffix splits them when investigating.
       logger.error(
-        `tools/list DEGRADED for namespace ${context.namespaceUuid} (OpenAPI bridge): ${failedServers.length}/${allServerEntries.length + unsupported.length} backend server(s) failed (${failedServers.join(", ")}); returning ${allTools.length} tools`,
+        `tools/list DEGRADED for namespace ${context.namespaceUuid} (OpenAPI bridge): ${failedServers.length}/${allServerEntries.length + unsupported.length} backend server(s) failed (${failedServers.join(", ")}); ${outcome}`,
       );
+      if (refuseEmpty) {
+        throw new McpError(
+          ErrorCode.InternalError,
+          "No tools could be listed because a mounted server uses an unsupported connection type.",
+          { code: "backend_unavailable", servers: failedServers },
+        );
+      }
     }
 
     return { tools: allTools };

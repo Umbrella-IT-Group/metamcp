@@ -282,7 +282,7 @@ interface RemoteConnection {
   /** Every request the transport makes goes through this. */
   fetch: FetchLike;
   headers: Record<string, string>;
-  /** How the connect log names the destination. Never carries a query string. */
+  /** How the connect log names the destination. Never carries a path or query. */
   logTarget: string;
   /** The registered row the connection was built from; none for a bare url. */
   serverUuid?: string;
@@ -592,11 +592,8 @@ const openByUrl = async (req: express.Request): Promise<RemoteConnection> => {
       ...storedHeadersFor(matchingServer),
       ...getHttpHeaders(req),
     },
-    // ORIGIN AND PATH ONLY, never the query string. Hosted MCP servers
-    // routinely carry their credential in it (`?api_key=`, `?token=`). It is
-    // JSON.stringify'd because the value is caller-supplied, and an embedded
-    // newline forges log lines.
-    logTarget: `url=${JSON.stringify(target.url.origin + target.url.pathname)}`,
+    // Hosted servers can put their credential in the path or query string.
+    logTarget: `url=${JSON.stringify(target.url.origin)}`,
     serverUuid: matchingServer?.uuid,
     serverName: matchingServer?.name ?? `url:${target.url.origin}`,
   };
@@ -798,8 +795,7 @@ const createTransport = async (req: express.Request): Promise<Transport> => {
 
   // Header NAMES only: the values are the caller's bearer token and the
   // server's vendor API keys. The destination is named by row
-  // (`server=<name> (<uuid>)`) or by origin and path, never with its query
-  // string (see RemoteConnection.logTarget).
+  // (`server=<name> (<uuid>)`) or by origin alone (see RemoteConnection.logTarget).
   logger.info(
     `MCP proxy connection: ${logTarget}, headers=[${Object.keys(headers).join(", ")}]`,
   );

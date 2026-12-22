@@ -936,6 +936,27 @@ describe("OpenAPI bridge: a mounted server of an unsupported type", () => {
     expect(loggerWarnMock).not.toHaveBeenCalled();
   });
 
+  it("refuses to publish an empty schema when the only mount is unsupported", async () => {
+    mountUnsupported("server-ninja", "ninja");
+    vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+      routable: {},
+      unsupported: fakeUnsupported,
+    });
+    const { handlerContext, listToolsWithMiddleware } =
+      createMiddlewareEnabledHandlers("openapi_ns-1", "ns-1");
+
+    await expect(
+      listToolsWithMiddleware(
+        { method: "tools/list", params: {} },
+        handlerContext,
+      ),
+    ).rejects.toMatchObject({
+      code: ErrorCode.InternalError,
+      data: { code: "backend_unavailable", servers: ["ninja"] },
+    });
+    expect(getSessionMock).not.toHaveBeenCalled();
+  });
+
   it("serves an openapi.json reader the other servers' tools and logs the listing as degraded", async () => {
     mountUnsupported("server-ninja", "ninja");
 

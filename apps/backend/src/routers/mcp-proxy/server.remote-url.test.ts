@@ -426,13 +426,9 @@ describe("remote transports — whose row may supply the stored headers", () => 
 });
 
 describe("the connect log", () => {
-  it("records origin and path but NEVER the query string", async () => {
-    // Hosted MCP servers routinely carry the credential in the query
-    // (`?api_key=`, `?token=`), so logging the full url writes a live secret
-    // into app.log — the same leak this line already avoids for the header
-    // VALUES by logging only header names.
+  it("records only the origin when the path and query carry credentials", async () => {
     await postMcp({
-      url: "https://mcp.example.com/mcp?api_key=SUPER-SECRET&token=ALSO-SECRET",
+      url: "https://mcp.example.com/mcp/PATH-SECRET?api_key=SUPER-SECRET&token=ALSO-SECRET",
     });
 
     const line = loggerInfo.mock.calls
@@ -440,7 +436,8 @@ describe("the connect log", () => {
       .find((text) => text.startsWith("MCP proxy connection:"));
 
     expect(line).toBeDefined();
-    expect(line).toContain("https://mcp.example.com/mcp");
+    expect(line).toContain("https://mcp.example.com");
+    expect(line).not.toContain("PATH-SECRET");
     expect(line).not.toContain("SUPER-SECRET");
     expect(line).not.toContain("ALSO-SECRET");
     expect(line).not.toContain("api_key");
