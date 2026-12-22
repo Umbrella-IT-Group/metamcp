@@ -77,7 +77,7 @@ import { routeUnmappedToolCall } from "../../../lib/metamcp/tool-call-routing";
 import { serverPrefixDefect } from "../../../lib/metamcp/tool-name-parser";
 import { sortToolsByName } from "../../../lib/metamcp/tool-order";
 import { sanitizeName } from "../../../lib/metamcp/utils";
-import { ListingUnavailableError } from "./types";
+import { ListingUnavailableError, UNAVAILABLE_SERVERS_META } from "./types";
 
 async function readOpenApiRequestOptions(
   operation: "Tools-list" | "Tool-call",
@@ -425,7 +425,17 @@ export const createOriginalListToolsHandler = (
       }
     }
 
-    return { tools: allTools };
+    // sanitizeName also keeps a server's own name, which it may choose freely,
+    // to characters a header can carry.
+    const missing = [...new Set(failedServers.map(sanitizeName))]
+      .filter(Boolean)
+      .sort();
+    return {
+      tools: allTools,
+      ...(missing.length > 0 && {
+        _meta: { [UNAVAILABLE_SERVERS_META]: missing },
+      }),
+    };
   };
 };
 

@@ -23,7 +23,9 @@ import {
 
 const { executed, listTools } = vi.hoisted(() => ({
   executed: [] as Array<{ endpointName: string; args: unknown }>,
-  listTools: vi.fn(async () => ({ tools: [] as unknown[] })),
+  listTools: vi.fn(
+    async (): Promise<{ tools: unknown[]; _meta?: object }> => ({ tools: [] }),
+  ),
 }));
 
 vi.mock("@/utils/logger", () => ({
@@ -156,7 +158,7 @@ describe("OpenAPI bridge tool execution routes", () => {
   });
 });
 
-describe("OpenAPI bridge: openapi.json when nothing could be listed", () => {
+describe("OpenAPI bridge: openapi.json when servers could not be listed", () => {
   const schema = () => fetch(toolUrl.replace("writer__write", "openapi.json"));
 
   it("answers as the bridge does for an unavailable backend", async () => {
@@ -171,6 +173,18 @@ describe("OpenAPI bridge: openapi.json when nothing could be listed", () => {
       retryable: true,
       timestamp: expect.any(String),
     });
+  });
+
+  it("names the servers a short list lacks in a header, and only then", async () => {
+    listTools.mockImplementationOnce(async () => ({
+      tools: [],
+      _meta: { "gateway/unavailable": ["reader", "writer"] },
+    }));
+    const short = await schema();
+    expect(short.status).toBe(200);
+    expect(short.headers.get("gateway-unavailable")).toBe("reader, writer");
+
+    expect((await schema()).headers.has("gateway-unavailable")).toBe(false);
   });
 
   it("still answers 500 for any other failure", async () => {

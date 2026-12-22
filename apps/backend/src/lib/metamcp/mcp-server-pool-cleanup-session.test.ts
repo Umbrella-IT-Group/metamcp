@@ -9,6 +9,7 @@ vi.mock("./client", () => ({
 }));
 vi.mock("../config.service", () => ({
   DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS: 600_000,
+  DEFAULT_MCP_TIMEOUT_MS: 60_000,
   configService: {
     getSessionLifetime: vi.fn().mockResolvedValue(null),
     getMaxConnections: vi.fn().mockResolvedValue(100),
@@ -1323,10 +1324,12 @@ describe("McpServerPool giving up a connection with calls running on it", () => 
   });
 
   it("closes one whose call never ends at the longest time a call may take", async () => {
+    // The total cap (60 s here) plus one request timeout (60 s): the cap is
+    // only checked when progress arrives.
     await get("a");
     await pool.invalidateServerConnection("a", "server");
 
-    await vi.advanceTimersByTimeAsync(59_999);
+    await vi.advanceTimersByTimeAsync(119_999);
     expect(opened[0].cleanup).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
@@ -1341,7 +1344,7 @@ describe("McpServerPool giving up a connection with calls running on it", () => 
     await get("a");
     await pool.invalidateServerConnection("a", "server");
 
-    await vi.advanceTimersByTimeAsync(599_999);
+    await vi.advanceTimersByTimeAsync(659_999);
     expect(opened[0].cleanup).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
@@ -1361,7 +1364,7 @@ describe("McpServerPool giving up a connection with calls running on it", () => 
     await settle();
     expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.advanceTimersByTimeAsync(660_000);
     expect(opened[1].cleanup).toHaveBeenCalledTimes(1);
     vi.mocked(configService.getMcpMaxTotalTimeout).mockResolvedValue(60_000);
   });

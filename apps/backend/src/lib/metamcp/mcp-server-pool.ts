@@ -16,6 +16,7 @@ import { mcpServersRepository } from "../../db/repositories/mcp-servers.repo";
 import {
   configService,
   DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS,
+  DEFAULT_MCP_TIMEOUT_MS,
 } from "../config.service";
 import { backendErrorForLogging } from "./backend-auth-rejection";
 import {
@@ -501,9 +502,10 @@ export class McpServerPool {
    * Close a connection that was given up once the last call on it has ended.
    *
    * Those calls end by their own timeouts, so this wait ends by itself. The
-   * limit is the longest a call may take in total: a call that is still there
-   * after it is one whose own timeout did not work, and must not keep the
-   * connection, and its place under the caps, for good.
+   * limit is the longest a call may take: the total cap is only checked when
+   * progress arrives, so a call can run for one request timeout beyond it. A
+   * call that is still there after that is one whose own timeout did not work,
+   * and must not keep the connection, and its place under the caps, for good.
    */
   private async closeAfterCalls(
     serverUuid: string,
@@ -519,13 +521,19 @@ export class McpServerPool {
       };
       // The default holds until the setting is read, so a database that does
       // not answer keeps no connection open.
-      closeIn(DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS);
-      configService.getMcpMaxTotalTimeout().then(closeIn, (error) => {
-        logger.warn(
-          "Failed to get the MCP max total timeout from config, using the default:",
-          describeDbError(error),
-        );
-      });
+      closeIn(DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS + DEFAULT_MCP_TIMEOUT_MS);
+      Promise.all([
+        configService.getMcpMaxTotalTimeout(),
+        configService.getMcpTimeout(),
+      ]).then(
+        ([total, perRequest]) => closeIn(total + perRequest),
+        (error) => {
+          logger.warn(
+            "Failed to get the MCP timeouts from config, using the defaults:",
+            describeDbError(error),
+          );
+        },
+      );
     });
     await Promise.race([callsEnded, limitReached]);
     clearTimeout(limit);

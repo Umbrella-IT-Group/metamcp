@@ -89,11 +89,11 @@ RUN set -eu; \
     pg_ctlcluster "$ver" main start; \
     pg_isready -h 127.0.0.1; \
     export DATABASE_URL="$url" TEST_DATABASE_URL="$url"; \
-    pnpm -C apps/backend exec drizzle-kit migrate; \
+    pnpm -C apps/backend exec tsx src/db/migrate.ts; \
     (pnpm -C apps/backend test:integration || echo "WARNING: backend integration tests reported failures"); \
     dropdb -h 127.0.0.1 -U postgres metamcp_test; \
     createdb -h 127.0.0.1 -U postgres -O itest metamcp_test; \
-    pnpm -C apps/backend exec drizzle-kit migrate; \
+    pnpm -C apps/backend exec tsx src/db/migrate.ts; \
     pg_ctlcluster "$ver" main stop
 
 # Map stack traces in the unminified backend bundle back to the TypeScript source.

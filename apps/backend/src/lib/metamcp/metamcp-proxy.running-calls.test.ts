@@ -35,6 +35,7 @@ const h = vi.hoisted(() => ({
   pool: undefined as unknown,
   url: "",
   maxTotalTimeout: 600_000,
+  requestTimeout: 600_000,
 }));
 
 vi.mock("@/utils/logger", () => ({
@@ -59,10 +60,11 @@ vi.mock("../../trpc/tools.impl", () => ({
 }));
 vi.mock("../config.service", () => ({
   DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS: 600_000,
+  DEFAULT_MCP_TIMEOUT_MS: 60_000,
   configService: {
     getSessionLifetime: async () => null,
     getMcpResetTimeoutOnProgress: async () => true,
-    getMcpTimeout: async () => 600_000,
+    getMcpTimeout: async () => h.requestTimeout,
     getMcpMaxTotalTimeout: async () => h.maxTotalTimeout,
     getMcpMaxAttempts: async () => 1,
     getMcpToolCallReconnectWarmupTimeout: async () => 0,
@@ -293,6 +295,7 @@ beforeEach(async () => {
   process.env.MCP_TOOLS_LIST_RENOTIFY = "off";
   toolsSyncCache.clear();
   h.maxTotalTimeout = 600_000;
+  h.requestTimeout = 600_000;
   backend = new ToolServer();
   h.url = await backend.start();
 });
@@ -459,8 +462,9 @@ describe.each([
   });
 
   it("is ended at the longest time a call may take when nothing else ends it", async () => {
-    h.maxTotalTimeout = 300;
     const { a, running, oldConnection } = await withRunningCall();
+    h.maxTotalTimeout = 200;
+    h.requestTimeout = 100;
     backend.faults.set("bad", (req) => void req.socket.destroy());
     await outcome(call(a, "bad"));
 

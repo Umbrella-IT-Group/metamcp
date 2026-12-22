@@ -56,7 +56,8 @@ publicEndpointsRouter.use(originPolicyMiddleware);
 // and `Mcp-Session-Reinitialize-Required` (the fork's lazy-recovery 404) are not
 // safelisted response headers, so a trusted-origin browser client could read
 // none of them without an `Access-Control-Expose-Headers` entry, and the last
-// is how it learns it must re-initialize.
+// is how it learns it must re-initialize. `Gateway-Unavailable` is
+// openapi.json's: the servers a listing lacks.
 publicEndpointsRouter.use(
   cors({
     origin: credentialedCorsOrigin,
@@ -74,6 +75,7 @@ publicEndpointsRouter.use(
       "Mcp-Session-Id",
       "WWW-Authenticate",
       "Mcp-Session-Reinitialize-Required",
+      "Gateway-Unavailable",
     ],
   }),
 );
