@@ -10,7 +10,8 @@
  *    form re-submits an empty field on every save that did not re-type the
  *    secret; writing that empty value would blank the credential and break the
  *    upstream connection. The empty value must be dropped from the SET, not
- *    written. This test fails if update() ever writes an empty bearer again.
+ *    written. This test fails if updateReportingChange() ever writes an empty
+ *    bearer again.
  *
  * Runs against a Drizzle mock (the repo destructures `db` at module load), so
  * it asserts the call SHAPE the repo produces, not the postgres engine.
@@ -42,7 +43,7 @@ const updateChain = {
   where: vi.fn().mockReturnThis(),
   returning: vi.fn().mockResolvedValue([writtenRow]),
 };
-// update() reads the current row under FOR UPDATE in a transaction first
+// updateReportingChange() reads the current row under FOR UPDATE in a transaction first
 // (mcp-servers.repo.ts); same URL here, so the bearer contract below is the
 // same-URL one.
 const currentRow = {

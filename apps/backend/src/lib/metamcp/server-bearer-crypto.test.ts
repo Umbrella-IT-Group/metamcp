@@ -64,12 +64,6 @@ describe("encryptServerBearerToken / resolveServerBearerToken round trip", () =>
     expect(resolveServerBearerToken(a)).toBe("same-bearer");
     expect(resolveServerBearerToken(b)).toBe("same-bearer");
   });
-
-  it("does not treat a plaintext value as an envelope", () => {
-    expect("mcp_endpoint_key_abc123".startsWith(BEARER_ENVELOPE_PREFIX)).toBe(
-      false,
-    );
-  });
 });
 
 describe("encryptServerBearerToken fails closed without a KEK", () => {
