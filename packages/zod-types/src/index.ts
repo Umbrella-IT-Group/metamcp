@@ -13,3 +13,5 @@ export * from "./users.zod";
 export * from "./audit.zod";
 export * from "./topology-removal.zod";
 export * from "./upstream-auth-error.zod";
+export * from "./web-routes";
+export * from "./branding";

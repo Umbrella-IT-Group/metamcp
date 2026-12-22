@@ -1,7 +1,9 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  // branding has an entry of its own, so a page can read it without loading
+  // every schema.
+  entry: ["src/index.ts", "src/branding.ts"],
   format: ["esm"],
   target: "node18",
   outDir: "dist",
