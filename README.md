@@ -173,8 +173,8 @@ across the management and OAuth surfaces:
 ### Separating the runtime credential from the migration credential
 
 By default the gateway connects with `DATABASE_URL`, which on the `postgres:16-alpine` image
-is the cluster bootstrap **superuser**, and that same credential serves both `drizzle-kit
-migrate` and the running application. A superuser bypasses `GRANT`s outright and can disable a
+is the cluster bootstrap **superuser**, and that same credential serves both the
+migrations and the running application. A superuser bypasses `GRANT`s outright and can disable a
 trigger for its own session or drop it, so the append-only triggers on `audit_log` are
 bypassable by the credential the gateway is holding every second it is running. Migrations
 genuinely need that privilege. Serving requests does not.

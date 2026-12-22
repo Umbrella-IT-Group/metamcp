@@ -159,7 +159,7 @@ jobs:
       - run: pnpm --filter @repo/trpc build
 
       # The real migrator, so a migration that does not apply fails here too.
-      - run: pnpm -C apps/backend exec drizzle-kit migrate
+      - run: pnpm -C apps/backend exec tsx src/db/migrate.ts
 
       # The file list lives in apps/backend/package.json (`test:integration`).
       - run: >-

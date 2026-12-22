@@ -64,11 +64,6 @@ COPY . .
 # Build all packages and apps
 RUN pnpm build
 
-# drizzle-kit applies the migrations at container start. Given a TypeScript
-# config it needs esbuild's native binary, which the runner does not have, so
-# it gets the same config as plain JavaScript.
-RUN pnpm -C apps/backend exec tsup drizzle.config.ts --no-config --format cjs --out-dir dist
-
 # The backend's production packages, installed from the lockfile into an empty
 # tree: nothing from the builder's node_modules, which hold every build and
 # test tool. apps/frontend is left out on purpose. The web server brings its
@@ -85,14 +80,12 @@ COPY packages/zod-types/package.json ./packages/zod-types/
 # --no-optional: better-auth lists vitest, next and react as optional peers,
 # and pnpm fills them in, with everything they need, because the workspace has
 # them. They serve better-auth entry points the backend does not import. The
-# other optional packages this skips are esbuild's native binaries (see above),
-# pg-cloudflare (Cloudflare Workers only) and type declarations. typescript
-# goes with them: package.json marks it optional for @trpc/server, which uses
-# it for types alone.
+# other optional packages this skips are pg-cloudflare (Cloudflare Workers
+# only) and type declarations. typescript goes with them: package.json marks it
+# optional for @trpc/server, which uses it for types alone.
 #
-# --ignore-scripts: without its native package, esbuild's install script
-# downloads the binary itself, outside the lockfile. No package installed here
-# needs an install script.
+# --ignore-scripts: no package installed here needs an install script, and one
+# could fetch something the lockfile does not name.
 RUN pnpm install --prod --frozen-lockfile --no-optional --ignore-scripts
 
 # Production runner stage: plain Debian, not the node image, because removing
@@ -147,7 +140,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/apps/frontend/public ./apps/front
 # matching, so look at the files. Extend the list, do not shorten it.
 RUN set -eu; \
     for name in npm corepack pnpm yarn turbo tsup typescript eslint prettier \
-        vite vitest rollup sharp '@img/*' '@esbuild/*' '@next/swc-*'; do \
+        vite vitest rollup sharp '@img/*' esbuild '@esbuild/*' tsx drizzle-kit \
+        '@next/swc-*'; do \
         found=$(find / -xdev -path "*/node_modules/$name" -prune -print); \
         if [ -n "$found" ]; then echo "ERROR: $name is in the image: $found" >&2; exit 1; fi; \
     done; \
