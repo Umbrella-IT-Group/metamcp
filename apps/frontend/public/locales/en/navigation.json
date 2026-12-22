@@ -8,7 +8,5 @@
   "accessGroups": "Access Groups",
   "settings": "Settings",
   "liveLogs": "Live Logs",
-  "application": "Application",
-  "logout": "Logout",
-  "profile": "Profile"
+  "application": "Application"
 }

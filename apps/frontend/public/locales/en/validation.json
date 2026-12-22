@@ -10,19 +10,16 @@
     "required": "Server name is required",
     "invalidCharacters": "Server name must only contain letters, numbers, underscores, and hyphens",
     "consecutiveUnderscores": "Server name cannot contain consecutive underscores: \"__\" separates the server from the tool in a tool name",
-    "trailingUnderscore": "Server name cannot end in an underscore: it would run into the \"__\" that separates the server from the tool in a tool name",
-    "alreadyExists": "Server name already exists. Server names must be unique within your scope."
+    "trailingUnderscore": "Server name cannot end in an underscore: it would run into the \"__\" that separates the server from the tool in a tool name"
   },
   "url": {
     "required": "A valid URL is required"
   },
   "namespaceName": {
-    "required": "Namespace name is required",
-    "invalidCharacters": "Namespace name must only contain letters, numbers, underscores, and hyphens"
+    "required": "Namespace name is required"
   },
   "endpointName": {
     "required": "Endpoint name is required",
-    "invalidCharacters": "Endpoint name must be URL compatible",
     "urlCompatible": "Name must be URL compatible"
   },
   "accessGroupName": {
@@ -43,18 +40,12 @@
     "requiresEndpoint": "An identity-bound key must be scoped to a single endpoint — pick a specific endpoint or remove the acts-as user",
     "ownerMismatch": "An identity-bound key must be owned by the user it acts as — a public or foreign-owned key cannot carry an identity binding"
   },
-  "description": {
-    "tooLong": "Description is too long"
-  },
   "password": {
     "tooShort": "Password must be at least 8 characters long",
     "mismatch": "Passwords do not match"
   },
   "generic": {
-    "invalid": "Invalid value",
-    "required": "This field is required",
-    "tooShort": "Too short",
-    "tooLong": "Too long"
+    "invalid": "Invalid value"
   },
   "apiKeyAdminPlane": {
     "noScope": "An admin-plane (control-plane) key has no endpoint scope, clear the endpoint and all-endpoints selection",

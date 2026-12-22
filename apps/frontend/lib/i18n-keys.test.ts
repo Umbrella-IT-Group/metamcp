@@ -1,6 +1,7 @@
 /**
- * The keys the app names against the texts the locale files hold. A named key
- * with no text shows on screen as itself.
+ * The keys the app names against the texts the locale files hold, both ways.
+ * A named key with no text shows on screen as itself; a text no key reaches is
+ * dead weight that every visitor downloads.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -106,6 +107,15 @@ for (const file of sources(SCHEMAS)) {
   read(file, (key) => key.startsWith("validation:"));
 }
 
+/** Every key that has a text, as `namespace:dotted.path`. */
+function textKeys(node: object, prefix: string): string[] {
+  return Object.entries(node).flatMap(([name, value]) =>
+    typeof value === "string"
+      ? [prefix + name]
+      : textKeys(value as object, `${prefix}${name}.`),
+  );
+}
+
 describe("translation keys", () => {
   it("finds the keys it is meant to check", () => {
     expect(named.size).toBeGreaterThan(500);
@@ -126,5 +136,12 @@ describe("translation keys", () => {
       (key) => getTranslation(dictionary, key) === key,
     );
     expect(missing.sort()).toEqual([]);
+  });
+
+  it("has no text that no key reaches", async () => {
+    const texts = Object.entries(await loadTranslations()).flatMap(
+      ([namespace, node]) => textKeys(node, `${namespace}:`),
+    );
+    expect(texts.filter((key) => !named.has(key))).toEqual([]);
   });
 });

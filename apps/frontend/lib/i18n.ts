@@ -16,7 +16,6 @@ export type Translations = {
   "oauth-clients": Record<string, any>;
   access: Record<string, any>;
   settings: Record<string, any>;
-  search: Record<string, any>;
   inspector: Record<string, any>;
   logs: Record<string, any>;
   validation: Record<string, any>;
@@ -62,7 +61,6 @@ export async function loadTranslations(): Promise<Translations> {
       .default,
     access: (await import("../public/locales/en/access.json")).default,
     settings: (await import("../public/locales/en/settings.json")).default,
-    search: (await import("../public/locales/en/search.json")).default,
     inspector: (await import("../public/locales/en/inspector.json")).default,
     logs: (await import("../public/locales/en/logs.json")).default,
     validation: (await import("../public/locales/en/validation.json")).default,
@@ -127,4 +125,4 @@ export function getTranslation(
 // - "namespace:nested.key" - namespace with nested key using dots
 // - "namespace:deeply.nested.key.path" - namespace with deeply nested key path
 // - "key" - legacy format without namespace (uses dots for nesting)
-// Example: "search:dialog.form.ownership.private" will access dictionary.search.dialog.form.ownership.private
+// Example: "access:groups.gate.off" will access dictionary.access.groups.gate.off
