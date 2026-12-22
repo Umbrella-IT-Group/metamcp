@@ -15,7 +15,11 @@ import logger from "@/utils/logger";
 import { mcpServersRepository } from "../../db/repositories/mcp-servers.repo";
 import { configService } from "../config.service";
 import { backendErrorForLogging } from "./backend-auth-rejection";
-import { ConnectedClient, connectMetaMcpClient } from "./client";
+import {
+  ConnectedClient,
+  connectMetaMcpClient,
+  ListChangedSubscriber,
+} from "./client";
 import { scrubConnectFailureReason } from "./connect-failure-reason";
 import {
   collectToolsListPages,
@@ -237,7 +241,7 @@ export class McpServerPool {
   // observed for each serverUuid. Deliberately independent of
   // toolsSyncCache's own state (review findings, 2026-07-14):
   //   - An idle-only server has zero listChangedSubscribers, so the
-  //     invalidation fan-out reaches no one and nothing downstream ever
+  //     announcement reaches no one and nothing downstream ever
   //     touches toolsSyncCache. Comparing against that frozen cache would
   //     re-detect the SAME already-handled change every tick, forever.
   //   - Until 2026-10-14 tools.impl.sync overwrote toolsSyncCache with the
@@ -249,17 +253,15 @@ export class McpServerPool {
   //     sweep keeps its own baseline.
   // Owning a separate baseline makes both impossible: always
   // unfiltered-vs-unfiltered, and updating it the moment a change is
-  // observed makes the invalidate fire exactly ONCE per real change.
+  // observed makes the announcement fire exactly ONCE per real change.
   private toolsSweepLastHash: Record<string, string> = {};
 
   // Sweep interval in ms. <= 0 disables the sweep entirely (no timer).
   private readonly toolsSweepIntervalMs: number;
 
-  // Consecutive health-sweep ping failures for ACTIVE pooled
-  // connections, keyed by serverUuid. Eviction requires 2 consecutive
-  // failed sweeps so one slow ping (e.g. a backend briefly saturated
-  // by a long tool call) can't tear down a healthy connection set.
-  // Cleared on any successful sweep and on eviction.
+  // How many health sweeps in a row the worst of a server's ACTIVE
+  // connections left unanswered, keyed by serverUuid, for /health/upstream.
+  // Absent once every connection it still holds answers.
   private activePingFailures: Record<string, number> = {};
 
   // Env kill-switch for the active-session health sweep
@@ -273,9 +275,13 @@ export class McpServerPool {
 
   // What decides whether an open connection may be lent while sharing is on:
   // the parameters it was opened with, and whether it left its most recent
-  // active health ping unanswered.
+  // active health check unanswered.
   private openedWith = new WeakMap<ConnectedClient, ServerParameters>();
-  private missedLastPing = new WeakSet<ConnectedClient>();
+  // Health sweeps in a row each active connection left unanswered; absent
+  // while it answers, also as the idle spare: a strike from an earlier owner
+  // must not count against the next one. A connection is closed for its own
+  // count only.
+  private missedPings = new WeakMap<ConnectedClient, number>();
 
   // Per-server timestamp of the most recent successful connection, for
   // /health/upstream (getPoolStatus).
@@ -503,6 +509,24 @@ export class McpServerPool {
   }
 
   /**
+   * Take one connection out of every slot that holds it. False when none did.
+   */
+  private detachClient(serverUuid: string, client: ConnectedClient): boolean {
+    let held = false;
+    for (const [sid, servers] of Object.entries(this.activeSessions)) {
+      if (servers[serverUuid] !== client) continue;
+      delete servers[serverUuid];
+      this.sessionToServers[sid]?.delete(serverUuid);
+      held = true;
+    }
+    if (this.idleSessions[serverUuid] === client) {
+      delete this.idleSessions[serverUuid];
+      held = true;
+    }
+    return held;
+  }
+
+  /**
    * Count all connections (idle + active + pending) for a specific server UUID
    */
   private countConnectionsForServer(serverUuid: string): number {
@@ -574,7 +598,7 @@ export class McpServerPool {
     params: ServerParameters,
   ): ConnectedClient | undefined {
     for (const [client, uuid] of this.liveClients) {
-      if (uuid !== serverUuid || this.missedLastPing.has(client)) continue;
+      if (uuid !== serverUuid || this.missedPings.has(client)) continue;
       const opened = this.openedWith.get(client);
       if (
         opened &&
@@ -1796,6 +1820,89 @@ export class McpServerPool {
   }
 
   /**
+   * Close connections that no session holds any more, after telling the
+   * sessions that held them. One failed close never stops the others.
+   */
+  private async closeDetachedClients(
+    serverUuid: string,
+    clients: Set<ConnectedClient>,
+  ): Promise<void> {
+    // Fire `list_changed` subscribers on every doomed client BEFORE we
+    // start any cleanup. `cleanup()` clears the subscriber set, so we
+    // MUST snapshot first or the fan-out targets would already be gone
+    // by the time the cleanup promise's first synchronous frame runs.
+    for (const doomed of clients) {
+      const subscribers = Array.from(doomed.listChangedSubscribers);
+      // Clear immediately so the upcoming cleanup() can't double-fire
+      // a subscriber that we already invoked here.
+      doomed.listChangedSubscribers.clear();
+      this.fireListChanged(serverUuid, subscribers);
+    }
+
+    await Promise.all(
+      Array.from(clients, async (client) => {
+        try {
+          await this.retireClient(serverUuid, client);
+        } catch (error) {
+          logger.error(
+            `Error cleaning up invalidated connection for ${serverUuid}:`,
+            error,
+          );
+        }
+      }),
+    );
+  }
+
+  /**
+   * Call `list_changed` subscribers without waiting for them: they send
+   * upstream notifications, and neither an invalidation nor the sweep should
+   * wait on a client's send. One that throws or rejects never stops the rest.
+   */
+  private fireListChanged(
+    serverUuid: string,
+    subscribers: Iterable<ListChangedSubscriber>,
+  ): void {
+    for (const subscriber of subscribers) {
+      try {
+        Promise.resolve(subscriber()).catch((error) => {
+          logger.warn(
+            `list_changed subscriber threw for server ${serverUuid}:`,
+            error,
+          );
+        });
+      } catch (error) {
+        logger.warn(
+          `list_changed subscriber threw synchronously for server ${serverUuid}:`,
+          error,
+        );
+      }
+    }
+  }
+
+  /**
+   * Tell every session on this server's pooled connections that its tool list
+   * changed, and leave the connections open. Returns how many were told.
+   *
+   * WHY NOT invalidateServerConnection. The change was read over a working
+   * connection, and a connection asks the server for its tools on every
+   * listing, so an open one already serves the new list. Closing them all
+   * only cut the calls running on them, about a minute after every tool
+   * server update. A connection that is really dead is found by the drop
+   * handlers, the health check or the next request, as before.
+   */
+  private announceToolsChanged(serverUuid: string): number {
+    const subscribers = new Set<ListChangedSubscriber>();
+    for (const [client, uuid] of this.physicalClients()) {
+      if (uuid !== serverUuid) continue;
+      for (const subscriber of client.listChangedSubscribers) {
+        subscribers.add(subscriber);
+      }
+    }
+    this.fireListChanged(serverUuid, subscribers);
+    return subscribers.size;
+  }
+
+  /**
    * Drop the pooled backend connection(s) for a given (sessionId, serverUuid).
    *
    * Used when the backend MCP server reports our Mcp-Session-Id is unknown
@@ -1848,59 +1955,11 @@ export class McpServerPool {
     // server answers again: the proxy arms tools-list-renotify.ts for it,
     // and markServerSuccess triggers its probe on the next connect.
     const doomedClients = this.detachServerClients(serverUuid);
+    await this.closeDetachedClients(serverUuid, doomedClients);
 
-    // Fire `list_changed` subscribers on every doomed client BEFORE we
-    // start any cleanup. `cleanup()` clears the subscriber set, so we
-    // MUST snapshot first or the fan-out targets would already be gone
-    // by the time the cleanup promise's first synchronous frame runs.
-    // Errors from individual subscribers are isolated by the proxy-side
-    // try/catch; we additionally guard here so a misbehaving subscriber
-    // can't break the invalidation cascade.
-    for (const doomed of doomedClients) {
-      const subscribers = Array.from(doomed.listChangedSubscribers);
-      // Clear immediately so the upcoming cleanup() can't double-fire
-      // a subscriber that we already invoked here.
-      doomed.listChangedSubscribers.clear();
-      for (const subscriber of subscribers) {
-        try {
-          // Don't await — these emit upstream notifications and we
-          // don't want to block the invalidation/cleanup cascade on
-          // upstream-client send latency. The proxy-side handler is
-          // already async and wraps its own errors.
-          Promise.resolve(subscriber()).catch((error) => {
-            logger.warn(
-              `list_changed subscriber threw during invalidation of ${serverUuid}:`,
-              error,
-            );
-          });
-        } catch (error) {
-          logger.warn(
-            `list_changed subscriber threw synchronously during invalidation of ${serverUuid}:`,
-            error,
-          );
-        }
-      }
-    }
-
-    // Now run cleanup. Each cleanup is wrapped so one cleanup failure
-    // doesn't short-circuit the rest — we WANT every stale slot dropped
-    // from the map.
-    const cleanupPromises = Array.from(doomedClients, async (cachedClient) => {
-      try {
-        await this.retireClient(serverUuid, cachedClient);
-      } catch (error) {
-        logger.error(
-          `Error cleaning up invalidated connection for ${serverUuid}:`,
-          error,
-        );
-      }
-    });
-
-    await Promise.all(cleanupPromises);
-
-    if (cleanupPromises.length > 0) {
+    if (doomedClients.size > 0) {
       logger.warn(
-        `Invalidated ${cleanupPromises.length} pooled backend connection(s) for server ${serverUuid} ` +
+        `Invalidated ${doomedClients.size} pooled backend connection(s) for server ${serverUuid} ` +
           `(triggered by session ${sessionId}; cascaded across every active + idle slot for this serverUuid)`,
       );
     } else {
@@ -1969,9 +2028,18 @@ export class McpServerPool {
    * Start the health check timer for idle sessions
    */
   private startHealthCheckTimer(): void {
-    // Check idle session health every 60 seconds
+    // Check session health every 60 seconds. A check that is still waiting for
+    // servers that do not answer is not started again on top of itself: two at
+    // once would count one silence as two sweeps.
+    let checking = false;
     this.healthCheckTimer = setInterval(async () => {
-      await this.checkIdleSessionHealth();
+      if (checking) return;
+      checking = true;
+      try {
+        await this.checkIdleSessionHealth();
+      } finally {
+        checking = false;
+      }
     }, 60 * 1000); // 60 seconds
   }
 
@@ -2057,9 +2125,13 @@ export class McpServerPool {
       try {
         // Ping with a 5-second timeout
         await client.client.ping({ timeout: 5000 });
+        this.missedPings.delete(client);
       } catch (error) {
         // A backend without `ping` answered: alive (see isPingAnsweredError).
-        if (isPingAnsweredError(error)) continue;
+        if (isPingAnsweredError(error)) {
+          this.missedPings.delete(client);
+          continue;
+        }
         // The ping can finish after getSession promoted this client to active
         // and filled idle with a replacement. Only retire the slot we pinged;
         // active clients have their own two-strike health policy below.
@@ -2113,13 +2185,37 @@ export class McpServerPool {
   }
 
   /**
+   * Whether a connection answers a health ping. One that does not is asked
+   * once more: when this process itself was held up past the timeout, the
+   * timers run before the answers that already arrived are read, so every
+   * ping looks unanswered at once.
+   */
+  private async answersPing(client: ConnectedClient): Promise<boolean> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await client.client.ping({ timeout: 5000 });
+        return true;
+      } catch (error) {
+        // An answered -32601 is a live connection (see isPingAnsweredError).
+        if (isPingAnsweredError(error)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Ping every distinct ACTIVE pooled connection (the cap-reuse branch
    * shares one ConnectedClient across many sessionIds — ping each
-   * object once, not once per session). A server whose connections fail
-   * ping on TWO consecutive sweeps gets the full PR #16 cascade:
-   * invalidateServerConnection (fires PR #19 list_changed subscribers)
-   * and an async idle-session rebuild — the same treatment the idle health
-   * check has always given dead idle slots.
+   * object once, not once per session) and close each one that stayed silent
+   * on TWO sweeps in a row. Its sessions get a list_changed and take another
+   * connection.
+   *
+   * WHY ONLY THOSE. The strikes used to be counted per server, and the second
+   * one closed every connection to it. Measured on a busy installation, the
+   * server was fine nearly every time: one silent connection out of dozens
+   * closed all of them, along with the calls running on them. When no
+   * connection answers, the server itself is gone or stuck, and then every
+   * silent one goes together, however recently it was opened.
    */
   private async checkActiveSessionHealth(): Promise<void> {
     const clientsByServer: Record<string, Set<ConnectedClient>> = {};
@@ -2131,41 +2227,54 @@ export class McpServerPool {
 
     for (const [serverUuid, clientSet] of Object.entries(clientsByServer)) {
       const clients = Array.from(clientSet);
-      const results = await Promise.allSettled(
-        clients.map((c) => c.client.ping({ timeout: 5000 })),
+      const answered = await Promise.all(
+        clients.map((client) => this.answersPing(client)),
       );
-      // An answered -32601 is a live connection (see isPingAnsweredError).
-      const dead = clients.filter((_, i) => {
-        const r = results[i];
-        return r.status === "rejected" && !isPingAnsweredError(r.reason);
-      });
-      const deadCount = dead.length;
-      // From the first miss on, getSession lends these to no new session;
-      // whether they are closed is still decided by the two strikes below.
-      for (const client of clients) this.missedLastPing.delete(client);
-      for (const client of dead) this.missedLastPing.add(client);
+      const silent = clients.filter((_, i) => !answered[i]);
+      // From the first miss on, getSession lends these to no new session.
+      let worst = 0;
+      for (const [i, client] of clients.entries()) {
+        if (answered[i]) {
+          this.missedPings.delete(client);
+          continue;
+        }
+        const missed = (this.missedPings.get(client) ?? 0) + 1;
+        this.missedPings.set(client, missed);
+        worst = Math.max(worst, missed);
+      }
 
-      if (deadCount === 0) {
+      if (worst === 0) {
         delete this.activePingFailures[serverUuid];
         continue;
       }
-
-      const failures = (this.activePingFailures[serverUuid] ?? 0) + 1;
-      this.activePingFailures[serverUuid] = failures;
-
-      if (failures < 2) {
+      if (worst < 2) {
+        this.activePingFailures[serverUuid] = worst;
         logger.warn(
-          `Active session health check: ${deadCount}/${clients.length} connection(s) for server ${serverUuid} failed ping (strike 1 of 2; evicting on the next consecutive failure)`,
+          `Active session health check: ${silent.length}/${clients.length} connection(s) for server ${serverUuid} failed ping (strike 1 of 2; closing them on the next consecutive failure)`,
         );
         continue;
       }
 
-      delete this.activePingFailures[serverUuid];
+      const doomed = new Set(
+        silent.length === clients.length
+          ? silent
+          : silent.filter((client) => (this.missedPings.get(client) ?? 0) >= 2),
+      );
+      if (doomed.size === silent.length) {
+        delete this.activePingFailures[serverUuid];
+      } else {
+        this.activePingFailures[serverUuid] = 1;
+      }
       logger.warn(
-        `Active session health check failed on two consecutive sweeps for server ${serverUuid} (${deadCount}/${clients.length} dead); cascade-invalidating every pooled connection and rebuilding`,
+        `Active session health check failed on two consecutive sweeps for server ${serverUuid} (${silent.length}/${clients.length} dead); closing ${doomed.size} connection(s)`,
       );
 
-      await this.invalidateServerConnection("<health-check>", serverUuid);
+      // Detach first, so no session can be handed one that is closing. One
+      // that was closed while the pings ran has no slot left and is skipped.
+      for (const client of doomed) {
+        if (!this.detachClient(serverUuid, client)) doomed.delete(client);
+      }
+      await this.closeDetachedClients(serverUuid, doomed);
 
       // Mirror the dead-idle path: warm a fresh idle session in the
       // background.
@@ -2183,21 +2292,21 @@ export class McpServerPool {
    * its tools over that existing connection and compare the full-definition
    * hash (Track A3's `hashTools`) against the SWEEP's OWN prior observation
    * for that server (`toolsSweepLastHash`) — not `toolsSyncCache`. On a
-   * genuine change, run the SAME invalidation cascade a transport drop uses
-   * (`invalidateServerConnection` → `list_changed` fan-out → consumer
-   * re-list → DB resync). No new propagation mechanism.
+   * genuine change, tell every session on the server's connections
+   * (`announceToolsChanged` → `list_changed` → consumer re-list → DB
+   * resync) and leave the connections open, so no running call is cut.
    *
    * Why the sweep owns its own baseline instead of reading `toolsSyncCache`
    * (review findings, 2026-07-14 — see the field doc on `toolsSweepLastHash`
    * for the full detail): that cache is shared with, and can be silently
    * frozen or overwritten by, the consumer-driven proxy/tools.impl DB-sync
    * path. Comparing against it directly made the sweep either re-fire the
-   * same detected change forever (idle-only servers, whose invalidation
+   * same detected change forever (idle-only servers, whose
    * fan-out reaches no subscribers) or never fire at all (servers where
    * `tools.impl.sync` cached a namespace-FILTERED hash against the sweep's
    * UNFILTERED list). Owning a separate baseline — seeded on first sight,
    * updated on every tick, compared only to its own prior value — makes
-   * both failure modes structurally impossible: the invalidate fires
+   * both failure modes structurally impossible: the announcement fires
    * exactly once per real change, independent of whether anything
    * downstream reacts to it.
    *
@@ -2211,8 +2320,8 @@ export class McpServerPool {
    * (name-only hashing missed exactly that).
    *
    * Guard rails: at most one sweep runs at a time (an overlapping tick is
-   * skipped); a per-server failure (tools/list OR the invalidate cascade)
-   * is logged and never aborts the loop or crashes the timer; we never open
+   * skipped); a per-server failure is logged and never aborts the loop or
+   * crashes the timer; we never open
    * a NEW connection just to sweep — a server with no live connection gets
    * fresh tools at its next connect anyway.
    */
@@ -2261,7 +2370,7 @@ export class McpServerPool {
           const priorHash = this.toolsSweepLastHash[serverUuid];
           // Update on EVERY tick, seed included, so the baseline always
           // reflects what the sweep itself last observed. Doing this before
-          // the invalidate call below is what makes the fan-out exactly-
+          // the announcement below is what makes the fan-out exactly-
           // once per change: the NEXT tick's comparison is against the
           // hash we just observed, not the (possibly still-stale) hash a
           // downstream consumer may or may not have picked up.
@@ -2284,17 +2393,13 @@ export class McpServerPool {
             logger.info(
               `tool definitions changed for ${serverName}, resyncing`,
             );
-            // Fire even when this client has zero listChangedSubscribers
-            // (idle-only server, no consumer currently attached) — it still
-            // primes a fresh connection for whenever a consumer shows up,
-            // and the baseline update above already guarantees this can't
-            // refire on the next tick regardless of whether anyone reacted.
-            await this.invalidateServerConnection("<tools-sweep>", serverUuid);
+            // Told once per change: the baseline update above keeps the next
+            // tick quiet, whether or not anyone was there to be told.
+            this.announceToolsChanged(serverUuid);
           }
         } catch (error) {
-          // A single backend's failure — tools/list OR the invalidate
-          // cascade — must never abort the sweep or crash the interval
-          // callback.
+          // A single backend's failure must never abort the sweep or crash
+          // the interval callback.
           logger.debug(
             `Tool-definition sweep: iteration failed for ${serverUuid}, skipping this tick:`,
             backendErrorForLogging(error),

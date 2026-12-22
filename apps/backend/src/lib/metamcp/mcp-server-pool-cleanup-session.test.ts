@@ -1168,7 +1168,10 @@ describe("McpServerPool sharing connections between sessions", () => {
     expect(second).not.toBe(first);
 
     const stalled = first as unknown as LiveClient;
-    stalled.client.ping.mockRejectedValueOnce(new Error("timed out"));
+    // Asked twice in one check, silent both times.
+    stalled.client.ping
+      .mockRejectedValueOnce(new Error("timed out"))
+      .mockRejectedValueOnce(new Error("timed out"));
     await internals.checkActiveSessionHealth();
     expect(await get("while-stalled")).toBe(second);
     expect(await get("first")).toBe(first);
@@ -1176,7 +1179,7 @@ describe("McpServerPool sharing connections between sessions", () => {
 
     await internals.checkActiveSessionHealth();
     expect(await get("after-it-answered")).toBe(first);
-    expect(stalled.client.ping).toHaveBeenCalledTimes(2);
+    expect(stalled.client.ping).toHaveBeenCalledTimes(3);
   });
 
   it("never lends a connection that is being closed", async () => {
