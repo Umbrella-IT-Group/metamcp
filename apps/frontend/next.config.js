@@ -114,7 +114,7 @@ const nextConfig = {
       },
       {
         source: "/trpc/:path*",
-        destination: `${backendUrl}/trpc/frontend/:path*`,
+        destination: `${backendUrl}/trpc/:path*`,
       },
       {
         source: "/mcp-proxy/:path*",

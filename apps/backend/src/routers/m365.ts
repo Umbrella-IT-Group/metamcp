@@ -62,7 +62,9 @@ import {
 import { m365MintService } from "../lib/m365/mint-service";
 import { securityHeaders } from "./oauth/utils";
 
-const m365Router = express.Router();
+// Exact case, like the route prefixes in ../index: the app setting does not
+// reach a router of its own.
+const m365Router = express.Router({ caseSensitive: true });
 
 // Same header hardening the sibling oauthRouter applies (X-Frame-Options,
 // nosniff, referrer policy) — these routes render HTML on a

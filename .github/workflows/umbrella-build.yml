@@ -9,8 +9,10 @@ name: Umbrella — Build & Push (umbrella branch)
 # the current :latest digest and opens a bump PR; nothing running changes until
 # that PR is reviewed and merged.
 #
-# Also runs build-only (no login, no push, no tags) on PRs targeting
-# `umbrella` — this is the only build check a PR gets before merge. Until
+# Also runs on PRs targeting `umbrella`: the image is built (no login, no push,
+# no registry tag), started on a throwaway database and held to the contract of
+# its public port (.github/contract/run.sh). This is the only build check a PR
+# gets before merge. Until
 # 2026-07-13 the pull_request trigger below existed but the job's `if` only
 # ever matched push events, so no PR ever ran the build (this is why
 # Dependabot PR #54's break reached the prod image unseen). See
@@ -70,6 +72,8 @@ on:
       - "turbo.json"
       - ".dockerignore"
       - ".github/workflows/umbrella-build.yml"
+      # Pull requests only: the contract harness does not feed the image.
+      - ".github/contract/**"
   workflow_dispatch:
 
 # Two pushes to `umbrella` in quick succession used to run fully in
@@ -113,8 +117,10 @@ jobs:
   # these never get noticed there. Tracked as a follow-up — see
   # UMBRELLA_FORK.md "Our own patches" backlog.
 
-  # Pull requests: prove the image still builds, and nothing else. Read-only
-  # token, no registry login, no tags, no cache write (a PR build never writes
+  # Pull requests: prove the image still builds and that its public port still
+  # answers as it should, and nothing else. Read-only token, no registry login,
+  # no registry tag (`load` keeps the image on the runner), no cache write (a PR
+  # build never writes
   # the shared `metamcp-umbrella` GHA cache scope it does not own), no
   # attestation. The first PR-triggered build has no cache-to write, so it may
   # run slower than a push build; later PR builds still read whatever the push
@@ -140,7 +146,20 @@ jobs:
           # a community arm64 host.
           platforms: linux/amd64
           push: false
+          load: true
+          tags: metamcp:contract
           cache-from: type=gha,scope=metamcp-umbrella
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: bash .github/contract/run.sh metamcp:contract
 
   # Push to `umbrella`: the full build, then login, tag, push and attest. The
   # only job in this workflow with write access to the registry.
