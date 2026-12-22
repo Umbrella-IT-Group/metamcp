@@ -63,16 +63,9 @@ export const CSP_ONLY_PREFIXES = ["/fe-oauth"] as const;
 export const STATIC_ASSET_FILES = [
   "/favicon.ico",
   "/icon.png",
-  "/file-text.svg",
-  "/globe.svg",
-  "/next.svg",
-  "/turborepo-dark.svg",
-  "/turborepo-light.svg",
   "/umbrella-bug.png",
   "/umbrella-logo-full.png",
   "/umbrella-wordmark.png",
-  "/vercel.svg",
-  "/window.svg",
 ] as const;
 
 /**

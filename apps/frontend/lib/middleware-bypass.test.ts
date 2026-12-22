@@ -76,7 +76,7 @@ const TABLE: ReadonlyArray<readonly [string, boolean]> = [
   ["/favicon.ico", true],
   ["/icon.png", true],
   ["/umbrella-bug.png", true],
-  ["/globe.svg", true],
+  ["/umbrella-wordmark.png", true],
   ["/locales/en/common.json", true],
   ["/branding/logo.png", true],
   // The defect: a PAGE whose last segment contains a dot is not a static file,

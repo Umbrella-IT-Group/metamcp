@@ -176,6 +176,6 @@ export const config = {
     // ./lib/middleware-bypass. Next requires config.matcher to be a
     // statically-analyzable literal, so it cannot import those lists;
     // middleware-bypass.test.ts cross-checks the two.
-    "/((?!_next(?:/|$)|api/|trpc(?:/|$)|mcp-proxy(?:/|$)|metamcp(?:/|$)|oauth(?:/|$)|\\.well-known(?:/|$)|health(?:/|$)|m365(?:/|$)|(?:locales|branding)(?:/|$)|(?:favicon\\.ico|icon\\.png|file-text\\.svg|globe\\.svg|next\\.svg|turborepo-dark\\.svg|turborepo-light\\.svg|umbrella-bug\\.png|umbrella-logo-full\\.png|umbrella-wordmark\\.png|vercel\\.svg|window\\.svg)$).*)",
+    "/((?!_next(?:/|$)|api/|trpc(?:/|$)|mcp-proxy(?:/|$)|metamcp(?:/|$)|oauth(?:/|$)|\\.well-known(?:/|$)|health(?:/|$)|m365(?:/|$)|(?:locales|branding)(?:/|$)|(?:favicon\\.ico|icon\\.png|umbrella-bug\\.png|umbrella-logo-full\\.png|umbrella-wordmark\\.png)$).*)",
   ],
 };
