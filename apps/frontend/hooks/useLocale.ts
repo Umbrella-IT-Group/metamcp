@@ -1,7 +1,7 @@
-import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { SUPPORTED_LOCALES, SupportedLocale } from "@/lib/i18n";
+import { usePathname } from "@/lib/navigation";
 
 export function useLocale() {
   const pathname = usePathname();

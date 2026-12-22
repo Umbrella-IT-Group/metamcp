@@ -1,7 +1,5 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
 import { DomainWarningBanner } from "@/components/domain-warning-banner";
@@ -10,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useTranslations } from "@/hooks/useTranslations";
 import { authClient } from "@/lib/auth-client";
+import { Link, useRouter } from "@/lib/navigation";
 import { vanillaTrpcClient } from "@/lib/trpc";
 
 function LoadingFallback() {

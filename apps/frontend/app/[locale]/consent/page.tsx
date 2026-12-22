@@ -1,6 +1,5 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
 import {
@@ -10,6 +9,7 @@ import {
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useTranslations } from "@/hooks/useTranslations";
 import { getBranding } from "@/lib/branding";
+import { useSearchParams } from "@/lib/navigation";
 
 /**
  * OAuth consent screen.

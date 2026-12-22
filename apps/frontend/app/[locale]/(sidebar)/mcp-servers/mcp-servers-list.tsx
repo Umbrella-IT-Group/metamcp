@@ -21,7 +21,6 @@ import {
   Server,
   Trash2,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -55,6 +54,7 @@ import {
 } from "@/components/ui/table";
 import { UnsupportedServerTypeBadge } from "@/components/unsupported-server-type-badge";
 import { useTranslations } from "@/hooks/useTranslations";
+import { useRouter } from "@/lib/navigation";
 import { trpc } from "@/lib/trpc";
 
 interface McpServersListProps {
