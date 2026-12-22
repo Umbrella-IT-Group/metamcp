@@ -8,17 +8,17 @@ import {
 } from "./backend-auth-rejection";
 import { ConnectedClient } from "./client";
 import { isRecoverableBackendError } from "./session-error";
+import {
+  invalidateFailedClient,
+  SessionRecoveryPool,
+} from "./session-recovery";
 
 /**
  * Minimal slice of McpServerPool the recovery wrapper needs. Structural
  * so tests can drive the wrapper with a fake pool (same pattern as
  * mcp-server-pool.test.ts).
  */
-export interface RecoverySessionPool {
-  invalidateServerConnection(
-    sessionId: string,
-    serverUuid: string,
-  ): Promise<void>;
+export interface RecoverySessionPool extends SessionRecoveryPool {
   getSession(
     sessionId: string,
     serverUuid: string,
@@ -96,7 +96,14 @@ export async function requestWithSessionRecovery<T>(
       )})`,
     );
 
-    await opts.pool.invalidateServerConnection(opts.sessionId, opts.serverUuid);
+    // Sessions can hold one connection between them, so this failure can
+    // arrive after another session already replaced it.
+    await invalidateFailedClient(
+      opts.pool,
+      opts.sessionId,
+      opts.serverUuid,
+      opts.session,
+    );
 
     const fresh = await opts.pool.getSession(
       opts.sessionId,

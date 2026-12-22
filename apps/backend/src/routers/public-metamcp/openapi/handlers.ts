@@ -61,6 +61,7 @@ import {
   isToolCallReplaySafeError,
 } from "../../../lib/metamcp/session-error";
 import {
+  invalidateFailedClient,
   recoverFailedSession,
   SessionRecoveries,
 } from "../../../lib/metamcp/session-recovery";
@@ -268,16 +269,18 @@ export const createOriginalListToolsHandler = (
             // path also needs PR #13/#15/#16's recovery cascade. Without
             // it, a single backend restart leaves the namespace's tool
             // catalog empty until metamcp itself bounces. Invalidate
-            // the stale pool entry, re-acquire a fresh session, retry
-            // once.
+            // the stale pool entry (unless another session already replaced
+            // it), re-acquire a fresh session, retry once.
             logger.warn(
               `OpenAPI bridge: backend connection lost for server ${mcpServerUuid} on tools/list; invalidating pool and retrying once. (envelope: ${backendErrorTextForLogging(
                 error,
               )})`,
             );
-            await mcpServerPool.invalidateServerConnection(
+            await invalidateFailedClient(
+              mcpServerPool,
               context.sessionId,
               mcpServerUuid,
+              activeSession,
             );
             const fresh = await mcpServerPool.getSession(
               context.sessionId,

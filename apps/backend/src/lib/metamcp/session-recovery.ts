@@ -11,6 +11,29 @@ export interface SessionRecoveryPool {
   ): Promise<void>;
 }
 
+/**
+ * Invalidate a server's pooled connections because a request on `failedClient`
+ * just failed with a session-lost error, unless that client no longer holds a
+ * pool slot. `invalidateServerConnection` retires EVERY client of the server,
+ * in every session, so invalidating for a client some other recovery already
+ * retired would only close the replacement that recovery opened. The caller
+ * then just needs a new session.
+ */
+export async function invalidateFailedClient(
+  pool: SessionRecoveryPool,
+  sessionId: string,
+  serverUuid: string,
+  failedClient: ConnectedClient,
+): Promise<void> {
+  if (pool.isPooledClient(serverUuid, failedClient)) {
+    await pool.invalidateServerConnection(sessionId, serverUuid);
+  } else {
+    logger.info(
+      `Skipping invalidation for server ${serverUuid} (session ${sessionId}): the failed client was already retired by another recovery; acquiring a new session only`,
+    );
+  }
+}
+
 interface SessionRecovery {
   promise: Promise<ConnectedClient | undefined>;
   replacement?: ConnectedClient;
@@ -53,10 +76,9 @@ export interface RecoverFailedSessionOptions {
  * session at all. Concurrent callers on the same failed client now share one
  * recovery: one invalidation, one acquisition, one replacement for all.
  *
- * The invalidation is also skipped when the failed client no longer holds a
- * pool slot: some other recovery (another session, or this one moments ago)
- * already retired it, and a second cascade would only retire the replacement.
- * The caller then just needs a new session.
+ * The invalidation is also skipped when some other recovery (another session,
+ * or this one moments ago) already retired the failed client: see
+ * invalidateFailedClient.
  *
  * A successful recovery stays recorded while the dead client is reachable and
  * its replacement is still pooled, so a call that fails late on that client
@@ -81,13 +103,7 @@ export function recoverFailedSession(
   }
 
   const recovery = (async () => {
-    if (pool.isPooledClient(serverUuid, failedClient)) {
-      await pool.invalidateServerConnection(sessionId, serverUuid);
-    } else {
-      logger.info(
-        `Skipping invalidation for server ${serverUuid} (session ${sessionId}): the failed client was already retired by another recovery; acquiring a new session only`,
-      );
-    }
+    await invalidateFailedClient(pool, sessionId, serverUuid, failedClient);
     return await options.reacquire();
   })();
 
