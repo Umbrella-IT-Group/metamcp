@@ -56,6 +56,15 @@
       "source-map-js@1": "^1.2.2",
       "sucrase@3": "^3.35.1",
       "vite@7": "^7.3.8"
+    },
+    "packageExtensions": {
+      "@trpc/server": {
+        "peerDependenciesMeta": {
+          "typescript": {
+            "optional": true
+          }
+        }
+      }
     }
   }
 }

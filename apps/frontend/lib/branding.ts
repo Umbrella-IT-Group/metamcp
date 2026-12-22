@@ -64,25 +64,16 @@ export function resolveBrandText(
  * back to the bundled default and says so on stderr rather than degrading
  * silently.
  *
- * Why reject a remote URL rather than pass it through: `next/image` only
- * accepts a host declared in `next.config.js` `images.remotePatterns`, and its
- * two failure modes are both bad. In `next dev` it THROWS (the check in
- * `next/dist/shared/lib/image-loader.js` is wrapped in
- * `NODE_ENV !== 'production'` — Next's own comment there reads "this should
- * only error in development") and this component sits in the layout wrapping
- * every authenticated page, so a typo'd env var crashes the dev UI outright.
- * In production that check is compiled out, so instead the optimizer answers
- * `400 "url" parameter is not allowed` and the operator gets a silently broken
- * logo behind an opaque status code. A working default plus a loud warning
- * beats both. (Declaring a remote host would also mean editing
- * `next.config.js` — i.e. an image rebuild, which is exactly what this feature
- * exists to avoid.)
+ * Why reject a remote URL rather than pass it through: every page's
+ * Content-Security-Policy loads images from this app alone (`img-src 'self'`,
+ * see ./security-headers), so the browser would refuse it and the operator
+ * would get a silently broken logo. A working default plus a loud warning
+ * beats that.
  *
  * This validates the SHAPE, it does not sanitize: `/a/../b` and backslash
  * forms pass. That is fine — the value is operator-supplied container config,
- * and any `/`-leading url is served internally by the image optimizer (no
- * outbound fetch, no filesystem escape), so a malformed one yields an internal
- * 400/404 rather than reaching anything.
+ * and it only ever becomes an image address the browser asks this app for (the
+ * image optimizer is off, see next.config.js), so a malformed one is a 404.
  *
  * Serving a custom image: mount it into the container under
  * `apps/frontend/public/branding/` and point this var at the resulting path

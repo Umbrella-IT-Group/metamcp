@@ -71,9 +71,9 @@ export const STATIC_ASSET_FILES = [
 /**
  * Directory prefixes of `public/` that hold only static files. `/branding` is
  * where a deployment mounts its own logo (see resolveLogoPath in
- * ./branding): the image optimizer fetches that file back through the app, and
- * a middleware redirect or sign-in gate on that internal request would break
- * the logo, on the login page too.
+ * ./branding): the browser asks for that file directly, before anyone has
+ * signed in, and a middleware redirect or sign-in gate would break the logo on
+ * the login page.
  */
 export const STATIC_ASSET_PREFIXES = ["/locales", "/branding"] as const;
 

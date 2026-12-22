@@ -11,7 +11,8 @@
  * CVE-2026-111497 fixed build, that every CI setup-node step, the dev images
  * and backend's @types/node agree with. No Dockerfile pipes a downloaded
  * script into a shell, pnpm is installed at the exact `packageManager`
- * version, the runner image defaults to production, `.dockerignore` keeps
+ * version, the runner image defaults to production and holds neither a
+ * package manager nor a development package, `.dockerignore` keeps
  * nested env files out of the build context, and the workflows keep ref names
  * out of shell source and registry write access out of pull-request jobs.
  * This reads those files from source and fails the moment any of them drifts
@@ -146,6 +147,104 @@ function lockedVersions(): Map<string, string[]> {
   return found;
 }
 
+/** One Dockerfile stage: its base, its name, and its instructions. */
+type Stage = { from: string; name: string; instructions: string[] };
+
+/** The root Dockerfile by stage, comments dropped and continuation lines joined. */
+function dockerfileStages(): Stage[] {
+  const stages: Stage[] = [];
+  const instructions = readFileSync(DOCKERFILE, "utf8")
+    .split("\n")
+    .filter((l) => !l.trimStart().startsWith("#"))
+    .join("\n")
+    .replace(/\\\n/g, " ")
+    .split("\n")
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  for (const line of instructions) {
+    const m = line.match(/^FROM (\S+)(?: AS (\S+))?$/i);
+    if (m) stages.push({ from: m[1], name: m[2] ?? "", instructions: [] });
+    // A form this does not read must not pass as part of the stage above it.
+    else if (/^FROM\b/i.test(line)) throw new Error(`unread stage: ${line}`);
+    else stages.at(-1)?.instructions.push(line);
+  }
+  return stages;
+}
+
+function stage(name: string): Stage {
+  const found = dockerfileStages().find((s) => s.name === name);
+  if (!found) throw new Error(`Dockerfile has no ${name} stage`);
+  return found;
+}
+
+/** The sources of every COPY in a stage, by the stage they come from ("" is the build context). */
+function copySources(from: Stage): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  for (const line of from.instructions) {
+    if (!/^(?:COPY|ADD) /i.test(line)) continue;
+    const words = line.split(" ").slice(1);
+    const source = words.find((w) => w.startsWith("--from="))?.slice(7) ?? "";
+    const paths = words.filter((w) => !w.startsWith("--")).slice(0, -1);
+    found.set(source, [...(found.get(source) ?? []), ...paths]);
+  }
+  return found;
+}
+
+/**
+ * Every package a `--prod --no-optional` install of the given workspaces puts
+ * on disk, by name: their `dependencies` in the lockfile, followed through the
+ * `dependencies` of each package. Lines are read by indentation, which pnpm
+ * writes the same way every time.
+ */
+function productionPackages(workspaces: string[]): Set<string> {
+  const deps = new Map<string, string[]>();
+  let owner = "";
+  let inDependencies = false;
+  let name = "";
+  for (const line of readFileSync(PNPM_LOCK, "utf8").split("\n")) {
+    const key = line.match(/^ {2}'?([^ '].*?)'?:(?: \{\})?$/);
+    if (key) {
+      owner = key[1];
+      inDependencies = false;
+      continue;
+    }
+    const section = line.match(/^ {4}(\w+):$/);
+    if (section) {
+      inDependencies = section[1] === "dependencies";
+      continue;
+    }
+    if (!inDependencies) continue;
+    // Under importers a dependency is a block with a `version:` line; under
+    // snapshots it is one `name: version` line.
+    const block = line.match(/^ {6}'?([^ '].*?)'?:$/);
+    if (block) {
+      name = block[1];
+      continue;
+    }
+    const version =
+      line.match(/^ {8}version: (.+)$/)?.[1] ??
+      line.match(/^ {6}'?[^ '].*?'?: (.+)$/)?.[1];
+    if (!version) continue;
+    const dep = line.match(/^ {6}'?([^ '].*?)'?: /)?.[1] ?? name;
+    const target = version.startsWith("link:")
+      ? path.posix.join(owner, version.slice(5))
+      : `${dep}@${version}`;
+    deps.set(owner, [...(deps.get(owner) ?? []), target]);
+  }
+  const reached = new Set<string>();
+  const queue = [...workspaces];
+  for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+    if (reached.has(at)) continue;
+    reached.add(at);
+    queue.push(...(deps.get(at) ?? []));
+  }
+  return new Set(
+    [...reached]
+      .map((k) => k.match(/^(@?[^@]+)@/)?.[1])
+      .filter((n): n is string => n !== undefined),
+  );
+}
+
 /** Whole-number comparison of `major.minor.patch` (a pre-release suffix is ignored). */
 function atLeast(version: string, floor: string): boolean {
   const a = version.split("-")[0].split(".").map(Number);
@@ -267,10 +366,14 @@ describe("supply-chain pinning", () => {
     expect(dockerfile, "Dockerfile has no pinned official node image").toMatch(
       /^FROM node:\d+\.\d+\.\d+-[a-z0-9.-]+@sha256:[0-9a-f]{64}\s+AS\s+\S+/im,
     );
-    expect(
-      dockerfile,
-      "Dockerfile installs Node from a package repository",
-    ).not.toMatch(/apt-get install[^\n]*\bnodejs\b/);
+    for (const { instructions } of dockerfileStages()) {
+      for (const line of instructions) {
+        expect(
+          line,
+          "Dockerfile installs Node from a package repository",
+        ).not.toMatch(/apt-get install[^&;|]*\bnode(?:js)?\b/);
+      }
+    }
   });
 
   it("finds the Dockerfiles it is meant to be guarding", () => {
@@ -353,27 +456,173 @@ describe("supply-chain pinning", () => {
   });
 
   it("defaults the runner image to NODE_ENV=production", () => {
-    const dockerfile = readFileSync(DOCKERFILE, "utf8");
-    const runner = dockerfile.slice(
-      dockerfile.search(/^FROM\s+\S+\s+AS\s+runner\s*$/im),
-    );
-    expect(runner.startsWith("FROM"), "no runner stage").toBe(true);
-    expect(runner, "runner stage does not default NODE_ENV").toMatch(
-      /^ENV NODE_ENV=production\s*$/m,
-    );
-    // The builder needs the development dependency set.
-    const beforeRunner = dockerfile.slice(0, dockerfile.indexOf(runner));
-    expect(beforeRunner).not.toMatch(/^ENV NODE_ENV[= ]production/m);
-    // The default is set after the production dependency install, so the
-    // variable cannot change which packages the install picks.
-    const install = runner.search(/^RUN .*pnpm install --prod\b/m);
-    expect(install, "runner stage has no production install").toBeGreaterThan(
-      -1,
-    );
     expect(
-      runner.search(/^ENV NODE_ENV=production\s*$/m),
-      "ENV NODE_ENV=production comes before the production install",
-    ).toBeGreaterThan(install);
+      stage("runner").instructions,
+      "runner stage does not default NODE_ENV",
+    ).toContain("ENV NODE_ENV=production");
+    // The builder needs the development dependency set, and the production
+    // install is explicit about --prod: a NODE_ENV in a build stage would
+    // change what either of them installs.
+    for (const { name, instructions } of dockerfileStages()) {
+      if (name === "runner") continue;
+      for (const line of instructions) {
+        expect(line, `${name} stage sets NODE_ENV`).not.toMatch(
+          /^(?:ENV|ARG) .*\bNODE_ENV\b/,
+        );
+      }
+    }
+  });
+
+  describe("what the published image is made of", () => {
+    it("ends in the runner stage, on plain Debian of the node image's release", () => {
+      const stages = dockerfileStages();
+      expect(stages.at(-1)?.name).toBe("runner");
+      const release = stage("base").from.match(/^node:[\d.]+-(\w+)-slim@/)?.[1];
+      expect(release, "node image names no Debian release").toBeTruthy();
+      // The node image would bring npm, npx, corepack and yarn, and its binary
+      // is linked against that release's C library.
+      expect(stage("runner").from).toMatch(
+        new RegExp(`^debian:${release}-slim@sha256:[0-9a-f]{64}$`),
+      );
+    });
+
+    it("copies from another stage only what the gateway runs", () => {
+      // Listed one by one. `COPY --from=builder /app/node_modules` is how
+      // vitest, eslint and every build tool were published until 2026-12.
+      const sources = copySources(stage("runner"));
+      expect(Object.fromEntries(sources)).toEqual({
+        base: ["/usr/local/bin/node"],
+        "prod-deps": [
+          "/app/node_modules",
+          "/app/apps/backend",
+          "/app/packages",
+        ],
+        builder: [
+          "/app/packages/trpc/dist",
+          "/app/packages/zod-types/dist",
+          "/app/apps/backend/dist",
+          "/app/apps/backend/drizzle",
+          "/app/apps/frontend/.next/standalone",
+          "/app/apps/frontend/.next/static",
+          "/app/apps/frontend/public",
+        ],
+        "": ["docker-entrypoint.sh", "scripts"],
+      });
+    });
+
+    it("copies between stages only, never from an unpinned image", () => {
+      const names = dockerfileStages().map((s) => s.name);
+      for (const s of dockerfileStages()) {
+        for (const source of copySources(s).keys()) {
+          if (source)
+            expect(names, `${s.name} copies from it`).toContain(source);
+        }
+      }
+    });
+
+    it("installs three Debian packages and runs no package manager", () => {
+      const runs = stage("runner").instructions.filter((l) =>
+        l.startsWith("RUN "),
+      );
+      const installs = runs.filter((l) => /\bapt(?:-get)? .*install\b/.test(l));
+      expect(installs).toEqual([
+        "RUN apt-get update && apt-get install -y --no-install-recommends " +
+          "ca-certificates curl postgresql-client && rm -rf /var/lib/apt/lists/*",
+      ]);
+      for (const line of runs) {
+        // The leak check names them in order to refuse them.
+        if (line.includes("*/node_modules/$name")) continue;
+        expect(line).not.toMatch(/\b(?:npm|npx|pnpm|yarn|corepack|pip3?)\b/);
+      }
+    });
+
+    it("installs the backend's production packages alone, from the lockfile", () => {
+      const { from, instructions } = stage("prod-deps");
+      // Not `FROM deps` or `FROM builder`, whose node_modules hold everything.
+      expect(from).toBe("base");
+      const sources = copySources(stage("prod-deps"));
+      expect([...sources.keys()]).toEqual([""]);
+      // apps/frontend/package.json here would install the whole frontend.
+      expect(sources.get("")).toEqual([
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "apps/backend/package.json",
+        "packages/trpc/package.json",
+        "packages/zod-types/package.json",
+      ]);
+      // --no-optional leaves out better-auth's optional peers (vitest, next).
+      // --ignore-scripts stops esbuild fetching its binary past the lockfile.
+      expect(instructions.filter((l) => l.startsWith("RUN "))).toEqual([
+        "RUN pnpm install --prod --frozen-lockfile --no-optional --ignore-scripts",
+      ]);
+    });
+
+    it("checks the finished files for build tools and package managers", () => {
+      // The only place that sees what the flags and Next's trace exclusions
+      // really produced: both do nothing, silently, once they stop matching.
+      const check = stage("runner").instructions.find((l) =>
+        l.includes("*/node_modules/$name"),
+      );
+      expect(check, "runner stage has no leak check").toBeTruthy();
+      for (const name of [
+        "npm",
+        "corepack",
+        "pnpm",
+        "yarn",
+        "turbo",
+        "tsup",
+        "typescript",
+        "eslint",
+        "prettier",
+        "vite",
+        "vitest",
+        "rollup",
+        "sharp",
+        "'@img/*'",
+        "'@esbuild/*'",
+        "'@next/swc-*'",
+      ]) {
+        expect(check?.split(/[ ;]+/), `leak check skips ${name}`).toContain(
+          name,
+        );
+      }
+      expect(check).toContain("exit 1");
+    });
+
+    it("has no workspace's development package among the production ones", () => {
+      const production = productionPackages([
+        "apps/backend",
+        "packages/trpc",
+        "packages/zod-types",
+      ]);
+      // A parser that stopped following the lockfile would pass everything.
+      expect(production.size).toBeGreaterThan(100);
+      for (const name of ["better-auth", "express", "pg-protocol", "wrappy"]) {
+        expect(production, `did not reach ${name}`).toContain(name);
+      }
+      const development = new Set<string>();
+      for (const dir of ["", "apps", "packages"]) {
+        const at = path.join(REPO_ROOT, dir);
+        const manifests = dir
+          ? readdirSync(at).map((d) => path.join(at, d, "package.json"))
+          : [ROOT_PACKAGE_JSON];
+        for (const manifest of manifests) {
+          const { devDependencies = {} } = JSON.parse(
+            readFileSync(manifest, "utf8"),
+          ) as { devDependencies?: Record<string, string> };
+          for (const name of Object.keys(devDependencies)) {
+            if (!name.startsWith("@repo/")) development.add(name);
+          }
+        }
+      }
+      expect(development).toContain("vitest");
+      // tsx is a declared dependency of drizzle-kit, which applies the
+      // migrations at start.
+      expect([...production].filter((n) => development.has(n))).toEqual([
+        "tsx",
+      ]);
+    });
   });
 
   it("keeps env files out of the build context at any depth", () => {
