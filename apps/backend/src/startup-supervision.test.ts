@@ -17,10 +17,14 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
+
+import { holdIdleConnections } from "./lib/idle-connections";
 
 const BACKEND_ROOT = path.resolve(import.meta.dirname, "..");
 const REPO_ROOT = path.resolve(BACKEND_ROOT, "../..");
@@ -157,7 +161,7 @@ describe("docker-entrypoint.sh server start", () => {
     const starts = entrypoint.split("\n").filter((l) => /^PORT=.* &$/.test(l));
     expect(starts).toEqual([
       "PORT=12009 node dist/index.js &",
-      "PORT=12008 NEXT_MANUAL_SIG_HANDLE=true node_modules/.bin/next start &",
+      'PORT=12008 NEXT_MANUAL_SIG_HANDLE=true node_modules/.bin/next start --keepAliveTimeout "$KEEP_ALIVE_TIMEOUT" &',
     ]);
   });
 
@@ -180,4 +184,84 @@ describe("docker-entrypoint.sh server start", () => {
       ),
     ).toContain("process.env.NEXT_MANUAL_SIG_HANDLE");
   });
+});
+
+describe("idle connections", () => {
+  // A proxy in front reuses idle connections (cloudflared keeps them 90
+  // seconds). If the gateway closes first, a request can be sent on a closing
+  // connection and the caller cannot tell whether it ran.
+  const TWO_MINUTES_MS = 120_000;
+
+  it("starts the web server with a two minute idle time", () => {
+    const entrypoint = readFileSync(
+      path.join(REPO_ROOT, "docker-entrypoint.sh"),
+      "utf8",
+    );
+    // The variable is what a standalone Next server reads, the flag is what
+    // `next start` reads; it ignores the variable.
+    expect(entrypoint).toMatch(
+      new RegExp(`^export KEEP_ALIVE_TIMEOUT=${TWO_MINUTES_MS}$`, "m"),
+    );
+    expect(entrypoint).toMatch(
+      /next start --keepAliveTimeout "\$KEEP_ALIVE_TIMEOUT" &$/m,
+    );
+    // Both are Next internals, so a Next upgrade could drop either one.
+    const next = (file: string) =>
+      readFileSync(
+        path.join(REPO_ROOT, "apps/frontend/node_modules/next/dist", file),
+        "utf8",
+      );
+    expect(next("server/lib/start-server.js")).toContain(
+      "server.keepAliveTimeout = keepAliveTimeout",
+    );
+    expect(next("build/utils.js")).toContain("process.env.KEEP_ALIVE_TIMEOUT");
+  });
+
+  it("gives the backend the same idle time, under its header limit", () => {
+    const server = createServer();
+    holdIdleConnections(server);
+    expect(server.keepAliveTimeout).toBe(TWO_MINUTES_MS);
+    expect(server.headersTimeout).toBeGreaterThan(server.keepAliveTimeout);
+    expect(server.headersTimeout).toBeLessThan(server.requestTimeout);
+  });
+
+  it("applies it to the server the backend listens with", () => {
+    const source = readFileSync(
+      path.join(import.meta.dirname, "index.ts"),
+      "utf8",
+    );
+    expect(source).toMatch(/const server = app\.listen\(12009,/);
+    expect(source).toMatch(/^ {2}holdIdleConnections\(server\);$/m);
+  });
+
+  it("answers a connection reused after Node's default limit", async () => {
+    // Left alone, Node closes an idle connection after about 6 seconds. A raw
+    // socket, because Node's own client would read the server's hint and open
+    // a new connection, which a proxy does not.
+    const server = createServer((_req, res) => res.end("answered"));
+    holdIdleConnections(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const socket = connect((server.address() as AddressInfo).port);
+    const ask = () =>
+      new Promise<string>((resolve) => {
+        const done = (text: string) => {
+          socket.off("data", onData).off("close", onClose);
+          resolve(text);
+        };
+        const onData = (data: Buffer) => done(String(data));
+        const onClose = () => done("connection closed");
+        socket.on("data", onData).on("close", onClose);
+        socket.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+      });
+    try {
+      expect(await ask()).toContain("answered");
+      await new Promise((resolve) => setTimeout(resolve, 6_500));
+      expect(socket.readableEnded).toBe(false);
+      expect(await ask()).toContain("answered");
+    } finally {
+      socket.destroy();
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 20_000);
 });
