@@ -259,11 +259,9 @@ export class McpServerPool {
   // Sweep interval in ms. <= 0 disables the sweep entirely (no timer).
   private readonly toolsSweepIntervalMs: number;
 
-  // Consecutive health-sweep ping failures for ACTIVE pooled
-  // connections, keyed by serverUuid. Eviction requires 2 consecutive
-  // failed sweeps so one slow ping (e.g. a backend briefly saturated
-  // by a long tool call) can't tear down a healthy connection set.
-  // Cleared on any successful sweep and on eviction.
+  // How many health sweeps in a row the worst of a server's ACTIVE
+  // connections left unanswered, keyed by serverUuid, for /health/upstream.
+  // Absent once every connection it still holds answers.
   private activePingFailures: Record<string, number> = {};
 
   // Env kill-switch for the active-session health sweep
@@ -277,9 +275,11 @@ export class McpServerPool {
 
   // What decides whether an open connection may be lent while sharing is on:
   // the parameters it was opened with, and whether it left its most recent
-  // active health ping unanswered.
+  // active health check unanswered.
   private openedWith = new WeakMap<ConnectedClient, ServerParameters>();
-  private missedLastPing = new WeakSet<ConnectedClient>();
+  // Health sweeps in a row each active connection left unanswered; absent
+  // while it answers. A connection is closed for its own count only.
+  private missedPings = new WeakMap<ConnectedClient, number>();
 
   // Per-server timestamp of the most recent successful connection, for
   // /health/upstream (getPoolStatus).
@@ -507,6 +507,24 @@ export class McpServerPool {
   }
 
   /**
+   * Take one connection out of every slot that holds it. False when none did.
+   */
+  private detachClient(serverUuid: string, client: ConnectedClient): boolean {
+    let held = false;
+    for (const [sid, servers] of Object.entries(this.activeSessions)) {
+      if (servers[serverUuid] !== client) continue;
+      delete servers[serverUuid];
+      this.sessionToServers[sid]?.delete(serverUuid);
+      held = true;
+    }
+    if (this.idleSessions[serverUuid] === client) {
+      delete this.idleSessions[serverUuid];
+      held = true;
+    }
+    return held;
+  }
+
+  /**
    * Count all connections (idle + active + pending) for a specific server UUID
    */
   private countConnectionsForServer(serverUuid: string): number {
@@ -578,7 +596,7 @@ export class McpServerPool {
     params: ServerParameters,
   ): ConnectedClient | undefined {
     for (const [client, uuid] of this.liveClients) {
-      if (uuid !== serverUuid || this.missedLastPing.has(client)) continue;
+      if (uuid !== serverUuid || this.missedPings.has(client)) continue;
       const opened = this.openedWith.get(client);
       if (
         opened &&
@@ -1800,6 +1818,40 @@ export class McpServerPool {
   }
 
   /**
+   * Close connections that no session holds any more, after telling the
+   * sessions that held them. One failed close never stops the others.
+   */
+  private async closeDetachedClients(
+    serverUuid: string,
+    clients: Set<ConnectedClient>,
+  ): Promise<void> {
+    // Fire `list_changed` subscribers on every doomed client BEFORE we
+    // start any cleanup. `cleanup()` clears the subscriber set, so we
+    // MUST snapshot first or the fan-out targets would already be gone
+    // by the time the cleanup promise's first synchronous frame runs.
+    for (const doomed of clients) {
+      const subscribers = Array.from(doomed.listChangedSubscribers);
+      // Clear immediately so the upcoming cleanup() can't double-fire
+      // a subscriber that we already invoked here.
+      doomed.listChangedSubscribers.clear();
+      this.fireListChanged(serverUuid, subscribers);
+    }
+
+    await Promise.all(
+      Array.from(clients, async (client) => {
+        try {
+          await this.retireClient(serverUuid, client);
+        } catch (error) {
+          logger.error(
+            `Error cleaning up invalidated connection for ${serverUuid}:`,
+            error,
+          );
+        }
+      }),
+    );
+  }
+
+  /**
    * Call `list_changed` subscribers without waiting for them: they send
    * upstream notifications, and neither an invalidation nor the sweep should
    * wait on a client's send. One that throws or rejects never stops the rest.
@@ -1901,41 +1953,11 @@ export class McpServerPool {
     // server answers again: the proxy arms tools-list-renotify.ts for it,
     // and markServerSuccess triggers its probe on the next connect.
     const doomedClients = this.detachServerClients(serverUuid);
+    await this.closeDetachedClients(serverUuid, doomedClients);
 
-    // Fire `list_changed` subscribers on every doomed client BEFORE we
-    // start any cleanup. `cleanup()` clears the subscriber set, so we
-    // MUST snapshot first or the fan-out targets would already be gone
-    // by the time the cleanup promise's first synchronous frame runs.
-    // Errors from individual subscribers are isolated by the proxy-side
-    // try/catch; we additionally guard here so a misbehaving subscriber
-    // can't break the invalidation cascade.
-    for (const doomed of doomedClients) {
-      const subscribers = Array.from(doomed.listChangedSubscribers);
-      // Clear immediately so the upcoming cleanup() can't double-fire
-      // a subscriber that we already invoked here.
-      doomed.listChangedSubscribers.clear();
-      this.fireListChanged(serverUuid, subscribers);
-    }
-
-    // Now run cleanup. Each cleanup is wrapped so one cleanup failure
-    // doesn't short-circuit the rest — we WANT every stale slot dropped
-    // from the map.
-    const cleanupPromises = Array.from(doomedClients, async (cachedClient) => {
-      try {
-        await this.retireClient(serverUuid, cachedClient);
-      } catch (error) {
-        logger.error(
-          `Error cleaning up invalidated connection for ${serverUuid}:`,
-          error,
-        );
-      }
-    });
-
-    await Promise.all(cleanupPromises);
-
-    if (cleanupPromises.length > 0) {
+    if (doomedClients.size > 0) {
       logger.warn(
-        `Invalidated ${cleanupPromises.length} pooled backend connection(s) for server ${serverUuid} ` +
+        `Invalidated ${doomedClients.size} pooled backend connection(s) for server ${serverUuid} ` +
           `(triggered by session ${sessionId}; cascaded across every active + idle slot for this serverUuid)`,
       );
     } else {
@@ -2004,9 +2026,18 @@ export class McpServerPool {
    * Start the health check timer for idle sessions
    */
   private startHealthCheckTimer(): void {
-    // Check idle session health every 60 seconds
+    // Check session health every 60 seconds. A check that is still waiting for
+    // servers that do not answer is not started again on top of itself: two at
+    // once would count one silence as two sweeps.
+    let checking = false;
     this.healthCheckTimer = setInterval(async () => {
-      await this.checkIdleSessionHealth();
+      if (checking) return;
+      checking = true;
+      try {
+        await this.checkIdleSessionHealth();
+      } finally {
+        checking = false;
+      }
     }, 60 * 1000); // 60 seconds
   }
 
@@ -2148,13 +2179,37 @@ export class McpServerPool {
   }
 
   /**
+   * Whether a connection answers a health ping. One that does not is asked
+   * once more: when this process itself was held up past the timeout, the
+   * timers run before the answers that already arrived are read, so every
+   * ping looks unanswered at once.
+   */
+  private async answersPing(client: ConnectedClient): Promise<boolean> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await client.client.ping({ timeout: 5000 });
+        return true;
+      } catch (error) {
+        // An answered -32601 is a live connection (see isPingAnsweredError).
+        if (isPingAnsweredError(error)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Ping every distinct ACTIVE pooled connection (the cap-reuse branch
    * shares one ConnectedClient across many sessionIds — ping each
-   * object once, not once per session). A server whose connections fail
-   * ping on TWO consecutive sweeps gets the full PR #16 cascade:
-   * invalidateServerConnection (fires PR #19 list_changed subscribers)
-   * and an async idle-session rebuild — the same treatment the idle health
-   * check has always given dead idle slots.
+   * object once, not once per session) and close each one that stayed silent
+   * on TWO sweeps in a row. Its sessions get a list_changed and take another
+   * connection.
+   *
+   * WHY ONLY THOSE. The strikes used to be counted per server, and the second
+   * one closed every connection to it. Measured on a busy installation, the
+   * server was fine nearly every time: one silent connection out of dozens
+   * closed all of them, along with the calls running on them. When no
+   * connection answers, the server itself is gone or stuck, and then every
+   * silent one goes together, however recently it was opened.
    */
   private async checkActiveSessionHealth(): Promise<void> {
     const clientsByServer: Record<string, Set<ConnectedClient>> = {};
@@ -2166,41 +2221,54 @@ export class McpServerPool {
 
     for (const [serverUuid, clientSet] of Object.entries(clientsByServer)) {
       const clients = Array.from(clientSet);
-      const results = await Promise.allSettled(
-        clients.map((c) => c.client.ping({ timeout: 5000 })),
+      const answered = await Promise.all(
+        clients.map((client) => this.answersPing(client)),
       );
-      // An answered -32601 is a live connection (see isPingAnsweredError).
-      const dead = clients.filter((_, i) => {
-        const r = results[i];
-        return r.status === "rejected" && !isPingAnsweredError(r.reason);
-      });
-      const deadCount = dead.length;
-      // From the first miss on, getSession lends these to no new session;
-      // whether they are closed is still decided by the two strikes below.
-      for (const client of clients) this.missedLastPing.delete(client);
-      for (const client of dead) this.missedLastPing.add(client);
+      const silent = clients.filter((_, i) => !answered[i]);
+      // From the first miss on, getSession lends these to no new session.
+      let worst = 0;
+      for (const [i, client] of clients.entries()) {
+        if (answered[i]) {
+          this.missedPings.delete(client);
+          continue;
+        }
+        const missed = (this.missedPings.get(client) ?? 0) + 1;
+        this.missedPings.set(client, missed);
+        worst = Math.max(worst, missed);
+      }
 
-      if (deadCount === 0) {
+      if (worst === 0) {
         delete this.activePingFailures[serverUuid];
         continue;
       }
-
-      const failures = (this.activePingFailures[serverUuid] ?? 0) + 1;
-      this.activePingFailures[serverUuid] = failures;
-
-      if (failures < 2) {
+      if (worst < 2) {
+        this.activePingFailures[serverUuid] = worst;
         logger.warn(
-          `Active session health check: ${deadCount}/${clients.length} connection(s) for server ${serverUuid} failed ping (strike 1 of 2; evicting on the next consecutive failure)`,
+          `Active session health check: ${silent.length}/${clients.length} connection(s) for server ${serverUuid} failed ping (strike 1 of 2; closing them on the next consecutive failure)`,
         );
         continue;
       }
 
-      delete this.activePingFailures[serverUuid];
+      const doomed = new Set(
+        silent.length === clients.length
+          ? silent
+          : silent.filter((client) => (this.missedPings.get(client) ?? 0) >= 2),
+      );
+      if (doomed.size === silent.length) {
+        delete this.activePingFailures[serverUuid];
+      } else {
+        this.activePingFailures[serverUuid] = 1;
+      }
       logger.warn(
-        `Active session health check failed on two consecutive sweeps for server ${serverUuid} (${deadCount}/${clients.length} dead); cascade-invalidating every pooled connection and rebuilding`,
+        `Active session health check failed on two consecutive sweeps for server ${serverUuid} (${silent.length}/${clients.length} dead); closing ${doomed.size} connection(s)`,
       );
 
-      await this.invalidateServerConnection("<health-check>", serverUuid);
+      // Detach first, so no session can be handed one that is closing. One
+      // that was closed while the pings ran has no slot left and is skipped.
+      for (const client of doomed) {
+        if (!this.detachClient(serverUuid, client)) doomed.delete(client);
+      }
+      await this.closeDetachedClients(serverUuid, doomed);
 
       // Mirror the dead-idle path: warm a fresh idle session in the
       // background.

@@ -863,6 +863,121 @@ describe("McpServerPool.checkActiveSessionHealth — zombie active-connection sw
     expect(internals.activeSessions["session-A"]["server-ok"]).toBe(healthy);
   });
 
+  it("closes only the connection that stayed silent, and tells only its sessions", async () => {
+    const silent = makePingableClient(false);
+    const healthy = makePingableClient(true);
+    const told = { silent: vi.fn(), healthy: vi.fn() };
+    silent.listChangedSubscribers.add(told.silent);
+    healthy.listChangedSubscribers.add(told.healthy);
+    // Two sessions hold the silent one, a third holds the healthy one.
+    for (const sid of ["session-A", "session-B"]) {
+      internals.activeSessions[sid] = { "server-1": silent };
+      internals.sessionToServers[sid] = new Set(["server-1"]);
+    }
+    internals.activeSessions["session-C"] = { "server-1": healthy };
+    internals.sessionToServers["session-C"] = new Set(["server-1"]);
+
+    await internals.checkActiveSessionHealth();
+    expect(silent.cleanup).not.toHaveBeenCalled();
+    await internals.checkActiveSessionHealth();
+
+    expect(silent.cleanup).toHaveBeenCalledTimes(1);
+    expect(told.silent).toHaveBeenCalledTimes(1);
+    for (const sid of ["session-A", "session-B"]) {
+      expect(internals.activeSessions[sid]["server-1"]).toBeUndefined();
+      expect(internals.sessionToServers[sid].has("server-1")).toBe(false);
+    }
+    // Closing this one would cut the calls running on it.
+    expect(healthy.cleanup).not.toHaveBeenCalled();
+    expect(told.healthy).not.toHaveBeenCalled();
+    expect(internals.activeSessions["session-C"]["server-1"]).toBe(healthy);
+    expect(internals.activePingFailures["server-1"]).toBeUndefined();
+  });
+
+  it("counts silence per connection: two different ones missing one check each close nothing", async () => {
+    const first = makePingableClient(false);
+    const second = makePingableClient(true);
+    internals.activeSessions["session-A"] = { "server-1": first };
+    internals.activeSessions["session-B"] = { "server-1": second };
+
+    await internals.checkActiveSessionHealth();
+    first.client.ping = vi.fn().mockResolvedValue({});
+    second.client.ping = vi.fn().mockRejectedValue(new Error("timed out"));
+    await internals.checkActiveSessionHealth();
+
+    expect(first.cleanup).not.toHaveBeenCalled();
+    expect(second.cleanup).not.toHaveBeenCalled();
+    expect(internals.activePingFailures["server-1"]).toBe(1);
+  });
+
+  it("closes every silent connection together when none answers, also one opened since the first check", async () => {
+    const old = makePingableClient(false);
+    const recent = makePingableClient(false);
+    internals.activeSessions["session-A"] = { "server-1": old };
+    await internals.checkActiveSessionHealth();
+    internals.activeSessions["session-B"] = { "server-1": recent };
+
+    await internals.checkActiveSessionHealth();
+
+    expect(old.cleanup).toHaveBeenCalledTimes(1);
+    expect(recent.cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks a silent connection once more before counting it, so a gateway that was held up counts nothing", async () => {
+    const late = makePingableClient(true);
+    late.client.ping = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("timed out"))
+      .mockResolvedValue({});
+    internals.activeSessions["session-A"] = { "server-1": late };
+
+    await internals.checkActiveSessionHealth();
+
+    expect(late.client.ping).toHaveBeenCalledTimes(2);
+    expect(internals.activePingFailures["server-1"]).toBeUndefined();
+  });
+
+  it("does not close a connection another path replaced while the pings ran", async () => {
+    const old = makePingableClient(false);
+    const replacement = makePingableClient(true);
+    internals.activeSessions["session-A"] = { "server-1": old };
+    await internals.checkActiveSessionHealth();
+    old.client.ping = vi.fn().mockImplementation(async () => {
+      internals.activeSessions["session-A"]["server-1"] = replacement;
+      throw new Error("Not connected");
+    });
+
+    await internals.checkActiveSessionHealth();
+
+    expect(old.cleanup).not.toHaveBeenCalled();
+    expect(replacement.cleanup).not.toHaveBeenCalled();
+    expect(internals.activeSessions["session-A"]["server-1"]).toBe(replacement);
+  });
+
+  it("does not start a check while the previous one still waits", async () => {
+    vi.useFakeTimers();
+    try {
+      const timed = new PoolConstructor() as never as {
+        checkIdleSessionHealth: () => Promise<void>;
+        cleanupAll: () => Promise<void>;
+      };
+      let release!: () => void;
+      const check = vi
+        .spyOn(timed, "checkIdleSessionHealth")
+        .mockImplementation(() => new Promise((done) => (release = done)));
+
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(check).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(check).toHaveBeenCalledTimes(2);
+      release();
+      await timed.cleanupAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("MCP_ACTIVE_HEALTH_CHECK=false disables the sweep from the timer path", async () => {
     const prev = process.env.MCP_ACTIVE_HEALTH_CHECK;
     process.env.MCP_ACTIVE_HEALTH_CHECK = "false";
