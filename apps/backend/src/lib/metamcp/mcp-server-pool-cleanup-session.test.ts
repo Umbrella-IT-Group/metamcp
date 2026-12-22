@@ -8,6 +8,7 @@ vi.mock("./client", () => ({
   connectMetaMcpClient: vi.fn(),
 }));
 vi.mock("../config.service", () => ({
+  DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS: 600_000,
   configService: {
     getSessionLifetime: vi.fn().mockResolvedValue(null),
     getMaxConnections: vi.fn().mockResolvedValue(100),
@@ -45,6 +46,7 @@ type FakeClient = {
   cleanup: ReturnType<typeof vi.fn>;
   closed: boolean;
   listChangedSubscribers: Set<() => void | Promise<void>>;
+  finishCalls?: () => Promise<void> | undefined;
 };
 
 function makeFakeClient(): FakeClient {
@@ -1248,5 +1250,213 @@ describe("McpServerPool sharing connections between sessions", () => {
     expect(pool.getActiveSessionIds()).toEqual(["in-use"]);
     expect(await get("in-use")).toBe(shared);
     expect(opened[0].cleanup).not.toHaveBeenCalled();
+  });
+});
+
+describe("McpServerPool giving up a connection with calls running on it", () => {
+  type Opened = FakeClient & {
+    /** End the call(s) running on this connection. */
+    endCalls: () => void;
+    drop: () => void;
+  };
+  let pool: McpServerPool;
+  let internals: Internals;
+  let opened: Opened[];
+
+  /** Every connection opened from here on has a call running on it. */
+  function start(maxTotal = 100, maxPerServer = 5) {
+    pool = new PoolConstructor(1, maxTotal, maxPerServer);
+    internals = pool as unknown as Internals;
+    // No spares, so `opened` holds exactly what the sessions were given.
+    vi.spyOn(internals, "createIdleSessionAsync").mockImplementation(() => {});
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    opened = [];
+    vi.mocked(connectMetaMcpClient).mockReset();
+    vi.mocked(connectMetaMcpClient).mockImplementation(
+      async (_params, onTransportDrop) => {
+        const calls = deferred();
+        const client: Opened = Object.assign(makeFakeClient(), {
+          finishCalls: () => calls.promise,
+          endCalls: calls.resolve,
+          drop: () => onTransportDrop?.("error", new Error("terminated")),
+        });
+        opened.push(client);
+        return client as unknown as ConnectedClient;
+      },
+    );
+    start();
+  });
+
+  afterEach(async () => {
+    for (const client of opened) client.endCalls();
+    await pool.cleanupAll();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const get = (id: string, server = "server") =>
+    pool.getSession(id, server, { ...params, uuid: server });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  it("tells its sessions at once, does not hold up the caller, and closes it once after the last call", async () => {
+    const first = await get("a");
+    const told = vi.fn();
+    opened[0].listChangedSubscribers.add(told);
+
+    await pool.invalidateServerConnection("a", "server");
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+    expect(await get("a")).not.toBe(first);
+    expect(await get("b")).not.toBe(first);
+
+    // The minute check retries closes that failed. This is not one.
+    await internals.checkIdleSessionHealth();
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+
+    opened[0].endCalls();
+    await settle();
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+    expect(internals.countConnectionsForServer("server")).toBe(2);
+  });
+
+  it("closes one whose call never ends at the longest time a call may take", async () => {
+    await get("a");
+    await pool.invalidateServerConnection("a", "server");
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the default limit when the setting cannot be read", async () => {
+    const { configService } = await import("../config.service");
+    vi.mocked(configService.getMcpMaxTotalTimeout).mockRejectedValueOnce(
+      new Error("database is down"),
+    );
+    vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    await get("a");
+    await pool.invalidateServerConnection("a", "server");
+
+    await vi.advanceTimersByTimeAsync(599_999);
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a drop it reports later, but not one of the connection that replaced it", async () => {
+    await get("a");
+    opened[0].drop();
+    await settle();
+    const replacement = await get("a");
+    expect(replacement).toBe(opened[1]);
+
+    opened[0].drop();
+    await settle();
+    expect(await get("a")).toBe(replacement);
+
+    // Closed by now, and still not to be listened to.
+    opened[0].endCalls();
+    await settle();
+    opened[0].drop();
+    await settle();
+    expect(await get("a")).toBe(replacement);
+
+    opened[1].drop();
+    await settle();
+    expect(await get("a")).toBe(opened[2]);
+  });
+
+  it("does not lose a drop that arrives before the connection is handed to its session", async () => {
+    vi.mocked(connectMetaMcpClient).mockImplementationOnce(
+      async (_params, onTransportDrop) => {
+        const client = makeFakeClient();
+        opened.push(client as Opened);
+        client.finishCalls = undefined;
+        (client as Opened).endCalls = () => undefined;
+        onTransportDrop?.("error", new Error("terminated"));
+        return client as unknown as ConnectedClient;
+      },
+    );
+
+    expect(await get("a")).toBeUndefined();
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+    expect(await get("a")).toBe(opened[1]);
+  });
+
+  it("makes room at the per-server cap for a caller who would be refused", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    start(100, 2);
+    await get("a");
+    await get("b");
+    await pool.invalidateServerConnection("a", "server");
+
+    // Both places are taken by calls. The first caller gets the older one's.
+    expect(await get("a")).toBe(opened[2]);
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+    // From then on there is one to borrow, so no other call is cut.
+    expect(await get("b")).toBe(opened[2]);
+    expect(await get("c")).toBe(opened[2]);
+    expect(opened[1].cleanup).not.toHaveBeenCalled();
+    expect(warn.mock.calls.flat().join()).toContain(
+      "closing a given-up connection for server server",
+    );
+  });
+
+  it("does not make room for a spare", async () => {
+    start(100, 1);
+    await get("a");
+    await pool.invalidateServerConnection("a", "server");
+
+    await internals.createIdleSession("server", params);
+    expect(opened).toHaveLength(1);
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+  });
+
+  it("goes before another server's connection at the total cap, and after a spare", async () => {
+    vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    start(3);
+    await get("a");
+    await get("b", "other");
+    await internals.createIdleSession("third", { ...params, uuid: "third" });
+    await pool.invalidateServerConnection("a", "server");
+    const [givenUp, inUse, spare] = opened;
+
+    expect(await get("a")).toBeDefined();
+    expect(spare.cleanup).toHaveBeenCalledTimes(1);
+    expect(givenUp.cleanup).not.toHaveBeenCalled();
+
+    expect(await get("c", "fourth")).toBeDefined();
+    expect(givenUp.cleanup).toHaveBeenCalledTimes(1);
+    expect(inUse.cleanup).not.toHaveBeenCalled();
+  });
+
+  it("counts against capacity but not as a way to reach the server", async () => {
+    await get("a");
+    await pool.invalidateServerConnection("a", "server");
+
+    expect(internals.getTotalConnectionCount()).toBe(1);
+    expect(pool.getPoolStatus()).toMatchObject({
+      idle: 0,
+      active: 0,
+      pending: 1,
+      perServerCounts: { server: 0 },
+    });
+  });
+
+  it("is closed at once, and once, by a shutdown", async () => {
+    await get("a");
+    await pool.invalidateServerConnection("a", "server");
+
+    await pool.cleanupAll();
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+    expect(internals.getTotalConnectionCount()).toBe(0);
+    // Closing it ends its calls, which must not start a second close.
+    opened[0].endCalls();
+    await settle();
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
   });
 });
