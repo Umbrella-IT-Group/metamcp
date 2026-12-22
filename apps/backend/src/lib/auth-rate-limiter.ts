@@ -1,15 +1,26 @@
+import { createHash } from "node:crypto";
+
 import { DatabaseEndpoint } from "@repo/zod-types";
 import express from "express";
 
 import { resolveClientIp } from "@/lib/client-ip";
 
 /**
+ * How many identifiers `recordDistinctFailure` holds at once. Far more
+ * addresses than ever fail together, and a few MB with every one of them full
+ * at a limit of 20.
+ */
+export const MAX_DISTINCT_IDENTIFIERS = 2_000;
+
+/**
  * Simple in-memory rate limiter for failed authentication attempts
  * In production, use Redis or similar for distributed rate limiting
  */
 export class AuthRateLimiter {
-  private attempts: Map<string, { count: number; resetTime: number }> =
-    new Map();
+  private attempts: Map<
+    string,
+    { count: number; resetTime: number; seen?: Set<string> }
+  > = new Map();
   private readonly maxAttempts: number;
   private readonly windowMs: number;
 
@@ -88,6 +99,38 @@ export class AuthRateLimiter {
     } else {
       record.count++;
     }
+  }
+
+  /**
+   * Count a failure once per different `value` in the window: one caller
+   * repeating one mistake costs one, a caller trying many values costs one each.
+   *
+   * Bounded without a sweep. An identifier holds at most `maxAttempts` digests
+   * (digests, because the value is caller text of any length), and past
+   * `MAX_DISTINCT_IDENTIFIERS` the oldest window makes room for the new one. A
+   * new window is inserted last, so the first entry is always the oldest.
+   */
+  recordDistinctFailure(identifier: string, value: string): void {
+    const now = Date.now();
+    const digest = createHash("sha256").update(value).digest("base64url");
+    const record = this.attempts.get(identifier);
+
+    if (record?.seen && now <= record.resetTime) {
+      if (record.seen.size < this.maxAttempts) record.seen.add(digest);
+      record.count = record.seen.size;
+      return;
+    }
+
+    this.attempts.delete(identifier);
+    if (this.attempts.size >= MAX_DISTINCT_IDENTIFIERS) {
+      const [oldest] = this.attempts.keys();
+      this.attempts.delete(oldest);
+    }
+    this.attempts.set(identifier, {
+      count: 1,
+      resetTime: now + this.windowMs,
+      seen: new Set([digest]),
+    });
   }
 
   // Clean up old entries every 10 minutes

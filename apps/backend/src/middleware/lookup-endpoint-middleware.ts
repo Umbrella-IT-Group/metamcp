@@ -7,25 +7,29 @@ import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
 import { endpointsRepository } from "../db/repositories/endpoints.repo";
-import type { ApiKeyAuthenticatedRequest } from "./api-key-oauth.middleware";
+import {
+  type ApiKeyAuthenticatedRequest,
+  authenticateApiKey,
+  identifyCredential,
+} from "./api-key-oauth.middleware";
 
 /**
  * ENDPOINT-NAME PROBES, the traffic this limiter exists for.
  *
- * A legitimate caller reaches `/metamcp/<name>/*` with a name it was given, so
- * it never produces a not-found. The only source of a sustained stream of them
- * is someone walking a wordlist, which is why counting ONLY not-founds is both
- * safe for real clients and the exact signal worth bounding. It is the same
- * failure-only discipline `getPublicOAuthRateLimitIdentifier` documents in
- * `lib/auth-rate-limiter`.
+ * What marks someone walking a wordlist is many DIFFERENT names that do not
+ * exist, so that is what is counted. A client that keeps retrying one removed
+ * or mistyped address costs one, however often it retries. One address can
+ * stand for many people (an office, a cloud service that connects for all its
+ * customers), so counting requests let a single stuck client use up the budget
+ * of everyone behind it.
  *
  * Its own `AuthRateLimiter` INSTANCE, with its own Map, so a scanner cannot
  * spend the endpoint data plane's failed-auth budget or the public OAuth
  * routes' budget, and vice versa.
  *
- * BUDGET: 20 not-found probes per 5 minutes per client IP. Set against real
+ * BUDGET: 20 unknown names per 5 minutes per client IP. Set against real
  * use rather than against the attacker, because the attacker is unbounded
- * either way once they know a name: 20 is far more mistyped URLs than an
+ * either way once they know a name: 20 is far more mistyped names than an
  * operator produces in a sitting, and far fewer names than an enumeration run
  * needs to be worth doing.
  */
@@ -73,6 +77,54 @@ function reportProbe(endpointName: string, clientIp: string | undefined): void {
   );
 }
 
+/**
+ * The one answer past the limit, the same for every name. The body is the data
+ * plane's own 429 (see `api-key-oauth.middleware`), so which limiter refused a
+ * caller is not itself something the caller can read off it.
+ */
+function refuseOverLimit(res: express.Response): express.Response {
+  res.set("Retry-After", String(Math.ceil(ENDPOINT_PROBE_WINDOW_MS / 1000)));
+  return res.status(429).json({
+    error: "too_many_requests",
+    error_description:
+      "Too many failed authentication attempts. Please try again later.",
+    timestamp: new Date().toISOString(),
+  });
+}
+
+/** The part of a response `authenticateApiKey` uses, sent to nobody. */
+interface UnsentResponse {
+  set(): UnsentResponse;
+  status(code: number): UnsentResponse;
+  json(body: unknown): UnsentResponse;
+}
+
+/**
+ * What would `authenticateApiKey` answer? Asks the real check rather than
+ * repeating its rules here, and keeps the answer from the caller. A refusal's
+ * audit row is written as usual, with the reason the caller is not told.
+ */
+async function previewAuthentication(
+  req: express.Request,
+): Promise<{ served: boolean; status: number; body: unknown }> {
+  const verdict = { served: false, status: 200, body: undefined as unknown };
+  const unsent: UnsentResponse = {
+    set: () => unsent,
+    status(code) {
+      verdict.status = code;
+      return unsent;
+    },
+    json(body) {
+      verdict.body = body;
+      return unsent;
+    },
+  };
+  await authenticateApiKey(req, unsent as unknown as express.Response, () => {
+    verdict.served = true;
+  });
+  return verdict;
+}
+
 /** Test seam for the module-level report throttle. */
 export function __resetEndpointProbeReporting(): void {
   probesTotal = 0;
@@ -105,11 +157,23 @@ export function __resetEndpointProbeReporting(): void {
  * authenticated administrator and is where that answer belongs. A CORRECT
  * connector URL is unaffected in every respect, authenticated or not.
  *
- * The probe limiter is checked BEFORE the database is touched, so a scanner
- * that has already burned its budget cannot keep spending a query per guess.
- * It refuses NAME-INDEPENDENTLY once tripped, real endpoints included, which
- * is deliberate: a limiter that only refused not-founds would rebuild the very
- * oracle above out of 429-versus-401.
+ * PAST THE LIMIT the refusal is NAME-INDEPENDENT, real endpoints included,
+ * which is deliberate: a limiter that only refused not-founds would rebuild the
+ * very oracle above out of 429-versus-401. The one thing that still counts is a
+ * good credential, because the address may be shared and its other callers did
+ * nothing:
+ *  - The credential is judged FIRST and on its own. Without a live one the name
+ *    is never read, so nothing in the answer, its timing included, can depend
+ *    on it. Below the limit a made-up credential can tell the two apart (a real
+ *    endpoint refuses it without a challenge, an unknown name challenges it);
+ *    this is what keeps that inside the limit.
+ *  - An expired token gets the 401 that makes its client renew it, on any name.
+ *    With the 429 that client could not get back in until the window ends.
+ *  - A live credential is served where it opens the endpoint. Where it does
+ *    not, it gets the same 429 as an unknown name, so the holder of one learns
+ *    only the endpoints it may use.
+ * This gate admits nobody. A request it lets pass still goes through
+ * `authenticateApiKey`, which every route mounts right behind it.
  *
  * Factory so a test can supply a limiter with a small budget instead of
  * driving 20 real probes through the middleware.
@@ -134,30 +198,31 @@ export function createLookupEndpoint({
     // failure mode this keying exists to avoid.
     const clientIp = (req as AuditAttributedRequest).auditClientIp;
     const probeKey = clientIp ? `endpoint-probe:${clientIp}` : undefined;
-
-    if (probeKey && limiter.isCurrentlyLimited(probeKey)) {
-      // Read-only check on purpose: `isRateLimited` counts the call it is
-      // asked about, so using it here would let ordinary MCP traffic, which
-      // passes this gate, fill the bucket and eventually refuse itself.
-      res.set(
-        "Retry-After",
-        String(Math.ceil(ENDPOINT_PROBE_WINDOW_MS / 1000)),
-      );
-      // Byte-identical to the data plane's own 429 (see
-      // `api-key-oauth.middleware`), so which limiter refused a caller is not
-      // itself something the caller can read off the response.
-      return res.status(429).json({
-        error: "too_many_requests",
-        error_description:
-          "Too many failed authentication attempts. Please try again later.",
-        timestamp: new Date().toISOString(),
-      });
-    }
+    // Read-only check on purpose: `isRateLimited` counts the call it is asked
+    // about, so using it here would let ordinary MCP traffic, which passes this
+    // gate, fill the bucket and eventually refuse itself.
+    const overLimit =
+      probeKey !== undefined && limiter.isCurrentlyLimited(probeKey);
 
     try {
+      if (overLimit) {
+        const credential = await identifyCredential(req);
+        if (credential === "expired") {
+          // The answer an OAuth endpoint gives this token below the limit.
+          return res.status(401).json({
+            error: "invalid_token",
+            error_description:
+              "The provided OAuth token is invalid or has expired.",
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (credential !== "live") return refuseOverLimit(res);
+      }
+
       const endpoint = await endpointsRepository.findByName(endpointName);
       if (!endpoint) {
-        if (probeKey) limiter.recordFailedAttempt(probeKey);
+        if (overLimit) return refuseOverLimit(res);
+        if (probeKey) limiter.recordDistinctFailure(probeKey, endpointName);
         reportProbe(endpointName, clientIp);
         return sendAuthenticationRequiredChallenge(req, res);
       }
@@ -167,6 +232,16 @@ export function createLookupEndpoint({
       authReq.namespaceUuid = endpoint.namespace_uuid;
       authReq.endpointName = endpointName;
       authReq.endpoint = endpoint;
+
+      if (overLimit) {
+        const verdict = await previewAuthentication(req);
+        if (!verdict.served) {
+          // A fault of ours stays one: a 429 would blame the caller for it.
+          return verdict.status >= 500
+            ? res.status(verdict.status).json(verdict.body)
+            : refuseOverLimit(res);
+        }
+      }
 
       next();
     } catch (error) {
