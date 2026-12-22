@@ -240,8 +240,8 @@ function probe(method: string, path: string, origin?: string) {
 const ALL_SURFACES: [string, string, string][] = [
   ["auth API session read", "GET", "/api/auth/get-session"],
   ["auth API preflight", "OPTIONS", "/api/auth/sign-up/email"],
-  ["tRPC preflight", "OPTIONS", "/trpc/frontend/mcpServers.list"],
-  ["tRPC call", "GET", "/trpc/frontend/mcpServers.list"],
+  ["tRPC preflight", "OPTIONS", "/trpc/frontend.mcpServers.list"],
+  ["tRPC call", "GET", "/trpc/frontend.mcpServers.list"],
   ["MCP proxy preflight", "OPTIONS", "/mcp-proxy/metamcp/some-uuid/mcp"],
   ["MCP proxy call", "GET", "/mcp-proxy/server/mcp"],
   ["public MCP preflight", "OPTIONS", "/metamcp/some-endpoint/mcp"],
@@ -507,7 +507,7 @@ describe("nothing bleeds onto a router that declares no policy", () => {
       // APP_URL-pinned policy on top of this baseline.
       const { acao, acac } = await corsHeaders(
         method,
-        "/trpc/frontend/mcpServers.list",
+        "/trpc/frontend.mcpServers.list",
         UNTRUSTED_ORIGIN,
       );
 

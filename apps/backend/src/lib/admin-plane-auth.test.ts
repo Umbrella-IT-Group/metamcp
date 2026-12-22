@@ -57,7 +57,7 @@ const OWNER_ID = "ci-user-id";
 const makeReq = (headers: Record<string, string> = {}): express.Request =>
   ({
     method: "POST",
-    url: "/trpc/frontend/config.set",
+    url: "/trpc/frontend.config.set",
     headers: {
       "user-agent": "metamcp-ci/1.0",
       "cf-connecting-ip": "203.0.113.9",

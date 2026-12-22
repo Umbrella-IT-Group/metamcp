@@ -637,7 +637,7 @@ describeIfDb("operator access-group writes and the key owner rule", () => {
 
     it("judges a batch per procedure: the group write lands and the user disable beside it is refused, leaving the user enabled", async () => {
       const res = await fetch(
-        `${fx.base}/trpc/frontend/frontend.accessGroups.setEndpointRestricted,frontend.users.setDisabled?batch=1`,
+        `${fx.base}/trpc/frontend.accessGroups.setEndpointRestricted,frontend.users.setDisabled?batch=1`,
         {
           method: "POST",
           headers: {

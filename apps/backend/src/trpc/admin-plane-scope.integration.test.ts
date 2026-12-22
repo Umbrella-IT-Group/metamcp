@@ -98,12 +98,12 @@ describeIfDb(
     ): Promise<TrpcReply> {
       const url =
         kind === "query"
-          ? `${base}/trpc/frontend/${procedure}${
+          ? `${base}/trpc/${procedure}${
               input === undefined
                 ? ""
                 : `?input=${encodeURIComponent(JSON.stringify(input))}`
             }`
-          : `${base}/trpc/frontend/${procedure}`;
+          : `${base}/trpc/${procedure}`;
       const res = await fetch(url, {
         method: kind === "query" ? "GET" : "POST",
         headers: {
@@ -709,7 +709,7 @@ describeIfDb(
 
     it("answers a mixed batch per procedure", async () => {
       const res = await fetch(
-        `${base}/trpc/frontend/frontend.mcpServers.list,frontend.users.list?batch=1&input=${encodeURIComponent("{}")}`,
+        `${base}/trpc/frontend.mcpServers.list,frontend.users.list?batch=1&input=${encodeURIComponent("{}")}`,
         {
           headers: {
             authorization: `Bearer ${ciKey}`,
