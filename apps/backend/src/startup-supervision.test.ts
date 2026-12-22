@@ -199,11 +199,13 @@ describe("idle connections", () => {
     );
     // The variable is what a standalone Next server reads, the flag is what
     // `next start` reads; it ignores the variable.
+    // Set above the start line: below it, the flag gets an empty value and
+    // the web server does not start.
     expect(entrypoint).toMatch(
-      new RegExp(`^export KEEP_ALIVE_TIMEOUT=${TWO_MINUTES_MS}$`, "m"),
-    );
-    expect(entrypoint).toMatch(
-      /next start --keepAliveTimeout "\$KEEP_ALIVE_TIMEOUT" &$/m,
+      new RegExp(
+        `^export KEEP_ALIVE_TIMEOUT=${TWO_MINUTES_MS}\nPORT=12008 .*next start --keepAliveTimeout "\\$KEEP_ALIVE_TIMEOUT" &$`,
+        "m",
+      ),
     );
     // Both are Next internals, so a Next upgrade could drop either one.
     const next = (file: string) =>

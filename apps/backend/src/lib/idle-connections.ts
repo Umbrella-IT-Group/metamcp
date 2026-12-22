@@ -11,7 +11,7 @@ const IDLE_CONNECTION_MS = 120_000;
 
 export function holdIdleConnections(server: Server): void {
   server.keepAliveTimeout = IDLE_CONNECTION_MS;
-  // Kept above the idle time, so the limit on receiving headers can never be
-  // what ends an idle connection.
+  // Kept above the idle time, so the limit on receiving headers never ends a
+  // connection that waits for its next request.
   server.headersTimeout = IDLE_CONNECTION_MS + 5_000;
 }
