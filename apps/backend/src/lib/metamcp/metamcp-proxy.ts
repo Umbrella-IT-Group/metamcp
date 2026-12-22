@@ -76,6 +76,7 @@ import { onNamespaceMountChange } from "./namespace-mount-events";
 import {
   collectToolsListPages,
   flattenToolPages,
+  listingMeta,
   reportToolsListTruncation,
   type ToolsListStop,
 } from "./paginate-tools-list";
@@ -710,7 +711,7 @@ export const createServer = async (
                     method: "tools/list",
                     params: {
                       cursor: cursor,
-                      _meta: request.params?._meta,
+                      _meta: listingMeta(request.params?._meta),
                     },
                   },
                   ListToolsResultSchema,
