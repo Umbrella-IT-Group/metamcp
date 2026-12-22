@@ -77,12 +77,16 @@ vi.mock("../../../lib/metamcp/fetch-metamcp", () => ({
 
 const {
   invalidateServerConnectionMock,
+  isPooledClientMock,
   getSessionMock,
   loggerErrorMock,
   loggerWarnMock,
   loggerInfoMock,
 } = vi.hoisted(() => ({
   invalidateServerConnectionMock: vi.fn(),
+  // Every failed client here still holds its pool slot unless a test says
+  // otherwise, so a recovery invalidates (session-recovery.ts).
+  isPooledClientMock: vi.fn(() => true),
   getSessionMock: vi.fn(),
   loggerErrorMock: vi.fn(),
   loggerWarnMock: vi.fn(),
@@ -104,9 +108,7 @@ vi.mock("../../../lib/metamcp/mcp-server-pool", () => ({
   mcpServerPool: {
     invalidateServerConnection: invalidateServerConnectionMock,
     getSession: getSessionMock,
-    // Every failed client here still holds its pool slot, so a recovery
-    // invalidates exactly as before (session-recovery.ts).
-    isPooledClient: () => true,
+    isPooledClient: isPooledClientMock,
   },
 }));
 
@@ -370,6 +372,36 @@ describe("OpenAPI bridge: tools/call replay guard", () => {
     expect(stale.client.request).toHaveBeenCalledTimes(1);
     expect(fresh.client.request).toHaveBeenCalledTimes(1);
     expect(invalidateServerConnectionMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OpenAPI bridge: tools/list recovery", () => {
+  it.each([
+    ["invalidates when the failed connection still holds its slot", true, 1],
+    ["leaves the replacement alone when it was already retired", false, 0],
+  ])("%s, and lists over a new one", async (_name, pooled, invalidations) => {
+    invalidateServerConnectionMock.mockReset();
+    getSessionMock.mockReset();
+    isPooledClientMock.mockReturnValueOnce(pooled);
+    getSessionMock
+      .mockResolvedValueOnce(
+        makeFakeSession(vi.fn().mockRejectedValueOnce(sessionLostError())),
+      )
+      .mockResolvedValueOnce(
+        makeFakeSession(
+          vi.fn().mockResolvedValue({
+            tools: [{ name: "resolve_id", description: "d", inputSchema: {} }],
+          }),
+        ),
+      );
+
+    const result = await createOriginalListToolsHandler()(
+      { method: "tools/list", params: {} },
+      { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
+    );
+
+    expect(result.tools.map((t) => t.name)).toEqual(["autotask__resolve_id"]);
+    expect(invalidateServerConnectionMock).toHaveBeenCalledTimes(invalidations);
   });
 });
 

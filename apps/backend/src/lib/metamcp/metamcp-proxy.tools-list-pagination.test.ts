@@ -134,12 +134,14 @@ const tool = (name: string): Tool => ({
 /** A backend that pages `tools/list` by `pages[cursor ?? ""]`. */
 async function pagedBackend(pages: Pages, firstPageKey = "") {
   let requests = 0;
+  const metas: unknown[] = [];
   const server = new Server(
     { name: "ninja", version: "1.0.0" },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async (request) => {
     requests += 1;
+    metas.push(request.params?._meta);
     // Tripwire: after 200 requests the listing simply ends, so an unguarded
     // loop finishes and fails the assertions instead of hanging the worker.
     if (requests > 200) return { tools: [] };
@@ -159,7 +161,7 @@ async function pagedBackend(pages: Pages, firstPageKey = "") {
     cleanup: () => client.close(),
     listChangedSubscribers: new Set(),
   } as unknown as ConnectedClient);
-  return { requests: () => requests };
+  return { requests: () => requests, metas };
 }
 
 async function consumer(): Promise<Client> {
@@ -315,6 +317,28 @@ describe("a backend whose cursors cycle", () => {
       .sort();
     expect(written).toEqual(["a", "b"]);
     expect(truncationEvents()).toHaveLength(0);
+  });
+});
+
+describe("what a listing forwards to the tool server", () => {
+  // Sessions can hold one connection between them, and the SDK routes progress
+  // by token within a connection: another client's token could match a running
+  // call of someone else.
+  it("drops the client's progress token and keeps the rest of its metadata", async () => {
+    const target = await pagedBackend({ "": { tools: ["a"] } });
+    const c = await consumer();
+    const list = (params: { _meta?: Record<string, unknown> }) =>
+      c.request({ method: "tools/list", params }, ListToolsResultSchema);
+
+    await list({ _meta: { progressToken: 7, "example.test/trace": "t-1" } });
+    await list({ _meta: { "example.test/trace": "t-2" } });
+    await list({});
+
+    expect(JSON.parse(JSON.stringify(target.metas))).toEqual([
+      { "example.test/trace": "t-1" },
+      { "example.test/trace": "t-2" },
+      null,
+    ]);
   });
 });
 

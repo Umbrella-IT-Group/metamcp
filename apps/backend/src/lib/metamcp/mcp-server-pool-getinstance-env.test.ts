@@ -42,6 +42,11 @@ vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
 
+import type { ServerParameters } from "@repo/zod-types";
+
+import logger from "@/utils/logger";
+
+import { type ConnectedClient, connectMetaMcpClient } from "./client";
 import { McpServerPool } from "./mcp-server-pool";
 
 describe("McpServerPool.getInstance — honors MAX_TOTAL_CONNECTIONS / MAX_CONNECTIONS_PER_SERVER", () => {
@@ -148,4 +153,97 @@ describe("McpServerPool.getInstance — honors MAX_TOTAL_CONNECTIONS / MAX_CONNE
       expect(McpServerPool.getInstance()).toBe(live);
     },
   );
+});
+
+describe("McpServerPool.getInstance: MCP_SHARE_BACKEND_CONNECTIONS", () => {
+  const NAMES = [
+    "MCP_SHARE_BACKEND_CONNECTIONS",
+    "MCP_ACTIVE_HEALTH_CHECK",
+  ] as const;
+  const saved = NAMES.map((name) => [name, process.env[name]] as const);
+  const params = {
+    uuid: "server",
+    name: "fixture",
+    type: "STREAMABLE_HTTP",
+    url: "http://server:3000/mcp",
+  } as ServerParameters;
+
+  beforeEach(() => {
+    for (const name of NAMES) delete process.env[name];
+    McpServerPool.resetInstanceForTests();
+    vi.mocked(connectMetaMcpClient).mockImplementation(
+      async () =>
+        ({
+          cleanup: vi.fn(async () => {}),
+          listChangedSubscribers: new Set(),
+        }) as unknown as ConnectedClient,
+    );
+  });
+
+  afterEach(async () => {
+    await McpServerPool.getInstance().cleanupAll();
+    McpServerPool.resetInstanceForTests();
+    vi.mocked(connectMetaMcpClient).mockReset();
+    vi.restoreAllMocks();
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  /** Whether a second session is given the first one's connection. */
+  const shares = async () => {
+    const pool = McpServerPool.getInstance();
+    const first = await pool.getSession("first", "server", params);
+    const second = await pool.getSession("second", "server", params);
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    return first === second;
+  };
+
+  it.each([undefined, "", "  ", "false", "0", "off", "No", "disabled"])(
+    "is off, silently, for %j",
+    async (value) => {
+      if (value !== undefined) {
+        process.env.MCP_SHARE_BACKEND_CONNECTIONS = value;
+      }
+      const warn = vi.spyOn(logger, "warn");
+      expect(await shares()).toBe(false);
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["true", "1", "on", " YES ", "enabled"])(
+    "is on for %j",
+    async (value) => {
+      process.env.MCP_SHARE_BACKEND_CONNECTIONS = value;
+      expect(await shares()).toBe(true);
+    },
+  );
+
+  it("is off, with a warning, for a value it does not know", async () => {
+    process.env.MCP_SHARE_BACKEND_CONNECTIONS = "ture";
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    expect(await shares()).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      "MCP_SHARE_BACKEND_CONNECTIONS=ture invalid; falling back to default false.",
+    );
+  });
+
+  it("stays off, with a warning, while the active health check is off", async () => {
+    process.env.MCP_SHARE_BACKEND_CONNECTIONS = "true";
+    process.env.MCP_ACTIVE_HEALTH_CHECK = "false";
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    expect(await shares()).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("MCP_ACTIVE_HEALTH_CHECK=false"),
+    );
+  });
+
+  it("is read once: a later change of the variable needs a restart", async () => {
+    process.env.MCP_SHARE_BACKEND_CONNECTIONS = "true";
+    McpServerPool.getInstance();
+    process.env.MCP_SHARE_BACKEND_CONNECTIONS = "false";
+    expect(await shares()).toBe(true);
+  });
 });

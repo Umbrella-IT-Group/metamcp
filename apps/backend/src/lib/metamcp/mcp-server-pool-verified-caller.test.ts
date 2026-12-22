@@ -21,6 +21,19 @@ const h = vi.hoisted(() => {
   process.env.MCP_ACTIVE_HEALTH_CHECK = "false";
 
   let sessions = 0;
+  // While set, a tools/call is answered only once this many are waiting, so
+  // the test can prove its calls overlapped.
+  let together = 0;
+  let waiting: Array<() => void> = [];
+  const overlap = async () => {
+    if (together === 0) return;
+    await new Promise<void>((resolve) => {
+      waiting.push(resolve);
+      if (waiting.length < together) return;
+      for (const release of waiting) release();
+      waiting = [];
+    });
+  };
   const json = (body: unknown, extra: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), {
       status: 200,
@@ -62,6 +75,7 @@ const h = vi.hoisted(() => {
     }
     if (message.id === undefined) return new Response(null, { status: 202 });
     if (message.method === "tools/call") {
+      await overlap();
       const caller = headers.get("x-umbrella-caller");
       const payload = caller
         ? (JSON.parse(
@@ -83,7 +97,13 @@ const h = vi.hoisted(() => {
     }
     return json({ jsonrpc: "2.0", id: message.id, result: {} });
   };
-  return { backend, backendSessions: () => sessions };
+  return {
+    backend,
+    backendSessions: () => sessions,
+    answerTogether: (count: number) => {
+      together = count;
+    },
+  };
 });
 
 vi.mock("undici", () => ({
@@ -252,6 +272,49 @@ describe("the verified caller on a connection the pool shares between sessions",
       userId: "user-second",
       pair: `user-second api_key:${SECOND.apiKeyUuid}`,
     });
+  });
+
+  it("with sharing on and the cap at its default, overlapping calls on one connection each carry their own caller", async () => {
+    const before = h.backendSessions();
+    process.env.MCP_SHARE_BACKEND_CONNECTIONS = "true";
+    process.env.MCP_ACTIVE_HEALTH_CHECK = "true";
+    let pool: McpServerPool;
+    try {
+      pool = new PoolConstructor();
+    } finally {
+      delete process.env.MCP_SHARE_BACKEND_CONNECTIONS;
+      process.env.MCP_ACTIVE_HEALTH_CHECK = "false";
+    }
+    pools.push(pool);
+    const first = await pool.getSession("sharing-1", SERVER_UUID, params);
+    const second = await pool.getSession("sharing-2", SERVER_UUID, params);
+    const third = await pool.getSession("sharing-3", SERVER_UUID, params);
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+
+    // Several rounds, all four calls in flight at once each time.
+    h.answerTogether(4);
+    try {
+      for (let round = 0; round < 5; round++) {
+        const seen = await Promise.all([
+          seenFor(first, FIRST),
+          seenFor(second, SECOND),
+          seenFor(third, FIRST_OTHER_KEY),
+          seenFor(second, SECOND),
+        ]);
+        expect(seen.map(({ userId, pair }) => [userId, pair])).toEqual([
+          ["user-first", "user-first oauth:mcp_client_first"],
+          ["user-second", `user-second api_key:${SECOND.apiKeyUuid}`],
+          ["user-first", `user-first api_key:${FIRST_OTHER_KEY.apiKeyUuid}`],
+          ["user-second", `user-second api_key:${SECOND.apiKeyUuid}`],
+        ]);
+        expect(new Set(seen.map(({ session }) => session)).size).toBe(1);
+      }
+    } finally {
+      h.answerTogether(0);
+    }
+    // One connection in use, and the spare.
+    expect(h.backendSessions()).toBe(before + 2);
   });
 
   it("a call outside any caller binding on a shared connection carries neither header", async () => {

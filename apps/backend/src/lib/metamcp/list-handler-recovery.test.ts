@@ -6,11 +6,19 @@ import { describe, expect, it, vi } from "vitest";
 
 import logger from "@/utils/logger";
 
-import { ConnectedClient } from "./client";
+// The last describe drives the real pool; only its connects are faked.
+vi.mock("./client", () => ({ connectMetaMcpClient: vi.fn() }));
+vi.mock("../config.service", () => ({ configService: {} }));
+vi.mock("../../db/repositories/mcp-servers.repo", () => ({
+  mcpServersRepository: {},
+}));
+
+import { ConnectedClient, connectMetaMcpClient } from "./client";
 import {
   RecoverySessionPool,
   requestWithSessionRecovery,
 } from "./list-handler-recovery";
+import { McpServerPool } from "./mcp-server-pool";
 
 // The exact envelope shape the backend produces when its session died
 // (matches session-error.test.ts fixtures). isRecoverableBackendError
@@ -29,6 +37,8 @@ const params = { uuid: "server-1", name: "test-server" } as ServerParameters;
 
 const makePool = (freshSession: ConnectedClient | undefined) => {
   const pool: RecoverySessionPool = {
+    // The failed client still holds its slot unless a test says otherwise.
+    isPooledClient: vi.fn().mockReturnValue(true),
     invalidateServerConnection: vi.fn().mockResolvedValue(undefined),
     getSession: vi.fn().mockResolvedValue(freshSession),
   };
@@ -221,5 +231,63 @@ describe("requestWithSessionRecovery does not recover a backend refusal", () => 
 
     expect(inspect(warn.mock.calls)).toContain("Session not found");
     warn.mockRestore();
+  });
+});
+
+describe("requestWithSessionRecovery over a connection two sessions held", () => {
+  it("does not close the connection one session already replaced when the other's listing fails late", async () => {
+    const opened: ConnectedClient[] = [];
+    vi.mocked(connectMetaMcpClient).mockImplementation(async () => {
+      const connection = {
+        cleanup: vi.fn().mockResolvedValue(undefined),
+        listChangedSubscribers: new Set(),
+      } as unknown as ConnectedClient;
+      opened.push(connection);
+      return connection;
+    });
+    // One connection per server, so the second session is lent the first's.
+    const pool = new (McpServerPool as unknown as new (
+      idle: number,
+      total: number,
+      perServer: number,
+    ) => McpServerPool)(1, 100, 1);
+    const invalidate = vi.spyOn(pool, "invalidateServerConnection");
+    const acquire = (sessionId: string) =>
+      pool.getSession(
+        sessionId,
+        params.uuid,
+        params,
+      ) as Promise<ConnectedClient>;
+    const dead = await acquire("session-a");
+    expect(await acquire("session-b")).toBe(dead);
+
+    // The backend restarted: a listing over the old connection fails, over any
+    // other it answers. B's failure arrives only after A has recovered.
+    let failLate: () => void = () => undefined;
+    const late = new Promise<void>((resolve) => {
+      failLate = resolve;
+    });
+    const listFor = (sessionId: string) =>
+      requestWithSessionRecovery({
+        ...baseOpts(pool, dead),
+        sessionId,
+        attempt: async (connection) => {
+          if (connection !== dead) return ["tool-a"];
+          if (sessionId === "session-b") await late;
+          throw sessionLostError();
+        },
+      });
+    const listingB = listFor("session-b");
+    await expect(listFor("session-a")).resolves.toEqual(["tool-a"]);
+    const replacement = await acquire("session-a");
+    failLate();
+
+    await expect(listingB).resolves.toEqual(["tool-a"]);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(replacement.cleanup).not.toHaveBeenCalled();
+    expect(await acquire("session-a")).toBe(replacement);
+    expect(await acquire("session-b")).toBe(replacement);
+    expect(opened).toEqual([dead, replacement]);
+    await pool.cleanupAll();
   });
 });

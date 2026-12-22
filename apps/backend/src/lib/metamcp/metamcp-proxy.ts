@@ -76,6 +76,7 @@ import { onNamespaceMountChange } from "./namespace-mount-events";
 import {
   collectToolsListPages,
   flattenToolPages,
+  listingMeta,
   reportToolsListTruncation,
   type ToolsListStop,
 } from "./paginate-tools-list";
@@ -211,6 +212,10 @@ export const createServer = async (
     session: ConnectedClient,
     mcpServerUuid: string,
   ): void => {
+    // A lookup or a recovery can finish after this session left. Its
+    // subscribers are already detached, and one added now would stay on a
+    // connection other sessions still hold.
+    if (proxyClosed) return;
     // De-dupe: don't attach a second subscriber to the same client from
     // this same upstream `Server` instance. (Different upstream Servers
     // legitimately each get their own subscriber.)
@@ -360,19 +365,21 @@ export const createServer = async (
     renotifyCapLogged.clear();
   };
 
-  // Detach all subscribers when this upstream Server closes — otherwise
-  // they outlive the proxy server (the backend ConnectedClient is pooled
-  // and keeps the subscriber set alive). The `Server` exposes `onclose`
-  // from the underlying `Protocol`; we install our hook here. The owed
-  // re-notify watches stop with it: there is no client left to tell.
-  server.onclose = () => {
+  // Detach all subscribers when this session ends — otherwise they outlive
+  // the proxy server (the backend ConnectedClient is pooled and keeps the
+  // subscriber set alive). The owed re-notify watches stop with it: there is
+  // no client left to tell. Runs from `server.onclose` (the hook the
+  // underlying `Protocol` exposes) and from `cleanup`, because an instance
+  // with no transport never closes; a second run changes nothing.
+  const detachFromBackends = (): void => {
+    stopOwedServerWatches();
     for (const { client, subscriber } of registeredSubscriptions) {
       client.listChangedSubscribers.delete(subscriber);
     }
     registeredSubscriptions.clear();
-    stopOwedServerWatches();
     stopMountChangeListener();
   };
+  server.onclose = detachFromBackends;
 
   /**
    * A server's mount status changed in this namespace (namespace-mount-events
@@ -710,7 +717,7 @@ export const createServer = async (
                     method: "tools/list",
                     params: {
                       cursor: cursor,
-                      _meta: request.params?._meta,
+                      _meta: listingMeta(request.params?._meta),
                     },
                   },
                   ListToolsResultSchema,
@@ -1709,10 +1716,9 @@ export const createServer = async (
   });
 
   const cleanup = async () => {
-    stopOwedServerWatches();
     // Idle and OpenAPI instances have no transport to fire server.onclose.
-    // Unregister before awaiting backend cleanup, which can also fail.
-    stopMountChangeListener();
+    // Detach before awaiting backend cleanup, which can also fail.
+    detachFromBackends();
     // Cleanup is now handled by the pool
     await mcpServerPool.cleanupSession(sessionId);
   };

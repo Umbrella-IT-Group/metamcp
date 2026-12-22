@@ -60,6 +60,23 @@ export async function collectToolsListPages<T extends { nextCursor?: string }>(
 }
 
 /**
+ * The `_meta` a `tools/list` forwards to the tool server: the client's own,
+ * without its progress token.
+ *
+ * The gateway relays no progress for a listing, so the token never did
+ * anything for the client. Tokens are only unique within one client, though,
+ * and sessions can hold one tool-server connection between them: the SDK looks
+ * a token up among the calls running on that connection, so progress reported
+ * for this listing could land on another session's call.
+ */
+export function listingMeta<T extends { progressToken?: string | number }>(
+  meta: T | undefined,
+): T | undefined {
+  if (meta?.progressToken === undefined) return meta;
+  return { ...meta, progressToken: undefined };
+}
+
+/**
  * The tools of every gathered page. A listing that ended on its own is a plain
  * flatten, byte-identical to what each loop produced before. A stopped listing
  * is de-duplicated by name (first occurrence wins): a backend that ignores the
