@@ -9,27 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import {
-  CancelledNotificationSchema,
-  ClientNotification,
-  ClientRequest,
-  CompleteResultSchema,
-  CreateMessageRequestSchema,
-  ErrorCode,
-  ListRootsRequestSchema,
-  LoggingMessageNotificationSchema,
-  McpError,
-  Progress,
-  PromptListChangedNotificationSchema,
-  PromptReference,
-  Request,
-  ResourceListChangedNotificationSchema,
-  ResourceReference,
-  ResourceUpdatedNotificationSchema,
-  Result,
-  ServerCapabilities,
-  ToolListChangedNotificationSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { ClientRequest } from "@modelcontextprotocol/sdk/types.js";
 import { isRelayedUpstream401 } from "@repo/zod-types";
 import { useMemoizedFn } from "ahooks";
 import { useEffect, useRef, useState } from "react";
@@ -40,17 +20,7 @@ import { SESSION_KEYS } from "@/lib/constants";
 
 import { ConnectionStatus } from "../lib/constants";
 import { getAppUrl } from "../lib/env";
-import {
-  reuseOrCreateStore,
-  RpcTrafficStore,
-} from "../lib/inspector/rpc-traffic/store";
-import {
-  connectWithTraffic,
-  type TrafficSink,
-} from "../lib/inspector/rpc-traffic/transport-tap";
-import type { InspectorServerInfo } from "../lib/inspector/server-info";
 import { resolveRequestTimeouts } from "../lib/mcp-request-options";
-import { Notification } from "../lib/notificationTypes";
 import {
   createAuthProvider,
   scopeAuthProviderToAttempt,
@@ -61,18 +31,9 @@ interface UseConnectionOptions {
   mcpServerUuid: string;
   url: string;
   bearerToken?: string;
-  headerName?: string;
-  onNotification?: (notification: Notification) => void;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  onPendingRequest?: (request: any, resolve: any, reject: any) => void;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getRoots?: () => any[];
   isMetaMCP?: boolean;
   includeInactiveServers?: boolean;
   enabled?: boolean; // Skip hook execution when false
-  // Keep an in-memory JSON-RPC traffic log for this connection (the Inspector
-  // page shows it). Off for the detail pages, which do not.
-  captureTraffic?: boolean;
 }
 
 // Name a server to the proxy. A registered server is named by its uuid alone:
@@ -115,20 +76,13 @@ export function useConnection({
   mcpServerUuid,
   url,
   bearerToken,
-  headerName,
-  onNotification,
-  onPendingRequest,
-  getRoots,
   isMetaMCP = false,
   includeInactiveServers = false,
   enabled = true,
-  captureTraffic = false,
 }: UseConnectionOptions) {
   const authProvider = createAuthProvider(mcpServerUuid, url);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("disconnected");
-  const [serverCapabilities, setServerCapabilities] =
-    useState<ServerCapabilities | null>(null);
   const [mcpClient, setMcpClient] = useState<Client | null>(null);
   // Detach ownership synchronously before an asynchronous close. A newer
   // connect must neither close this pair again nor inherit the old client.
@@ -137,24 +91,15 @@ export function useConnection({
     transport: Transport;
   } | null>(null);
   const mountedRef = useRef(true);
-  const [serverInfo, setServerInfo] = useState<InspectorServerInfo | null>(
-    null,
-  );
-  // The log belongs to the connection chain, not to a render: the ref lets a
-  // retry inside one connect() reach the store the failed attempt wrote to,
-  // and the state hands the same object to the page.
-  const rpcTrafficRef = useRef<RpcTrafficStore | null>(null);
-  const [rpcTraffic, setRpcTraffic] = useState<RpcTrafficStore | null>(null);
-  const [completionsSupported, setCompletionsSupported] = useState(true);
   // Every connect() is an attempt, numbered from this counter, and an attempt
   // is current only while the counter still holds its number. A newer
   // connect(), a disconnect(), a change of what the hook connects to and an
   // unmount each move the counter on. An attempt that was waiting (on the
   // proxy health check, the handshake or a sign-in) finds out it was
-  // superseded when it resumes, closes what it opened, and leaves the state,
-  // the traffic log and the hook's sign-in flow alone. Without this the attempt
-  // that finishes last decides which connection the page holds, and a slow connect
-  // to the target the person just left replaces the one they selected.
+  // superseded when it resumes, closes what it opened, and leaves the state and
+  // the hook's sign-in flow alone. Without this the attempt that finishes last
+  // decides which connection the page holds, and a slow connect to the target
+  // the person just left replaces the one they selected.
   const attemptRef = useRef(0);
 
   // Fetch timeout configurations from the database
@@ -210,21 +155,10 @@ export function useConnection({
           ),
         };
 
-        // If progress notifications are enabled, add an onprogress hook to the MCP Client request options
-        // This is required by SDK to reset the timeout on progress notifications
+        // The SDK asks the server for progress, and resets the timeout on it,
+        // only when a handler is set. No page shows the progress itself.
         if (mcpRequestOptions.resetTimeoutOnProgress) {
-          mcpRequestOptions.onprogress = (params: Progress) => {
-            // Add progress notification to `Server Notification` window in the UI
-            if (
-              onNotification &&
-              activeConnectionRef.current?.client === client
-            ) {
-              onNotification({
-                method: "notification/progress",
-                params,
-              });
-            }
-          };
+          mcpRequestOptions.onprogress = () => {};
         }
 
         return await client.request(request, schema, mcpRequestOptions);
@@ -241,71 +175,6 @@ export function useConnection({
     schema: T,
     options?: RequestOptions & { suppressToast?: boolean },
   ) => Promise<z.output<T>>;
-
-  const handleCompletion = useMemoizedFn(
-    async (
-      ref: ResourceReference | PromptReference,
-      argName: string,
-      value: string,
-      signal?: AbortSignal,
-    ): Promise<string[]> => {
-      const client = activeConnectionRef.current?.client;
-      if (!client || !completionsSupported) {
-        return [];
-      }
-
-      const request: ClientRequest = {
-        method: "completion/complete",
-        params: {
-          argument: {
-            name: argName,
-            value,
-          },
-          ref,
-        },
-      };
-
-      try {
-        const response = await makeRequest(request, CompleteResultSchema, {
-          signal,
-          suppressToast: true,
-        });
-        return response?.completion.values || [];
-      } catch (e: unknown) {
-        // Disable completions silently if the server doesn't support them.
-        // See https://github.com/modelcontextprotocol/specification/discussions/122
-        if (e instanceof McpError && e.code === ErrorCode.MethodNotFound) {
-          // This answer describes only the connection that sent the request.
-          if (activeConnectionRef.current?.client === client) {
-            setCompletionsSupported(false);
-          }
-          return [];
-        }
-
-        // Unexpected errors - show toast and rethrow
-        toast.error(e instanceof Error ? e.message : String(e));
-        throw e;
-      }
-    },
-  );
-
-  const sendNotification = useMemoizedFn(
-    async (notification: ClientNotification) => {
-      const client = activeConnectionRef.current?.client;
-      if (!client) {
-        const error = new Error("MCP client not connected");
-        toast.error(error.message);
-        throw error;
-      }
-
-      try {
-        await client.notification(notification);
-      } catch (e: unknown) {
-        toast.error(e instanceof Error ? e.message : String(e));
-        throw e;
-      }
-    },
-  );
 
   const checkProxyHealth = useMemoizedFn(async () => {
     try {
@@ -393,11 +262,10 @@ export function useConnection({
       const previous = activeConnectionRef.current;
       activeConnectionRef.current = null;
       setMcpClient(null);
-      setServerCapabilities(null);
-      setServerInfo(null);
-      setCompletionsSupported(false);
 
-      const client = new Client<Request, Notification, Result>(
+      // The capabilities are what a tool server sees when a detail page
+      // connects, and a server may list its tools by them, so they stay.
+      const client = new Client(
         {
           name: "metamcp-proxy",
           version: "2.0.0",
@@ -412,43 +280,12 @@ export function useConnection({
         },
       );
 
-      // Which log this attempt writes to. A retry inside this connect() call
-      // keeps the log the failed attempt wrote; a new connect starts an empty
-      // one, so a log never outlives the target it was recorded against.
-      const store = reuseOrCreateStore({
-        capture: captureTraffic,
-        previous: rpcTrafficRef.current,
-        retryCount,
-        create: () => new RpcTrafficStore(),
-      });
-      rpcTrafficRef.current = store;
-      setRpcTraffic(store);
-
       // What this attempt has opened, so it can close it when it turns out to
       // be superseded. Ending the session comes first for the same reason as
       // in disconnect(): close() aborts the transport, after which the DELETE
       // could not be sent. Neither step sends a cancellation, and neither may
       // throw into the caller; a failure is reported and the attempt ends.
       let transport: Transport | undefined;
-
-      // The log an attempt writes to may still be the one the page shows (a
-      // disconnect leaves it in place). Until its connection is published, an
-      // attempt writes to it only while it is the current one: once superseded,
-      // a late handshake answer, or the close that abandon() causes, would be
-      // added as if that connection were live. A published connection owns its
-      // log until it is closed, so its own close is recorded.
-      let published = false;
-      const mayWriteToLog = () => published || isCurrent();
-      const sink: TrafficSink | null = store
-        ? {
-            message: (direction, message) => {
-              if (mayWriteToLog()) store.sink.message(direction, message);
-            },
-            transport: (event, error) => {
-              if (mayWriteToLog()) store.sink.transport(event, error);
-            },
-          }
-        : null;
 
       const abandon = () => closeConnection(client, transport);
 
@@ -465,14 +302,12 @@ export function useConnection({
 
       try {
         await checkProxyHealth();
-      } catch (error) {
+      } catch {
+        // checkProxyHealth has logged the reason.
         if (!isCurrent()) {
           await abandon();
           return;
         }
-        // The health check runs before a transport exists, so the tap cannot
-        // report this failed connection attempt for us.
-        store?.publishTransportError(error);
         setConnectionStatus("error-connecting-to-proxy");
         return;
       }
@@ -483,7 +318,7 @@ export function useConnection({
 
       try {
         // Inject auth manually instead of through the transport, because we're
-        // proxying through the inspector server first.
+        // connecting through the gateway's proxy first.
         const headers: HeadersInit = {};
 
         // Use manually provided bearer token if available, otherwise use OAuth tokens
@@ -494,15 +329,7 @@ export function useConnection({
           return;
         }
         if (token) {
-          const authHeaderName = headerName || "Authorization";
-
-          // Add custom header name as a special request header to let the server know which header to pass through
-          if (authHeaderName.toLowerCase() !== "authorization") {
-            headers[authHeaderName] = token;
-            headers["x-custom-auth-header"] = authHeaderName;
-          } else {
-            headers[authHeaderName] = `Bearer ${token}`;
-          }
+          headers["Authorization"] = `Bearer ${token}`;
         }
 
         // Create appropriate transport
@@ -551,34 +378,6 @@ export function useConnection({
           };
         }
 
-        if (onNotification) {
-          [
-            CancelledNotificationSchema,
-            LoggingMessageNotificationSchema,
-            ResourceUpdatedNotificationSchema,
-            ResourceListChangedNotificationSchema,
-            ToolListChangedNotificationSchema,
-            PromptListChangedNotificationSchema,
-          ].forEach((notificationSchema) => {
-            client.setNotificationHandler(
-              notificationSchema,
-              (notification) => {
-                // The SDK can deliver notifications before connect() resolves.
-                // A stale handshake must not write into the new target's panel.
-                if (isCurrent()) onNotification(notification);
-              },
-            );
-          });
-
-          client.fallbackNotificationHandler = (
-            notification: Notification,
-          ): Promise<void> => {
-            if (isCurrent()) onNotification(notification);
-            return Promise.resolve();
-          };
-        }
-
-        let capabilities;
         try {
           const created = new StreamableHTTPClientTransport(mcpProxyServerUrl, {
             sessionId: undefined,
@@ -586,9 +385,7 @@ export function useConnection({
           });
           transport = created;
 
-          // The only place this hook connects: the traffic tap has to be on
-          // the transport before the SDK starts it (see transport-tap.ts).
-          await connectWithTraffic(client, created as Transport, sink);
+          await client.connect(created as Transport);
 
           // Nothing below may run for a superseded attempt: it would publish
           // a connection to a target the page has left over the one it holds.
@@ -596,40 +393,21 @@ export function useConnection({
             await abandon();
             return;
           }
-          published = true;
 
-          // The tap decorates this same object, so it is still the transport.
           activeConnectionRef.current = { client, transport: created };
-
-          capabilities = client.getServerCapabilities();
-          // The protocol version comes from the captured initialize result:
-          // the SSE transport has no getter for it.
-          const protocolVersion = store?.initializeResult()?.protocolVersion;
-          setServerInfo({
-            implementation: client.getServerVersion(),
-            capabilities,
-            instructions: client.getInstructions(),
-            protocolVersion:
-              typeof protocolVersion === "string" ? protocolVersion : undefined,
-          });
         } catch (error) {
-          // A superseded attempt that failed has nothing to report: the log
-          // and the status belong to the attempt that replaced it.
+          // A superseded attempt that failed has nothing to report: the
+          // status belongs to the attempt that replaced it.
           if (!isCurrent()) {
             await abandon();
             return;
           }
 
-          // A failed handshake is the case the log exists for. The same error
-          // can already be in it (the transport reports it and rejects with
-          // it); the store records one object once.
-          store?.publishTransportError(error);
-
           // Name the proxy route and the server by uuid. The full URL is not
           // logged: its query string can hold the destination, an address that
           // can carry credentials.
           console.error(
-            `Failed to connect to MCP Server via the MCP Inspector Proxy: ${mcpProxyServerUrl.pathname} (server ${mcpServerUuid || "unregistered"}):`,
+            `Failed to connect to MCP Server through the gateway's proxy: ${mcpProxyServerUrl.pathname} (server ${mcpServerUuid || "unregistered"}):`,
             error,
           );
 
@@ -648,8 +426,7 @@ export function useConnection({
           if (retryCount > 0 && isRelayedUpstream401(error)) throw error;
 
           const shouldRetry = await handleAuthError(error, attemptAuthProvider);
-          // Superseded while signing in: no retry, which would also reuse the
-          // newer attempt's traffic log (see reuseOrCreateStore).
+          // Superseded while signing in: no retry.
           if (!isCurrent()) {
             await abandon();
             return;
@@ -665,23 +442,6 @@ export function useConnection({
           }
           throw error;
         }
-        setServerCapabilities(capabilities ?? null);
-        setCompletionsSupported(true); // Reset completions support on new connection
-
-        if (onPendingRequest) {
-          client.setRequestHandler(CreateMessageRequestSchema, (request) => {
-            return new Promise((resolve, reject) => {
-              onPendingRequest(request, resolve, reject);
-            });
-          });
-        }
-
-        if (getRoots) {
-          client.setRequestHandler(ListRootsRequestSchema, async () => {
-            return { roots: getRoots() };
-          });
-        }
-
         setMcpClient(client);
         setConnectionStatus("connected");
       } catch (e) {
@@ -716,9 +476,6 @@ export function useConnection({
       if (mountedRef.current && attemptRef.current === attempt) {
         setMcpClient(null);
         setConnectionStatus("disconnected");
-        setCompletionsSupported(false);
-        setServerCapabilities(null);
-        setServerInfo(null);
       }
     }
   });
@@ -748,7 +505,6 @@ export function useConnection({
     mcpServerUuid,
     url,
     bearerToken,
-    headerName,
     isMetaMCP,
     includeInactiveServers,
     enabled,
@@ -769,9 +525,6 @@ export function useConnection({
       if (mountedRef.current) {
         setMcpClient(null);
         setConnectionStatus("disconnected");
-        setCompletionsSupported(false);
-        setServerCapabilities(null);
-        setServerInfo(null);
       }
     };
 
@@ -788,14 +541,9 @@ export function useConnection({
 
   return {
     connectionStatus,
-    serverCapabilities,
-    serverInfo,
+    // Which connection the page holds; the hook's tests read it.
     mcpClient,
-    rpcTraffic,
     makeRequest,
-    sendNotification,
-    handleCompletion,
-    completionsSupported,
     connect,
     disconnect,
   };

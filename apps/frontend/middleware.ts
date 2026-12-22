@@ -65,7 +65,7 @@ export async function middleware(request: NextRequest) {
       pathname,
       request.nextUrl.searchParams.get("areq"),
     ),
-    // The Inspector's OAuth callback exchanges the code with the upstream
+    // The tool server OAuth callback exchanges the code with the upstream
     // server's authorization server from the browser, a cross-origin fetch.
     // That one document may connect to any https origin; everything else
     // about its policy is the same as every other page.
@@ -87,7 +87,7 @@ export async function middleware(request: NextRequest) {
     return response;
   };
 
-  // Pages with no locale and no sign-in gate (the Inspector's OAuth callback):
+  // Pages with no locale and no sign-in gate (the tool server OAuth callback):
   // the document gets the nonce and the policy and nothing else. They must not
   // be locale-redirected (the authorization server holds this exact URL) or
   // sent to login (the page reads its state from this tab's sessionStorage).

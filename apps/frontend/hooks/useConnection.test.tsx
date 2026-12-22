@@ -3,8 +3,6 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   EmptyResultSchema,
-  ErrorCode,
-  LoggingMessageNotificationSchema,
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import * as React from "react";
@@ -86,8 +84,6 @@ import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 
 import { useConnection } from "@/hooks/useConnection";
 
-import { RpcTrafficStore } from "./rpc-traffic/store";
-
 type Props = Parameters<typeof useConnection>[0];
 
 interface Gate {
@@ -119,7 +115,6 @@ const TARGET_A: Props = {
   mcpServerUuid: SERVER,
   url: "/mcp-proxy/metamcp/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/mcp",
   isMetaMCP: true,
-  captureTraffic: true,
 };
 const TARGET_B: Props = {
   ...TARGET_A,
@@ -153,8 +148,6 @@ function network() {
     attempts.push({ client: this, transport });
     const next = connectGates.shift();
     if (next) await next.promise;
-    // The server's answer to initialize, as the traffic tap would see it.
-    transport.onmessage?.({ jsonrpc: "2.0", id: 0, result: {} });
   } as unknown as Client["connect"]);
   vi.spyOn(Client.prototype, "close").mockImplementation(async function (
     this: Client,
@@ -163,8 +156,6 @@ function network() {
     order.push("close");
     const next = closeGates.shift();
     if (next) await next.promise;
-    // A real close ends the transport, which the tap records as a close.
-    attempts.find((attempt) => attempt.client === this)?.transport.onclose?.();
   } as unknown as Client["close"]);
   vi.spyOn(
     StreamableHTTPClientTransport.prototype,
@@ -282,8 +273,21 @@ describe("the connection hook's attempts", () => {
     await hook.complete(started, handshake.open);
     expect(hook.current.connectionStatus).toBe("connected");
     expect(hook.current.mcpClient).toBe(net.attempts[0]?.client);
-    // The current attempt's handshake is in the log the page shows.
-    expect(hook.current.rpcTraffic?.exportEntries()).toHaveLength(1);
+  });
+
+  it("says the proxy is unreachable when its health check fails", async () => {
+    const net = network();
+    const health = gate();
+    net.healthGates.push(health);
+    const hook = await mounted(TARGET_A);
+
+    const started = await hook.start(() => hook.current.connect());
+    await hook.complete(started, () =>
+      health.fail(new TypeError("unreachable")),
+    );
+
+    expect(hook.current.connectionStatus).toBe("error-connecting-to-proxy");
+    expect(net.attempts).toHaveLength(0);
   });
 
   // Both ways a second attempt can supersede the first: the page connects to
@@ -305,38 +309,25 @@ describe("the connection hook's attempts", () => {
       const hook = await mounted(TARGET_A);
 
       const slow = await hook.start(() => hook.current.connect());
-      const logOfA = hook.current.rpcTraffic;
       await supersede(hook);
       const [attemptA, attemptB] = net.attempts;
       expect(net.attempts).toHaveLength(2);
       expect(hook.current.mcpClient).toBe(attemptB?.client);
       expect(hook.current.connectionStatus).toBe("connected");
-      const logOfB = hook.current.rpcTraffic;
-      expect(logOfB).toBeInstanceOf(RpcTrafficStore);
-      expect(logOfB).not.toBe(logOfA);
-      expect(logOfB?.exportEntries()).toHaveLength(1);
 
       await hook.complete(slow, first.open);
 
       // The earlier attempt finished last and must change nothing the page
-      // sees, must close what it opened, and must write nothing to either log
-      // (its handshake answer and its close).
+      // sees, and must close what it opened.
       expect(hook.current.mcpClient).toBe(attemptB?.client);
       expect(hook.current.connectionStatus).toBe("connected");
-      expect(hook.current.rpcTraffic).toBe(logOfB);
       expect(net.closed).toEqual([attemptA?.client]);
-      expect(logOfB?.exportEntries()).toHaveLength(1);
-      expect(logOfA?.exportEntries()).toEqual([]);
     });
 
     it("does not let a superseded failure overwrite a newer success", async () => {
       const net = network();
       const first = gate();
       net.connectGates.push(first);
-      const published = vi.spyOn(
-        RpcTrafficStore.prototype,
-        "publishTransportError",
-      );
       const hook = await mounted(TARGET_A);
 
       const slow = await hook.start(() => hook.current.connect());
@@ -349,7 +340,6 @@ describe("the connection hook's attempts", () => {
 
       expect(hook.current.connectionStatus).toBe("connected");
       expect(hook.current.mcpClient).toBe(attemptB?.client);
-      expect(published).not.toHaveBeenCalled();
       expect(console.error).not.toHaveBeenCalled();
       expect(net.closed).toEqual([attemptA?.client]);
     });
@@ -372,14 +362,10 @@ describe("the connection hook's attempts", () => {
       expect(hook.current.connectionStatus).toBe("connected");
     });
 
-    it("does not let a superseded proxy health failure report or overwrite", async () => {
+    it("does not let a superseded proxy health failure overwrite", async () => {
       const net = network();
       const health = gate();
       net.healthGates.push(health);
-      const published = vi.spyOn(
-        RpcTrafficStore.prototype,
-        "publishTransportError",
-      );
       const hook = await mounted(TARGET_A);
 
       const slow = await hook.start(() => hook.current.connect());
@@ -389,7 +375,6 @@ describe("the connection hook's attempts", () => {
         health.fail(new TypeError("unreachable")),
       );
 
-      expect(published).not.toHaveBeenCalled();
       expect(hook.current.connectionStatus).toBe("connected");
       expect(hook.current.mcpClient).toBe(net.attempts[0]?.client);
     });
@@ -549,7 +534,7 @@ describe("the connection hook's attempts", () => {
     await hook.unmount();
   });
 
-  it("still retries once after a sign-in and keeps the failed attempt's log", async () => {
+  it("still retries once after a sign-in", async () => {
     const net = network();
     const first = gate();
     net.connectGates.push(first);
@@ -562,7 +547,6 @@ describe("the connection hook's attempts", () => {
     const hook = await mounted(TARGET_A);
 
     const started = await hook.start(() => hook.current.connect());
-    const logOfFirst = hook.current.rpcTraffic;
     await hook.complete(started, () =>
       first.fail(new Error("401 Unauthorized")),
     );
@@ -571,7 +555,6 @@ describe("the connection hook's attempts", () => {
     expect(net.attempts).toHaveLength(2);
     expect(hook.current.connectionStatus).toBe("connected");
     expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-    expect(hook.current.rpcTraffic).toBe(logOfFirst);
   });
 
   // The proxy relays a Streamable HTTP backend's 401 with its status in the
@@ -661,9 +644,6 @@ describe("the connection hook's attempts", () => {
     expect(hook.current.connectionStatus).toBe("disconnected");
     expect(hook.current.mcpClient).toBeNull();
     expect(net.closed).toEqual([net.attempts[0]?.client]);
-    // A disconnect leaves the log in place, so it is still the one on screen:
-    // the abandoned attempt's late answer and its close are not added to it.
-    expect(hook.current.rpcTraffic?.exportEntries()).toEqual([]);
   });
 
   it("does not let an attempt for the old target finish after a target change", async () => {
@@ -706,7 +686,6 @@ describe("the connection hook's attempts", () => {
     const streamable: Props = {
       mcpServerUuid: SERVER,
       url: "https://backend.example.test/mcp",
-      captureTraffic: true,
     };
     const hook = await mounted(streamable);
 
@@ -835,140 +814,47 @@ describe("the connection hook's attempts", () => {
     expect(hook.current.connectionStatus).toBe("disconnected");
     await hook.complete(pending, handshake.open);
     expect(hook.current.mcpClient).toBeNull();
-    expect(hook.current.rpcTraffic?.exportEntries()).toEqual([]);
     expect(net.closed).toEqual([net.attempts[0]?.client]);
     await hook.unmount();
   });
 
-  it("ignores late notifications from a superseded handshake", async () => {
-    const net = network();
-    const handshake = gate();
-    net.connectGates.push(handshake);
-    const onNotification = vi.fn();
-    const registered = vi.spyOn(Client.prototype, "setNotificationHandler");
-    const hook = await mounted({ ...TARGET_A, onNotification });
-    const pending = await hook.start(() => hook.current.connect());
-    const first = net.attempts[0]?.client;
-    const handlers = registered.mock.calls
-      .filter(
-        ([schema], index) =>
-          registered.mock.contexts[index] === first &&
-          schema === LoggingMessageNotificationSchema,
-      )
-      .map(([, handler]) => handler);
-    expect(handlers).toHaveLength(1);
-    await hook.run(async () => {
-      for (const handler of handlers) {
-        await handler({ method: "notifications/test" });
-      }
-      await first?.fallbackNotificationHandler?.({
-        method: "notifications/test",
-      });
-    });
-    expect(onNotification).toHaveBeenCalledTimes(2);
-    onNotification.mockClear();
-
-    await hook.render({ ...TARGET_B, onNotification });
-    await hook.run(() => hook.current.connect());
-    await hook.run(async () => {
-      for (const handler of handlers) {
-        await handler({ method: "notifications/test" });
-      }
-      await first?.fallbackNotificationHandler?.({
-        method: "notifications/test",
-      });
-    });
-
-    expect(onNotification).not.toHaveBeenCalled();
-    await hook.complete(pending, handshake.open);
-    await hook.unmount();
-  });
-
-  it.each(["request", "notification"] as const)(
-    "refuses a %s through a connection that is still closing",
-    async (kind) => {
-      const net = network();
-      const requested = vi
-        .spyOn(Client.prototype, "request")
-        .mockResolvedValue({});
-      net.notified.mockResolvedValue(undefined);
-      const hook = await mounted(TARGET_A);
-      await hook.run(() => hook.current.connect());
-      const close = gate();
-      net.closeGates.push(close);
-      const disconnecting = await hook.start(() => hook.current.disconnect());
-
-      await expect(
-        kind === "request"
-          ? hook.current.makeRequest({ method: "ping" }, EmptyResultSchema)
-          : hook.current.sendNotification({
-              method: "notifications/roots/list_changed",
-            }),
-      ).rejects.toThrow("MCP client not connected");
-      expect(requested).not.toHaveBeenCalled();
-      expect(net.notified).not.toHaveBeenCalled();
-      await hook.complete(disconnecting, close.open);
-      await hook.unmount();
-    },
-  );
-
-  it("ignores progress from a request on a connection that has been replaced", async () => {
+  it("refuses a request through a connection that is still closing", async () => {
     const net = network();
     const requested = vi
       .spyOn(Client.prototype, "request")
       .mockResolvedValue({});
-    const onNotification = vi.fn();
-    const hook = await mounted({ ...TARGET_A, onNotification });
+    const hook = await mounted(TARGET_A);
     await hook.run(() => hook.current.connect());
-    await hook.current.makeRequest({ method: "ping" }, EmptyResultSchema, {
-      resetTimeoutOnProgress: true,
-    });
-    const onprogress = requested.mock.calls[0]?.[2]?.onprogress;
-    expect(onprogress).toBeTypeOf("function");
-    onprogress?.({ progress: 1 });
-    expect(onNotification).toHaveBeenCalledOnce();
-    onNotification.mockClear();
-
     const close = gate();
     net.closeGates.push(close);
     const disconnecting = await hook.start(() => hook.current.disconnect());
-    await hook.render({ ...TARGET_B, onNotification });
-    await hook.run(() => hook.current.connect());
-    onprogress?.({ progress: 2 });
-    expect(onNotification).not.toHaveBeenCalled();
+
+    await expect(
+      hook.current.makeRequest({ method: "ping" }, EmptyResultSchema),
+    ).rejects.toThrow("MCP client not connected");
+    expect(requested).not.toHaveBeenCalled();
     await hook.complete(disconnecting, close.open);
     await hook.unmount();
   });
 
-  it("keeps completions enabled when the previous connection reports MethodNotFound", async () => {
+  // The SDK sends a progress token, and resets a request's timeout on progress,
+  // only when the request carries a handler. Without one a tool listing that
+  // keeps reporting progress would be cut off at the per-request timeout.
+  it("asks the server for progress unless the caller turns the reset off", async () => {
     network();
-    const completion = gate();
     const requested = vi
       .spyOn(Client.prototype, "request")
-      .mockImplementationOnce(async () => {
-        await completion.promise;
-        return { completion: { values: [] } };
-      })
-      .mockResolvedValue({ completion: { values: ["current"] } });
+      .mockResolvedValue({});
     const hook = await mounted(TARGET_A);
     await hook.run(() => hook.current.connect());
-    const ref = { type: "ref/prompt" as const, name: "prompt" };
-    let oldResult: string[] | undefined;
-    const pending = await hook.start(async () => {
-      oldResult = await hook.current.handleCompletion(ref, "argument", "old");
-    });
-    await hook.render(TARGET_B);
-    await hook.run(() => hook.current.connect());
-    await hook.complete(pending, () =>
-      completion.fail(new McpError(ErrorCode.MethodNotFound, "unsupported")),
-    );
 
-    expect(oldResult).toEqual([]);
-    expect(hook.current.completionsSupported).toBe(true);
-    await expect(
-      hook.current.handleCompletion(ref, "argument", "new"),
-    ).resolves.toEqual(["current"]);
-    expect(requested).toHaveBeenCalledTimes(2);
+    await hook.current.makeRequest({ method: "ping" }, EmptyResultSchema);
+    await hook.current.makeRequest({ method: "ping" }, EmptyResultSchema, {
+      resetTimeoutOnProgress: false,
+    });
+
+    expect(requested.mock.calls[0]?.[2]?.onprogress).toBeTypeOf("function");
+    expect(requested.mock.calls[1]?.[2]?.onprogress).toBeUndefined();
     await hook.unmount();
   });
 

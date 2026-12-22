@@ -47,7 +47,7 @@ const TABLE: ReadonlyArray<readonly [string, boolean]> = [
   ["/oauth", true],
   ["/oauth/authorize", true],
   ["/oauth/token", true],
-  // The Inspector's OAuth callback is a page: it runs the middleware (which
+  // The tool server OAuth callback is a page: it runs the middleware (which
   // gives it the CSP) but is neither locale-redirected nor sign-in gated, see
   // the middleware body tests below.
   ["/fe-oauth/callback", false],

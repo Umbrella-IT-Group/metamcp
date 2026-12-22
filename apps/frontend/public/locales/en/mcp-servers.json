@@ -111,7 +111,6 @@
     "deleteServerError": "Failed to delete server",
     "copyServerUuid": "Copy server UUID",
     "copyServerJson": "Copy server JSON",
-    "inspect": "Inspect",
     "viewDetails": "View details",
     "url": "URL: {{url}}",
     "errorStatus": "Error Status",

@@ -37,7 +37,7 @@ export const MIDDLEWARE_BYPASS_PREFIXES = [
  * Routes that are pages but have no locale and no sign-in gate: the middleware
  * runs on them only to mint the per-request CSP nonce and attach the policy.
  *
- * `/fe-oauth/callback` is where the Inspector's browser OAuth flow returns. It
+ * `/fe-oauth/callback` is where the browser's OAuth flow to a tool server returns. It
  * used to sit in the bypass list above, which meant it was served with no
  * Content-Security-Policy at all, on the one page that holds an authorization
  * code and the stored client registration. It still must not be redirected to a
