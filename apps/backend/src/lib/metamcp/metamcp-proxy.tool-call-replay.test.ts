@@ -104,6 +104,7 @@ vi.mock("./tool-call-warmup", () => ({
   acquireSessionWithBoundedWarmup: vi.fn(async () => undefined),
 }));
 
+import { gatewayTimeoutHint } from "./metamcp-middleware/timeout-hint.functional";
 import { createServer } from "./metamcp-proxy";
 
 const TOOL = "ninja__delete_file";
@@ -330,6 +331,28 @@ describe("metamcp-proxy tools/call: one replay when the call provably never ran"
       "sess-1",
       "server-ninja",
     );
+  });
+
+  it("says a replayed call that was cut may have run", async () => {
+    const stale = staleSession(
+      new StreamableHTTPError(
+        404,
+        'Error POSTing to endpoint: {"error":{"message":"Session not found"}}',
+      ),
+    );
+    const fresh = await realBackend((backend) => {
+      void backend.close();
+      return new Promise(() => undefined);
+    });
+    getSessionMock
+      .mockResolvedValueOnce(stale.session)
+      .mockResolvedValueOnce(fresh.session);
+
+    const error = await rejectionOf(callTool(await connectConsumer()));
+
+    expect(error.code).toBe(ErrorCode.ConnectionClosed);
+    expect(error.message).toContain(gatewayTimeoutHint());
+    expect(fresh.executions()).toBe(1);
   });
 
   it("replays once when the pooled transport closed before the send", async () => {
