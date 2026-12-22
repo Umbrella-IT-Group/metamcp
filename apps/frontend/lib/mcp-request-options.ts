@@ -1,5 +1,5 @@
 /**
- * Fallbacks for the MCP request options the Inspector sends, kept apart from
+ * Fallbacks for the MCP request options the web UI sends, kept apart from
  * the connection hook so the rule can be tested.
  *
  * The values an administrator stored (Settings, MCP) are always used as

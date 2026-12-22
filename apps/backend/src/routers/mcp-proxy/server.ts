@@ -152,9 +152,9 @@ const INSPECTOR_RESERVED_HEADER =
  * entry included), so a backend that trusts the identity headers beside it
  * must never see a value someone typed into a server row, whichever row the
  * connection matched. The pool drops the same names from every row
- * (`storedHeadersForPool` in `lib/metamcp/client.ts`), and server create,
- * update and bulk import refuse them, so only rows saved before that refusal
- * can still hold one.
+ * (`storedHeadersForPool` in `lib/metamcp/client.ts`), and server create and
+ * update refuse them, so only rows saved before that refusal can still hold
+ * one.
  */
 const storedHeadersFor = (
   server: DatabaseMcpServer | undefined,

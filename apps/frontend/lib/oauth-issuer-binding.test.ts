@@ -1,9 +1,9 @@
 /**
- * Issuer binding for the upstream OAuth credentials the Inspector stores
+ * Issuer binding for the upstream OAuth credentials the web UI stores
  * (GHSA-6qxp-vccf-f47h, Dependabot alerts #154, #155, #170).
  *
  * The event this guards against: an upstream MCP server starts advertising a
- * different authorization server, and the Inspector's `auth()` (on a 401, or
+ * different authorization server, and the web UI's `auth()` (on a 401, or
  * at /fe-oauth/callback) posts the stored client_secret or refresh token to
  * that server's token endpoint. SDK 1.31 closes it by stamping `issuer` on
  * what it saves and refusing a mismatched stamp on read, but only if the stamp
@@ -269,7 +269,7 @@ async function storedSession() {
   return result.data;
 }
 
-/** A row as a pre-1.31 Inspector left it: nothing names its issuer. */
+/** A row as a pre-1.31 web UI left it: nothing names its issuer. */
 async function seedLegacySession() {
   await vanillaTrpcClient.frontend.oauth.upsert.mutate({
     mcp_server_uuid: SERVER_UUID,
@@ -464,7 +464,7 @@ describe("credentials stored before issuer binding (no issuer)", () => {
 });
 
 describe("/fe-oauth/callback", () => {
-  /** Run the pre-redirect half of the flow the way the Inspector does. */
+  /** Run the pre-redirect half of the flow the way a server page does. */
   async function startFlow() {
     store.set(SESSION_KEYS.MCP_SERVER_UUID, SERVER_UUID);
     const result = await auth(createAuthProvider(SERVER_UUID, MCP_URL), {

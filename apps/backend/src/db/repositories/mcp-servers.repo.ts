@@ -116,8 +116,8 @@ function handleDatabaseError(
       pgError.code === "23505" &&
       pgError.constraint === "mcp_servers_name_user_unique_idx"
     ) {
-      // An owner-scoped bulk import can commit after the advisory-locked
-      // preflight saw no holder. The unique index is the final authority in
+      // A write that does not take the advisory name lock can commit after
+      // the locked preflight saw no holder. The unique index is the final authority in
       // that race, and must produce the same coded refusal and denied audit
       // row as the preflight, without naming a server or owner.
       throw new ServerNameTakenError();
@@ -581,59 +581,6 @@ export class McpServersRepository {
     } catch (error: unknown) {
       if (error instanceof ServerNameTakenError) throw error;
       handleDatabaseError(error, "update", input.name);
-    }
-  }
-
-  async bulkCreate(
-    servers: McpServerCreateInput[],
-  ): Promise<DatabaseMcpServer[]> {
-    try {
-      return await db
-        .insert(mcpServersTable)
-        .values(servers.map(withEncryptedBearerToken))
-        .returning(serverColumns());
-    } catch (error: unknown) {
-      rethrowKekMissing(error, "bulk create");
-      // For bulk operations, we don't have a specific server name to report
-      // Extract the actual PostgreSQL error from Drizzle's error structure
-      let pgError: DatabaseError | undefined;
-
-      if (
-        error instanceof Error &&
-        "cause" in error &&
-        error.cause instanceof DatabaseError
-      ) {
-        pgError = error.cause;
-      } else if (error instanceof DatabaseError) {
-        pgError = error;
-      }
-
-      if (pgError) {
-        // Handle unique constraint violation for server name
-        if (
-          pgError.code === "23505" &&
-          pgError.constraint === "mcp_servers_name_user_unique_idx"
-        ) {
-          throw new ClientSafeError(
-            "One or more server names already exist. Server names must be unique within your scope.",
-          );
-        }
-
-        // Handle regex constraint violation for server name
-        if (
-          pgError.code === "23514" &&
-          pgError.constraint === "mcp_servers_name_regex_check"
-        ) {
-          throw new ClientSafeError(
-            "One or more server names are invalid. Server names must only contain letters, numbers, underscores, and hyphens.",
-          );
-        }
-      }
-
-      logger.error("Database error in bulk create:", describeDbError(error));
-      throw new ClientSafeError(
-        "Failed to bulk create MCP servers. Please check your input and try again.",
-      );
     }
   }
 

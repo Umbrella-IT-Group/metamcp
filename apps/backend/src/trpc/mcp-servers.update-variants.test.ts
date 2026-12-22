@@ -23,7 +23,6 @@ const impls = {
   create: okImpl({ success: true }),
   list: okImpl({ success: true, data: [] }),
   listAll: okImpl({ success: true, data: [] }),
-  bulkImport: okImpl({ success: true, imported: 0 }),
   get: okImpl({ success: true }),
   delete: okImpl({ success: true }),
   update: okImpl({ success: true }),

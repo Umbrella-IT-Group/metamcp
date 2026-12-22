@@ -162,13 +162,13 @@ export const createConfigRouter = (implementations: {
     // site is inside the authenticated app shell, which `middleware.ts`
     // admits only with a session (its `publicRoutes` are /login, /register,
     // /cors-error and /, and / is a client-side redirect to /mcp-servers):
-    //   getMcpResetTimeoutOnProgress — settings/page.tsx:74, useConnection.ts:113
-    //   getMcpTimeout                — settings/page.tsx:80, useConnection.ts:104
-    //   getMcpMaxTotalTimeout        — settings/page.tsx:86, useConnection.ts:109
-    //   getMcpMaxAttempts            — settings/page.tsx:92
-    //   getSessionLifetime           — settings/page.tsx:98
-    // `useConnection` is imported only by mcp-inspector, mcp-servers/[uuid]
-    // and namespaces/[uuid], all under the same gate, and reads each value
+    //   getMcpResetTimeoutOnProgress : settings/page.tsx:74, useConnection.ts
+    //   getMcpTimeout                : settings/page.tsx:80, useConnection.ts
+    //   getMcpMaxTotalTimeout        : settings/page.tsx:86, useConnection.ts
+    //   getMcpMaxAttempts            : settings/page.tsx:92
+    //   getSessionLifetime           : settings/page.tsx:98
+    // `useConnection` is imported only by mcp-servers/[uuid] and
+    // namespaces/[uuid], both under the same gate, and reads each value
     // through a `?? default` fallback.
     //
     // The MCP RUNTIME is unaffected: the backend never goes through tRPC for

@@ -39,7 +39,7 @@ import { vanillaTrpcClient } from "./trpc";
  *   with no stamped client information fails rather than exchanging it.
  * - Unstamped tokens keep their access token and lose only the refresh token.
  *   The access token goes to the MCP server, never to an authorization server,
- *   so it stays usable until it expires; after that the Inspector asks for a
+ *   so it stays usable until it expires; after that the server page asks for a
  *   fresh authorization instead of refreshing silently.
  *
  * Each refusal is logged with the reason, so the extra authorization prompt

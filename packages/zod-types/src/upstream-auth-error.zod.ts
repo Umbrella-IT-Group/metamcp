@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-// Contract between the backend Inspector relay (apps/backend lib/mcp-proxy)
-// and the Inspector UI: a backend's HTTP failure is relayed as a JSON-RPC
+// Contract between the backend proxy relay (apps/backend lib/mcp-proxy)
+// and the web UI: a backend's HTTP failure is relayed as a JSON-RPC
 // error whose `data` carries the status. `code` keeps the shape the previous
 // serialisation of the whole error object produced.
 export const RelayedUpstreamHttpErrorDataSchema = z.object({

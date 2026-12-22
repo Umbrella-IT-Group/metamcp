@@ -379,7 +379,6 @@ export const ADMIN_PLANE_HUMAN_ONLY_PROCEDURES: ReadonlySet<string> = new Set([
   "frontend.endpoints.get",
   "frontend.endpoints.listAll",
   "frontend.logs.get",
-  "frontend.mcpServers.bulkImport",
   "frontend.mcpServers.delete",
   "frontend.mcpServers.get",
   "frontend.mcpServers.listAll",

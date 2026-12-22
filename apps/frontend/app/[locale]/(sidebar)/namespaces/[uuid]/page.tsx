@@ -95,7 +95,6 @@ export default function NamespaceDetailPage({
     bearerToken: undefined,
     isMetaMCP: true, // Indicate this is a MetaMCP connection
     includeInactiveServers: true, // Include all servers regardless of status in namespace management
-    // No onNotification: see mcp-servers/[uuid]/page.
     enabled: Boolean(namespace && !isLoading),
   });
 
