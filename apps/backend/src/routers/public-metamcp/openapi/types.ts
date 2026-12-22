@@ -20,6 +20,13 @@ export interface OpenApiSchema {
 }
 
 /**
+ * Where a listing names the servers whose tools it lacks: sorted, each spelled
+ * as it is in the names of its tools. openapi.json sends them as a header
+ * (routes.ts), because a short document looks like a complete one.
+ */
+export const UNAVAILABLE_SERVERS_META = "gateway/unavailable";
+
+/**
  * A listing with nothing in it because servers could not be used, which is not
  * an empty namespace: a reader replaces its operations with what it is sent.
  * `data` is what the MCP listing answers in the same case (metamcp-proxy.ts),

@@ -355,12 +355,12 @@ export async function createFixture(
     }
     const url =
       kind === "query"
-        ? `${base}/trpc/frontend/${procedure}${
+        ? `${base}/trpc/${procedure}${
             input === undefined
               ? ""
               : `?input=${encodeURIComponent(JSON.stringify(input))}`
           }`
-        : `${base}/trpc/frontend/${procedure}`;
+        : `${base}/trpc/${procedure}`;
     const res = await fetch(url, {
       method: kind === "query" ? "GET" : "POST",
       headers,

@@ -3,6 +3,7 @@
 import express from "express";
 
 import { describeDbError } from "@/lib/db-error-summary";
+import { INTERNAL_REQUEST_BASE } from "@/lib/front-door";
 import logger from "@/utils/logger";
 
 import { auth } from "../auth";
@@ -27,10 +28,7 @@ export const betterAuthMcpMiddleware = async (
     }
 
     // Verify the session using better-auth with original cookies
-    const sessionUrl = new URL(
-      "/api/auth/get-session",
-      `http://${req.headers.host}`,
-    );
+    const sessionUrl = new URL("/api/auth/get-session", INTERNAL_REQUEST_BASE);
 
     const headers = new Headers();
     headers.set("cookie", req.headers.cookie);
