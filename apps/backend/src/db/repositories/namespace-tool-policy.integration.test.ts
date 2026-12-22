@@ -220,6 +220,52 @@ async function mapTool(
 }
 
 /** tool name -> status for one namespace. */
+async function toolMappings(namespaceUuid: string) {
+  return db
+    .select()
+    .from(schema.namespaceToolMappingsTable)
+    .where(eq(schema.namespaceToolMappingsTable.namespace_uuid, namespaceUuid));
+}
+
+async function toolMapping(
+  namespaceUuid: string,
+  toolUuid: string,
+  serverUuid: string,
+) {
+  const [mapping] = await db
+    .select()
+    .from(schema.namespaceToolMappingsTable)
+    .where(
+      and(
+        eq(schema.namespaceToolMappingsTable.namespace_uuid, namespaceUuid),
+        eq(schema.namespaceToolMappingsTable.tool_uuid, toolUuid),
+        eq(schema.namespaceToolMappingsTable.mcp_server_uuid, serverUuid),
+      ),
+    );
+  return mapping;
+}
+
+async function serverMapping(namespaceUuid: string, serverUuid: string) {
+  const [mapping] = await db
+    .select()
+    .from(schema.namespaceServerMappingsTable)
+    .where(
+      and(
+        eq(schema.namespaceServerMappingsTable.namespace_uuid, namespaceUuid),
+        eq(schema.namespaceServerMappingsTable.mcp_server_uuid, serverUuid),
+      ),
+    );
+  return mapping;
+}
+
+/** The namespace write, returning the row it wrote. */
+async function updateNamespace(
+  ...args: Parameters<(typeof namespacesRepository)["updateReportingPrevious"]>
+) {
+  return (await namespacesRepository.updateReportingPrevious(...args))
+    .namespace;
+}
+
 async function statuses(namespaceUuid: string) {
   const rows = await db
     .select({
@@ -507,10 +553,10 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
     });
   });
 
-  describe("re-saving a namespace's servers (namespacesRepository.update)", () => {
+  describe("re-saving a namespace's servers", () => {
     const resave = () =>
       // TEST-EDIT (SPEC): the update takes the caller kind; a person here.
-      namespacesRepository.update(
+      updateNamespace(
         {
           uuid: NS_A,
           name: "policy-a",
@@ -570,7 +616,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
         const revoker = await pool.connect();
         try {
           await revoker.query("BEGIN");
-          // The same UPDATE as updateToolStatus, left uncommitted so a re-save
+          // The same UPDATE as updateToolStatusReportingPrevious, left uncommitted so a re-save
           // sees the old ACTIVE version if it snapshots and recreates rows.
           await revoker.query(
             `UPDATE namespace_tool_mappings SET status = 'INACTIVE'
@@ -628,13 +674,10 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
           await endTransaction(editor);
         }
 
-        expect(
-          await namespaceMappingsRepository.findToolMapping(
-            NS_A,
-            toolA("read"),
-            GITHUB_A,
-          ),
-        ).toMatchObject({ override_name: "read_only", status: "ACTIVE" });
+        expect(await toolMapping(NS_A, toolA("read"), GITHUB_A)).toMatchObject({
+          override_name: "read_only",
+          status: "ACTIVE",
+        });
       },
     );
 
@@ -659,32 +702,19 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
            WHERE namespace_uuid = $1 AND tool_uuid = $2`,
           [NS_A, toolA("delete_repo")],
         );
-        const read = (tool: string) =>
-          namespaceMappingsRepository.findToolMapping(
-            NS_A,
-            toolA(tool),
-            GITHUB_A,
-          );
+        const read = (tool: string) => toolMapping(NS_A, toolA(tool), GITHUB_A);
         const before = await read("read");
         const beforeOff = await read("delete_repo");
         expect(before).toMatchObject({ override_name: "read_only" });
 
         await resave();
 
-        expect(
-          await namespaceMappingsRepository.findToolMapping(
-            NS_A,
-            toolA("read"),
-            GITHUB_A,
-          ),
-        ).toEqual(before);
-        expect(
-          await namespaceMappingsRepository.findToolMapping(
-            NS_A,
-            toolA("delete_repo"),
-            GITHUB_A,
-          ),
-        ).toEqual(beforeOff);
+        expect(await toolMapping(NS_A, toolA("read"), GITHUB_A)).toEqual(
+          before,
+        );
+        expect(await toolMapping(NS_A, toolA("delete_repo"), GITHUB_A)).toEqual(
+          beforeOff,
+        );
         expect(beforeOff).toMatchObject({ status: "INACTIVE" });
       },
     );
@@ -699,9 +729,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
           status: "INACTIVE",
         });
         await resave();
-        expect(
-          await namespaceMappingsRepository.findServerMapping(NS_A, GITHUB_A),
-        ).toEqual(before);
+        expect(await serverMapping(NS_A, GITHUB_A)).toEqual(before);
         expect(before).toMatchObject({ status: "INACTIVE" });
       },
     );
@@ -712,7 +740,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
         await setPolicyDirect(NS_A, policy);
         await resave(); // gives the unreviewed tool its row
         const snapshot = async () => [
-          await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A),
+          await toolMappings(NS_A),
           await db
             .select()
             .from(schema.namespaceServerMappingsTable)
@@ -730,7 +758,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
       "%s: a server added by the save gets rows by policy and the others keep theirs",
       async (policy) => {
         await setPolicyDirect(NS_A, policy);
-        await namespacesRepository.update(
+        await updateNamespace(
           {
             uuid: NS_A,
             name: "policy-a",
@@ -739,8 +767,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
           },
           "person",
         );
-        const rows =
-          await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A);
+        const rows = await toolMappings(NS_A);
         const byServer = (server: string) =>
           rows
             .filter((row) => row.mcp_server_uuid === server)
@@ -758,14 +785,14 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
             ? ["ACTIVE", "ACTIVE"]
             : ["INACTIVE", "INACTIVE"],
         );
-        expect(
-          await namespaceMappingsRepository.findServerMapping(NS_A, GITHUB_B),
-        ).toMatchObject({ status: "ACTIVE" });
+        expect(await serverMapping(NS_A, GITHUB_B)).toMatchObject({
+          status: "ACTIVE",
+        });
       },
     );
 
     it("a server listed twice does not fail the save", async () => {
-      await namespacesRepository.update(
+      await updateNamespace(
         {
           uuid: NS_A,
           name: "policy-a",
@@ -783,8 +810,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
 
     it("two saves at once both complete and leave one row per tool", async () => {
       await Promise.all([resave(), resave()]);
-      const rows =
-        await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A);
+      const rows = await toolMappings(NS_A);
       expect(rows).toHaveLength(3);
       expect(await statuses(NS_A)).toEqual({
         read: "ACTIVE",
@@ -797,7 +823,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
       "%s: removes only the deselected server's rows, and clears everything for an empty list",
       async (policy) => {
         await setPolicyDirect(NS_A, policy);
-        await namespacesRepository.update(
+        await updateNamespace(
           {
             uuid: NS_A,
             name: "policy-a",
@@ -806,14 +832,10 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
           },
           "person",
         );
-        const withB =
-          await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A);
+        const withB = await toolMappings(NS_A);
         await resave();
-        expect(
-          await namespaceMappingsRepository.findServerMapping(NS_A, GITHUB_B),
-        ).toBeUndefined();
-        const retained =
-          await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A);
+        expect(await serverMapping(NS_A, GITHUB_B)).toBeUndefined();
+        const retained = await toolMappings(NS_A);
         expect(retained.every((row) => row.mcp_server_uuid === GITHUB_A)).toBe(
           true,
         );
@@ -822,7 +844,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
           withB.filter((row) => row.mcp_server_uuid === GITHUB_A),
         );
 
-        await namespacesRepository.update(
+        await updateNamespace(
           {
             uuid: NS_A,
             name: "policy-a",
@@ -831,19 +853,14 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
           },
           "person",
         );
-        expect(
-          await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A),
-        ).toEqual([]);
-        expect(
-          await namespaceMappingsRepository.findServerMapping(NS_A, GITHUB_A),
-        ).toBeUndefined();
+        expect(await toolMappings(NS_A)).toEqual([]);
+        expect(await serverMapping(NS_A, GITHUB_A)).toBeUndefined();
       },
     );
 
     it("an update without mcpServerUuids leaves every mapping alone", async () => {
-      const before =
-        await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A);
-      await namespacesRepository.update(
+      const before = await toolMappings(NS_A);
+      await updateNamespace(
         {
           uuid: NS_A,
           name: "policy-a-renamed",
@@ -851,9 +868,7 @@ describeIfDb("namespaces.tool_policy against a REAL postgres", () => {
         },
         "person",
       );
-      expect(
-        await namespaceMappingsRepository.findToolMappingsByNamespace(NS_A),
-      ).toEqual(before);
+      expect(await toolMappings(NS_A)).toEqual(before);
     });
   });
 

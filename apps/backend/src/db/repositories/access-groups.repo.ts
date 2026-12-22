@@ -246,17 +246,6 @@ export class AccessGroupsRepository {
     return created;
   }
 
-  async update(
-    input: {
-      uuid: string;
-      name: string;
-      description?: string | null;
-    },
-    executor?: DbExecutor,
-  ) {
-    return (await this.updateReportingPrevious(input, executor))?.group;
-  }
-
   /**
    * Update a group and report the row as it was, read FOR UPDATE in the same
    * transaction (a savepoint of the caller's when it holds one), so an audit

@@ -23,10 +23,6 @@ export class EndpointsSerializer {
     };
   }
 
-  static serializeEndpointList(dbEndpoints: DatabaseEndpoint[]): Endpoint[] {
-    return dbEndpoints.map(this.serializeEndpoint);
-  }
-
   static serializeEndpointWithNamespace(
     dbEndpoint: DatabaseEndpointWithNamespace,
   ): EndpointWithNamespace {

@@ -74,13 +74,6 @@ export interface AuditTableStats {
   total_bytes: number | null;
 }
 
-/** The tables the tripwire watches, in the order the query returns them. */
-export const AUDIT_STORAGE_TABLES = [
-  "audit_log",
-  "gateway_events",
-  "tool_call_audit",
-] as const;
-
 /**
  * `pg` hands bigint back as a string to avoid a lossy implicit conversion.
  * Number is exact to 2^53, which is nine petabytes of bytes and nine

@@ -232,24 +232,6 @@ export class McpServersRepository {
       .orderBy(desc(mcpServersTable.created_at));
   }
 
-  // Find only public servers (no user ownership)
-  async findPublicServers(): Promise<DatabaseMcpServer[]> {
-    return await db
-      .select(serverColumns())
-      .from(mcpServersTable)
-      .where(isNull(mcpServersTable.user_id))
-      .orderBy(desc(mcpServersTable.created_at));
-  }
-
-  // Find servers owned by a specific user
-  async findByUserId(userId: string): Promise<DatabaseMcpServer[]> {
-    return await db
-      .select(serverColumns())
-      .from(mcpServersTable)
-      .where(eq(mcpServersTable.user_id, userId))
-      .orderBy(desc(mcpServersTable.created_at));
-  }
-
   async findByUuid(uuid: string): Promise<DatabaseMcpServer | undefined> {
     const [server] = await db
       .select(serverColumns())
@@ -258,46 +240,6 @@ export class McpServersRepository {
       .limit(1);
 
     return server;
-  }
-
-  async findByName(name: string): Promise<DatabaseMcpServer | undefined> {
-    const [server] = await db
-      .select(serverColumns())
-      .from(mcpServersTable)
-      .where(eq(mcpServersTable.name, name))
-      .limit(1);
-
-    return server;
-  }
-
-  // Find server by name within user scope (for uniqueness checks)
-  async findByNameAndUserId(
-    name: string,
-    userId: string | null,
-  ): Promise<DatabaseMcpServer | undefined> {
-    const [server] = await db
-      .select(serverColumns())
-      .from(mcpServersTable)
-      .where(
-        and(
-          eq(mcpServersTable.name, name),
-          userId
-            ? eq(mcpServersTable.user_id, userId)
-            : isNull(mcpServersTable.user_id),
-        ),
-      )
-      .limit(1);
-
-    return server;
-  }
-
-  async deleteByUuid(uuid: string): Promise<DatabaseMcpServer | undefined> {
-    const [deletedServer] = await db
-      .delete(mcpServersTable)
-      .where(eq(mcpServersTable.uuid, uuid))
-      .returning(serverColumns());
-
-    return deletedServer;
   }
 
   /**
@@ -342,16 +284,8 @@ export class McpServersRepository {
    * judged against the URL the first one committed. A refusal throws
    * ServerCredentialRetentionError before anything is written, so the whole
    * row is unchanged; every other database error keeps its generic message.
-   */
-  async update(
-    input: McpServerUpdateInput & { callerUserId?: string },
-    executor?: DbExecutor,
-  ): Promise<DatabaseMcpServer | undefined> {
-    return (await this.updateReportingChange(input, executor))?.server;
-  }
-
-  /**
-   * `update`, also reporting whether the write changed where the gateway
+   *
+   * It also reports whether the write changed where the gateway
    * connects or what it presents there: the type, the URL, the stored bearer
    * (any replacement or clear) or the stored headers. Compared inside the
    * same transaction, against the locked row, so a concurrent update cannot
@@ -611,10 +545,10 @@ export class McpServersRepository {
     );
   }
 
-  // Write an already-computed ciphertext for one row. Distinct from update():
-  // update() ENCRYPTS its input, so it cannot be used to store a value that is
-  // already an envelope without double-wrapping it. The converge computes the
-  // envelope and persists it verbatim here.
+  // Write an already-computed ciphertext for one row. Distinct from
+  // updateReportingChange(), which ENCRYPTS its input and so cannot store a
+  // value that is already an envelope without double-wrapping it. The converge
+  // computes the envelope and persists it verbatim here.
   async writeBearerTokenCiphertext(
     uuid: string,
     ciphertext: string,

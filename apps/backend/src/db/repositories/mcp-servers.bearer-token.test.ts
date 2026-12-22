@@ -125,7 +125,7 @@ describe("McpServersRepository bearer-token write contract", () => {
   });
 
   it("stores a re-typed bearer token on update as an enc:v1: envelope", async () => {
-    await mcpServersRepository.update({
+    await mcpServersRepository.updateReportingChange({
       uuid: "srv-1",
       name: "srv",
       bearerToken: "mcp_new_endpoint_key",
@@ -137,7 +137,7 @@ describe("McpServersRepository bearer-token write contract", () => {
   });
 
   it("does NOT write bearer_token on update when the field is empty", async () => {
-    await mcpServersRepository.update({
+    await mcpServersRepository.updateReportingChange({
       uuid: "srv-1",
       name: "srv",
       bearerToken: "",
@@ -151,7 +151,7 @@ describe("McpServersRepository bearer-token write contract", () => {
   });
 
   it("does NOT write bearer_token on update when the field is absent", async () => {
-    await mcpServersRepository.update({
+    await mcpServersRepository.updateReportingChange({
       uuid: "srv-1",
       name: "srv",
     } as never);
@@ -194,7 +194,7 @@ describe("McpServersRepository with no token KEK configured", () => {
   });
 
   it("update with a bearer token refuses with the real reason and writes nothing", async () => {
-    const attempt = mcpServersRepository.update({
+    const attempt = mcpServersRepository.updateReportingChange({
       uuid: "srv-1",
       name: "srv",
       bearerToken: SECRET,
@@ -233,7 +233,10 @@ describe("McpServersRepository with no token KEK configured", () => {
       } as never),
     ).resolves.toEqual({ uuid: "srv-1" });
     await expect(
-      mcpServersRepository.update({ uuid: "srv-1", name: "srv" } as never),
+      mcpServersRepository.updateReportingChange({
+        uuid: "srv-1",
+        name: "srv",
+      } as never),
     ).resolves.toBeDefined();
   });
 });
