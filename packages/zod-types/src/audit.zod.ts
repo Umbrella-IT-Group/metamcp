@@ -67,7 +67,3 @@ export const AuditListResponseSchema = z.object({
   rows: z.array(AuditListRowSchema),
   next_cursor: AuditListCursorSchema.nullable(),
 });
-
-export type AuditListRequest = z.infer<typeof AuditListRequestSchema>;
-export type AuditListRow = z.infer<typeof AuditListRowSchema>;
-export type AuditListResponse = z.infer<typeof AuditListResponseSchema>;

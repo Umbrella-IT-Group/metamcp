@@ -51,9 +51,6 @@ const appRouter = createAppRouter({
   },
 });
 
-// Export the router type for client usage
-export type AppRouter = typeof appRouter;
-
 // Create Express router
 const trpcRouter = express.Router();
 

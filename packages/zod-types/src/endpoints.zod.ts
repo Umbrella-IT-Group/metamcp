@@ -154,10 +154,6 @@ export const UpdateEndpointResponseSchema = z.object({
   message: z.string().optional(),
 });
 
-export const DeleteEndpointRequestSchema = z.object({
-  uuid: z.string().uuid(),
-});
-
 export const DeleteEndpointResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
@@ -169,19 +165,7 @@ export type EditEndpointFormData = z.infer<typeof editEndpointFormSchema>;
 export type CreateEndpointRequest = z.infer<typeof CreateEndpointRequestSchema>;
 export type Endpoint = z.infer<typeof EndpointSchema>;
 export type EndpointWithNamespace = z.infer<typeof EndpointWithNamespaceSchema>;
-export type CreateEndpointResponse = z.infer<
-  typeof CreateEndpointResponseSchema
->;
-export type ListEndpointsResponse = z.infer<typeof ListEndpointsResponseSchema>;
-export type GetEndpointResponse = z.infer<typeof GetEndpointResponseSchema>;
 export type UpdateEndpointRequest = z.infer<typeof UpdateEndpointRequestSchema>;
-export type UpdateEndpointResponse = z.infer<
-  typeof UpdateEndpointResponseSchema
->;
-export type DeleteEndpointRequest = z.infer<typeof DeleteEndpointRequestSchema>;
-export type DeleteEndpointResponse = z.infer<
-  typeof DeleteEndpointResponseSchema
->;
 
 // Repository-specific schemas
 export const EndpointCreateInputSchema = z.object({

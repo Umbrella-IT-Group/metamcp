@@ -67,7 +67,6 @@ function makeRepo(row: M365UserTokenRow | undefined): RepoStub {
     findByUserId: vi.fn(async () => row),
     rotateRefreshToken: vi.fn(async () => true),
     markReauthRequired: vi.fn(async () => undefined),
-    touchLastUsed: vi.fn(async () => undefined),
     deleteByUserId: vi.fn(async () => true),
     upsertEnrollment: vi.fn(),
   } as unknown as RepoStub;

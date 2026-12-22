@@ -752,11 +752,6 @@ function changeFields(
 // an internal stack trace (absolute `/app/...` paths, bundled dependency
 // names and versions) to the caller. Stripping it here is unconditional for
 // that reason: the payload does not depend on how the process was started.
-//
-// This mirrors the same formatter on the backend's own `initTRPC` instance
-// (apps/backend/src/trpc.ts). BOTH are needed: routers in this package are
-// built from `t` here, while the backend builds others from its own
-// instance, and an errorFormatter only covers the instance it is passed to.
 const t = initTRPC.context<BaseContext>().create({
   errorFormatter({ shape }) {
     const { stack: _stack, ...data } = shape.data as typeof shape.data & {
@@ -785,9 +780,6 @@ const t = initTRPC.context<BaseContext>().create({
  * `operator` key; a missing or unknown scope is `sync`). Throws FORBIDDEN with
  * one constant message and records the refusal; does nothing for any other
  * request.
- *
- * Exported so the backend's own tRPC instance (apps/backend/src/trpc.ts) can
- * apply the identical rule to its builders.
  *
  * Checked per procedure, on the procedure's full path, because that is the
  * only place the path is known: a tRPC batch shares one context across all of
@@ -896,8 +888,6 @@ const scopedProcedure = t.procedure.use(
 // Export router and procedure helpers
 export const router = t.router;
 export const publicProcedure = scopedProcedure;
-export const createTRPCRouter = t.router;
-export const baseProcedure = scopedProcedure;
 
 // Create a protected procedure that requires authentication
 export const protectedProcedure = scopedProcedure.use(

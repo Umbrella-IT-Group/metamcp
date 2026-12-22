@@ -86,20 +86,6 @@ export class ToolsSyncCache {
   }
 
   /**
-   * Check if sync is needed and update cache if it is
-   * @returns true if sync needed, false if cache hit
-   */
-  shouldSync(mcpServerUuid: string, tools: ToolDefinition[]): boolean {
-    const needsSync = this.hasChanged(mcpServerUuid, tools);
-
-    if (needsSync) {
-      this.update(mcpServerUuid, tools);
-    }
-
-    return needsSync;
-  }
-
-  /**
    * Clear cache for specific server or entire cache
    */
   clear(mcpServerUuid?: string): void {
@@ -108,19 +94,6 @@ export class ToolsSyncCache {
     } else {
       this.cache.clear();
     }
-  }
-
-  /**
-   * Get cache statistics
-   */
-  getStats(): {
-    size: number;
-    servers: string[];
-  } {
-    return {
-      size: this.cache.size,
-      servers: Array.from(this.cache.keys()),
-    };
   }
 }
 

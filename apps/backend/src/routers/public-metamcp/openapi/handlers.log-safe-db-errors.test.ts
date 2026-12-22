@@ -161,49 +161,46 @@ describe.each(GETTERS)("OpenAPI configuration failure in %s", (getter) => {
 
   it("returns a fixed retryable failure without leaking into the response, logs or audit", async () => {
     vi.mocked(configService[getter]).mockRejectedValueOnce(failedRead());
-    const entries: unknown[] = [];
-    const unsubscribe = metamcpLogStore.addListener((entry) =>
-      entries.push(entry),
-    );
+    const before = metamcpLogStore.getLogCount();
     const res = {
       status: vi.fn().mockReturnThis(),
       json: vi.fn().mockReturnThis(),
     };
-    try {
-      await executeToolWithMiddleware(
-        {
-          namespaceUuid: "ns-1",
-          params: { tool_name: "vendor__read" },
-        } as never,
-        res as never,
-        {},
-      );
-      await new Promise<void>((resolve) => setImmediate(resolve));
+    await executeToolWithMiddleware(
+      {
+        namespaceUuid: "ns-1",
+        params: { tool_name: "vendor__read" },
+      } as never,
+      res as never,
+      {},
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // What the store gained during the call (it lists newest first).
+    const entries = metamcpLogStore
+      .getLogs()
+      .slice(0, metamcpLogStore.getLogCount() - before);
 
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: "Tool execution failed",
-          message: expect.stringContaining(
-            "Tool-call configuration could not be read. Retry shortly.",
-          ),
-          retryable: true,
-        }),
-      );
-      expect(request).not.toHaveBeenCalled();
-      expect(entries).toHaveLength(1);
-      expect(audit).toHaveBeenCalledTimes(1);
-      expect(audit).toHaveBeenCalledWith(
-        expect.objectContaining({ success: false }),
-      );
-      expectSafe(res.json.mock.calls);
-      expectSafe(entries);
-      expectSafe(audit.mock.calls);
-      expectSafe(loggedText());
-      expect(loggedText()).toContain("DrizzleQueryError");
-      expect(loggedText()).toContain("23514");
-    } finally {
-      unsubscribe();
-    }
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: "Tool execution failed",
+        message: expect.stringContaining(
+          "Tool-call configuration could not be read. Retry shortly.",
+        ),
+        retryable: true,
+      }),
+    );
+    expect(request).not.toHaveBeenCalled();
+    expect(entries).toHaveLength(1);
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false }),
+    );
+    expectSafe(res.json.mock.calls);
+    expectSafe(entries);
+    expectSafe(audit.mock.calls);
+    expectSafe(loggedText());
+    expect(loggedText()).toContain("DrizzleQueryError");
+    expect(loggedText()).toContain("23514");
   });
 });

@@ -48,7 +48,6 @@ class MetaMcpLogStore {
   // because tool_call events (added 2026-06-29) churn the buffer faster than
   // the old connection-error-only stream did.
   private readonly maxLogs = 2000;
-  private readonly listeners: Set<(log: MetaMcpLogEntry) => void> = new Set();
 
   /**
    * Structured entry point — prefer this for new call sites. Carries the event
@@ -103,20 +102,12 @@ class MetaMcpLogStore {
         break;
     }
 
-    this.listeners.forEach((listener) => {
-      try {
-        listener(logEntry);
-      } catch (err) {
-        logger.error("Error notifying log listener:", err);
-      }
-    });
-
     // Durable half of the same event (`gateway_events`, migration 0031). The
     // ring buffer above is 2000 entries and dies with the process; this is what
     // makes "was this failing yesterday too?" answerable after a restart.
     //
-    // Wired HERE rather than at each call site, and rather than through
-    // `addListener`, because coverage-by-construction is the point: every
+    // Wired HERE rather than at each call site, and rather than through a
+    // subscription, because coverage-by-construction is the point: every
     // present and future emitter is persisted without anyone remembering to opt
     // in, and a registration that lives somewhere else can be dropped in a
     // refactor without a single test noticing. `recordGatewayEvent` is
@@ -127,8 +118,8 @@ class MetaMcpLogStore {
     //
     // LAST, and GUARDED, and the two together are what make the claim true.
     //
-    // Last, because everything above it — the ring push, the stdout mirror
-    // Promtail ships, the listener fan-out — is the behaviour this module had
+    // Last, because everything above it (the ring push and the stdout mirror
+    // Promtail ships) is the behaviour this module had
     // before there was a history to write, and none of it may become
     // conditional on a database.
     //
@@ -183,11 +174,6 @@ class MetaMcpLogStore {
   // gesture that erased the live security view mid-investigation. Leaving an
   // unused wipe method behind is how it comes back. The buffer still rolls at
   // maxLogs — bounded, but never emptied on command.
-
-  addListener(listener: (log: MetaMcpLogEntry) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
 
   getLogCount(): number {
     return this.logs.length;

@@ -93,10 +93,7 @@ vi.mock(
 import logger from "@/utils/logger";
 
 import { connectMetaMcpClient } from "../../../lib/metamcp/client";
-import {
-  MetaMcpLogEntry,
-  metamcpLogStore,
-} from "../../../lib/metamcp/log-store";
+import { metamcpLogStore } from "../../../lib/metamcp/log-store";
 import { setAuditRecorderForTesting } from "../../../lib/metamcp/metamcp-middleware/auditing.functional";
 import { resetBridgeAuditSchemasForTesting } from "./handlers";
 import { executeToolWithMiddleware } from "./tool-execution";
@@ -143,10 +140,7 @@ async function callThroughRoute(makeBackendFor: () => Promise<MadeBackend>) {
 
   const audit = vi.fn().mockResolvedValue(undefined);
   setAuditRecorderForTesting(audit);
-  const events: MetaMcpLogEntry[] = [];
-  const unsubscribe = metamcpLogStore.addListener((entry) =>
-    events.push(entry),
-  );
+  const before = metamcpLogStore.getLogCount();
   const loggers = [logger.error, logger.warn, logger.info, logger.debug].map(
     (fn) => vi.mocked(fn),
   );
@@ -161,7 +155,11 @@ async function callThroughRoute(makeBackendFor: () => Promise<MadeBackend>) {
   await executeToolWithMiddleware(req, res as never, {});
   // The audit write is detached from the call; let it land.
   await sleep(0);
-  unsubscribe();
+  // What the store gained during the call, oldest first.
+  const events = metamcpLogStore
+    .getLogs()
+    .slice(0, metamcpLogStore.getLogCount() - before)
+    .reverse();
 
   const dump = (value: unknown) => inspect(value, { depth: null });
   return {

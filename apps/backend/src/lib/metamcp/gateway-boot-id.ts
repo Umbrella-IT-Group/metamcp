@@ -50,37 +50,6 @@ export const GATEWAY_CAPABILITY_HASH: string = (() => {
 })();
 
 /**
- * Pure predicate kept from PR #22. Retained as a named export so the
- * boot-id half of the decision stays unit-addressable for the truth
- * table tests. PR #23 wraps this in `shouldRefuseRecovery` below.
- *
- * Returns true when stored is a non-null UUID that differs from
- * `current` — i.e. the stored row was persisted by a prior process.
- * Returns false when stored is null (pre-PR-22 row, no metadata) or
- * equal (same process — capabilities cannot have changed).
- */
-export function shouldRefuseRecoveryForBootIdMismatch(
-  stored: string | null,
-  current: string,
-): boolean {
-  if (stored === null) return false;
-  return stored !== current;
-}
-
-/**
- * PR #23 sibling of the boot-id predicate. Returns true when both stored
- * and current are non-null AND differ. Null stored means a pre-PR-23
- * row, deferred to the combined predicate's null-handling branch.
- */
-export function shouldRefuseRecoveryForCapabilityMismatch(
-  stored: string | null,
-  current: string,
-): boolean {
-  if (stored === null) return false;
-  return stored !== current;
-}
-
-/**
  * Stored-row snapshot consumed by `shouldRefuseRecovery`. Both fields
  * are nullable to cover pre-PR-22 + pre-PR-23 rows (`gateway_boot_id`
  * was added in PR #22; `capability_hash` in PR #23).

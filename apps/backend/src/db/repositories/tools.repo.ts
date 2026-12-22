@@ -1,8 +1,4 @@
-import {
-  DatabaseTool,
-  ToolCreateInput,
-  ToolUpsertInput,
-} from "@repo/zod-types";
+import { DatabaseTool, ToolUpsertInput } from "@repo/zod-types";
 import { and, eq, inArray, notExists, notInArray, sql } from "drizzle-orm";
 
 import { db } from "../index";
@@ -46,12 +42,6 @@ export class ToolsRepository {
       .orderBy(toolsTable.name);
   }
 
-  async create(input: ToolCreateInput): Promise<DatabaseTool> {
-    const [createdTool] = await db.insert(toolsTable).values(input).returning();
-
-    return createdTool;
-  }
-
   async bulkUpsert(
     input: ToolUpsertInput,
     // The caller's transaction when it holds one (an admin-plane write records
@@ -68,25 +58,6 @@ export class ToolsRepository {
       .values(toolRows(input))
       .onConflictDoUpdate(upsertOnConflict())
       .returning();
-  }
-
-  async findByUuid(uuid: string): Promise<DatabaseTool | undefined> {
-    const [tool] = await db
-      .select()
-      .from(toolsTable)
-      .where(eq(toolsTable.uuid, uuid))
-      .limit(1);
-
-    return tool;
-  }
-
-  async deleteByUuid(uuid: string): Promise<DatabaseTool | undefined> {
-    const [deletedTool] = await db
-      .delete(toolsTable)
-      .where(eq(toolsTable.uuid, uuid))
-      .returning();
-
-    return deletedTool;
   }
 
   /**

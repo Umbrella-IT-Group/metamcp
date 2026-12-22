@@ -413,13 +413,6 @@ export class MetaMcpServerPool {
   }
 
   /**
-   * Get all active session IDs (for debugging/monitoring)
-   */
-  getActiveSessionIds(): string[] {
-    return Object.keys(this.activeServers);
-  }
-
-  /**
    * Get MCP server pool status
    */
   getMcpServerPoolStatus() {
@@ -711,29 +704,6 @@ export class MetaMcpServerPool {
         describeDbError(error),
       );
     }
-  }
-
-  /**
-   * Get session age in milliseconds
-   */
-  getSessionAge(sessionId: string): number | undefined {
-    const timestamp = this.sessionTimestamps[sessionId];
-    return timestamp ? Date.now() - timestamp : undefined;
-  }
-
-  /**
-   * Check if a session is expired
-   */
-  async isSessionExpired(sessionId: string): Promise<boolean> {
-    const age = this.getSessionAge(sessionId);
-    if (age === undefined) return false;
-
-    const sessionLifetime = await configService.getSessionLifetime();
-    // null lifetime = persistent sessions (the default). Without this
-    // guard `age > null` coerces to `age > 0` and every session reads
-    // as expired the moment it's a millisecond old.
-    if (sessionLifetime === null) return false;
-    return age > sessionLifetime;
   }
 }
 

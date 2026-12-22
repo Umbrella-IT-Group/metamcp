@@ -131,40 +131,6 @@ export class NamespacesRepository {
       .orderBy(desc(namespacesTable.created_at));
   }
 
-  // Find only public namespaces (no user ownership)
-  async findPublicNamespaces(): Promise<DatabaseNamespace[]> {
-    return await db
-      .select({
-        uuid: namespacesTable.uuid,
-        name: namespacesTable.name,
-        description: namespacesTable.description,
-        created_at: namespacesTable.created_at,
-        updated_at: namespacesTable.updated_at,
-        user_id: namespacesTable.user_id,
-        tool_policy: namespacesTable.tool_policy,
-      })
-      .from(namespacesTable)
-      .where(isNull(namespacesTable.user_id))
-      .orderBy(desc(namespacesTable.created_at));
-  }
-
-  // Find namespaces owned by a specific user
-  async findByUserId(userId: string): Promise<DatabaseNamespace[]> {
-    return await db
-      .select({
-        uuid: namespacesTable.uuid,
-        name: namespacesTable.name,
-        description: namespacesTable.description,
-        created_at: namespacesTable.created_at,
-        updated_at: namespacesTable.updated_at,
-        user_id: namespacesTable.user_id,
-        tool_policy: namespacesTable.tool_policy,
-      })
-      .from(namespacesTable)
-      .where(eq(namespacesTable.user_id, userId))
-      .orderBy(desc(namespacesTable.created_at));
-  }
-
   async findByUuid(uuid: string): Promise<DatabaseNamespace | undefined> {
     const [namespace] = await db
       .select({
@@ -178,35 +144,6 @@ export class NamespacesRepository {
       })
       .from(namespacesTable)
       .where(eq(namespacesTable.uuid, uuid));
-
-    return namespace;
-  }
-
-  // Find namespace by name within user scope (for uniqueness checks)
-  async findByNameAndUserId(
-    name: string,
-    userId: string | null,
-  ): Promise<DatabaseNamespace | undefined> {
-    const [namespace] = await db
-      .select({
-        uuid: namespacesTable.uuid,
-        name: namespacesTable.name,
-        description: namespacesTable.description,
-        created_at: namespacesTable.created_at,
-        updated_at: namespacesTable.updated_at,
-        user_id: namespacesTable.user_id,
-        tool_policy: namespacesTable.tool_policy,
-      })
-      .from(namespacesTable)
-      .where(
-        and(
-          eq(namespacesTable.name, name),
-          userId
-            ? eq(namespacesTable.user_id, userId)
-            : isNull(namespacesTable.user_id),
-        ),
-      )
-      .limit(1);
 
     return namespace;
   }
@@ -443,31 +380,8 @@ export class NamespacesRepository {
    * a save and a policy flip (setToolPolicy, FOR UPDATE) each run entirely
    * before or after the other, and the policy read from RETURNING is the one in
    * force for the whole write.
-   */
-  //
-  // `caller` is who the write is made for. An unmount by an admin-plane key
-  // removes the server's mount and keeps that server's tool rows in this
-  // namespace; a person's unmount deletes them as it always did. The rows
-  // hold each tool's status (INACTIVE withholds it), so keeping them means a
-  // remount finds every tool in the state it was left in. A remount leaves a
-  // retained row as it is (ON CONFLICT DO NOTHING below), so the kept rows
-  // are reused unchanged.
-  //
-  // `executor` is the caller's transaction when it holds one (an admin-plane
-  // write records its audit row in the same transaction), and the inner
-  // transaction is then a savepoint of it. Omitted, the pool is used and
-  // nothing changes.
-  async update(
-    input: NamespaceUpdateInput & { callerUserId?: string },
-    caller: WriteCaller,
-    executor?: DbExecutor,
-  ): Promise<DatabaseNamespace> {
-    return (await this.updateReportingPrevious(input, caller, executor))
-      .namespace;
-  }
-
-  /**
-   * Update a namespace and report what it was: the row and the uuids of its
+   *
+   * It reports what the namespace was: the row and the uuids of its
    * servers, read FOR UPDATE in the same transaction (a savepoint of the
    * caller's when it holds one), so an audit row can carry the before-state of
    * exactly the write it describes.
@@ -484,6 +398,19 @@ export class NamespacesRepository {
    * A refusal is an OwnershipRefusal and nothing is written. A rename that
    * carries no owner and no list is not judged.
    */
+  //
+  // `caller` is who the write is made for. An unmount by an admin-plane key
+  // removes the server's mount and keeps that server's tool rows in this
+  // namespace; a person's unmount deletes them as it always did. The rows
+  // hold each tool's status (INACTIVE withholds it), so keeping them means a
+  // remount finds every tool in the state it was left in. A remount leaves a
+  // retained row as it is (ON CONFLICT DO NOTHING below), so the kept rows
+  // are reused unchanged.
+  //
+  // `executor` is the caller's transaction when it holds one (an admin-plane
+  // write records its audit row in the same transaction), and the inner
+  // transaction is then a savepoint of it. Omitted, the pool is used and
+  // nothing changes.
   async updateReportingPrevious(
     input: NamespaceUpdateInput & { callerUserId?: string },
     caller: WriteCaller,
@@ -579,7 +506,7 @@ export class NamespacesRepository {
               )
             : undefined;
 
-        // An admin-plane key's unmount keeps the tool rows (see `update`).
+        // An admin-plane key's unmount keeps the tool rows (see above).
         if (caller !== "admin_plane") {
           await tx
             .delete(namespaceToolMappingsTable)

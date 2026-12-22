@@ -149,7 +149,7 @@ vi.mock("../db/repositories/endpoint-gate.repo", () => ({
 const { accessGroupsImplementations } = await import("./access-groups.impl");
 const { setAuditSinkForTesting } = await import("@/lib/audit/audit-emitter");
 const {
-  isOAuthUserAllowedOnEndpoint,
+  isUserAllowedOnEndpoint,
   __resetEndpointAccessCacheForTesting,
   __endpointAccessCacheSizeForTesting,
 } = await import("@/lib/endpoint-access-control");
@@ -205,7 +205,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 async function seedDecisionCache(): Promise<void> {
   __resetEndpointAccessCacheForTesting();
   userFindRoleByIdMock.mockResolvedValue("member");
-  await isOAuthUserAllowedOnEndpoint(USER_ID, {
+  await isUserAllowedOnEndpoint(USER_ID, {
     uuid: ENDPOINT_UUID,
     restricted: true,
   });

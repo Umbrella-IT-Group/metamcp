@@ -57,11 +57,6 @@ export function __resetServerBearerConvergeForTests(): void {
   convergeComplete = false;
 }
 
-/** True when a stored value is already an `enc:v1:` ciphertext. */
-export function isEncryptedBearerToken(stored: string): boolean {
-  return stored.startsWith(BEARER_ENVELOPE_PREFIX);
-}
-
 /**
  * A bearer token cannot be stored because no token KEK is configured. A typed
  * error with a fixed message, so the repository can let it through to the

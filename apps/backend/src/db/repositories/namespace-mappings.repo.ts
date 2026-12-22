@@ -32,16 +32,6 @@ export class NamespaceMappingsRepository {
     return updatedMapping;
   }
 
-  async updateToolStatus(
-    input: NamespaceToolStatusUpdate,
-    // The caller's transaction when it holds one (an admin-plane write records
-    // its audit row in the same transaction). Omitted, the pool is used.
-    executor?: DbExecutor,
-  ) {
-    return (await this.updateToolStatusReportingPrevious(input, executor))
-      ?.mapping;
-  }
-
   /**
    * Set a tool's status and report the status it had, read FOR UPDATE in the
    * same transaction (a savepoint of the caller's when it holds one), so an
@@ -74,20 +64,6 @@ export class NamespaceMappingsRepository {
     });
   }
 
-  async findServerMapping(namespaceUuid: string, serverUuid: string) {
-    const [mapping] = await db
-      .select()
-      .from(namespaceServerMappingsTable)
-      .where(
-        and(
-          eq(namespaceServerMappingsTable.namespace_uuid, namespaceUuid),
-          eq(namespaceServerMappingsTable.mcp_server_uuid, serverUuid),
-        ),
-      );
-
-    return mapping;
-  }
-
   /**
    * Find all namespace UUIDs that use a specific MCP server
    */
@@ -100,37 +76,6 @@ export class NamespaceMappingsRepository {
       .where(eq(namespaceServerMappingsTable.mcp_server_uuid, serverUuid));
 
     return mappings.map((mapping) => mapping.namespace_uuid);
-  }
-
-  /**
-   * Get all existing tool mappings for a namespace
-   */
-  async findToolMappingsByNamespace(namespaceUuid: string) {
-    const mappings = await db
-      .select()
-      .from(namespaceToolMappingsTable)
-      .where(eq(namespaceToolMappingsTable.namespace_uuid, namespaceUuid));
-
-    return mappings;
-  }
-
-  async findToolMapping(
-    namespaceUuid: string,
-    toolUuid: string,
-    serverUuid: string,
-  ) {
-    const [mapping] = await db
-      .select()
-      .from(namespaceToolMappingsTable)
-      .where(
-        and(
-          eq(namespaceToolMappingsTable.namespace_uuid, namespaceUuid),
-          eq(namespaceToolMappingsTable.tool_uuid, toolUuid),
-          eq(namespaceToolMappingsTable.mcp_server_uuid, serverUuid),
-        ),
-      );
-
-    return mapping;
   }
 
   /**

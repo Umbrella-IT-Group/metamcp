@@ -178,17 +178,6 @@ export type CreateMcpServerRequest = z.infer<
   typeof CreateMcpServerRequestSchema
 >;
 export type McpServer = z.infer<typeof McpServerSchema>;
-export type CreateMcpServerResponse = z.infer<
-  typeof CreateMcpServerResponseSchema
->;
-export type ListMcpServersResponse = z.infer<
-  typeof ListMcpServersResponseSchema
->;
-export type GetMcpServerResponse = z.infer<typeof GetMcpServerResponseSchema>;
-
-export const DeleteMcpServerRequestSchema = z.object({
-  uuid: z.string().uuid(),
-});
 
 export const DeleteMcpServerResponseSchema = z.object({
   success: z.boolean(),
@@ -303,26 +292,8 @@ export const UpdateMcpServerAnyRequestSchema = z.union([
   UpdateMcpServerRequestSchema,
 ]);
 
-export type DeleteMcpServerRequest = z.infer<
-  typeof DeleteMcpServerRequestSchema
->;
-
-export type DeleteMcpServerResponse = z.infer<
-  typeof DeleteMcpServerResponseSchema
->;
-
 export type UpdateMcpServerRequest = z.infer<
   typeof UpdateMcpServerRequestSchema
->;
-export type UpdateMcpServerMetadataRequest = z.infer<
-  typeof UpdateMcpServerMetadataRequestSchema
->;
-export type UpdateMcpServerAnyRequest = z.infer<
-  typeof UpdateMcpServerAnyRequestSchema
->;
-
-export type UpdateMcpServerResponse = z.infer<
-  typeof UpdateMcpServerResponseSchema
 >;
 
 // Reconnect: force-drop the gateway's pooled upstream connection(s) for a
@@ -339,14 +310,6 @@ export const ReconnectMcpServerResponseSchema = z.object({
   message: z.string().optional(),
   error: z.string().optional(),
 });
-
-export type ReconnectMcpServerRequest = z.infer<
-  typeof ReconnectMcpServerRequestSchema
->;
-
-export type ReconnectMcpServerResponse = z.infer<
-  typeof ReconnectMcpServerResponseSchema
->;
 
 // Repository-specific schemas
 export const McpServerCreateInputSchema = z.object({

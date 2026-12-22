@@ -34,7 +34,7 @@ vi.mock("../../db/repositories", () => ({
 import { convergeServerBearerTokens } from "./server-bearer-converge";
 import {
   __resetServerBearerConvergeForTests,
-  isEncryptedBearerToken,
+  BEARER_ENVELOPE_PREFIX,
   isServerBearerConvergeComplete,
   resolveServerBearerToken,
 } from "./server-bearer-crypto";
@@ -82,7 +82,7 @@ describe("convergeServerBearerTokens", () => {
     for (const call of mcpServersRepositoryMock.writeBearerTokenCiphertext.mock
       .calls) {
       const [, ciphertext] = call;
-      expect(isEncryptedBearerToken(ciphertext)).toBe(true);
+      expect(ciphertext.startsWith(BEARER_ENVELOPE_PREFIX)).toBe(true);
     }
     // The stored ciphertext decrypts back to the original plaintext, per uuid.
     const byUuid = Object.fromEntries(

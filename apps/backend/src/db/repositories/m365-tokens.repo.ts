@@ -297,13 +297,6 @@ export class M365TokensRepository {
     return rows.length > 0;
   }
 
-  async touchLastUsed(userId: string): Promise<void> {
-    await db
-      .update(m365UserTokensTable)
-      .set({ last_used_at: new Date() })
-      .where(eq(m365UserTokensTable.user_id, userId));
-  }
-
   /** `/m365/disconnect` — the user-side revocation surface. */
   async deleteByUserId(userId: string): Promise<boolean> {
     const rows = await db

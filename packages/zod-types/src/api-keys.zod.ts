@@ -592,62 +592,8 @@ export const ApiKeyUpdateInputSchema = z.object({
 });
 
 // Type exports
-export type CreateApiKeyForm = z.infer<typeof CreateApiKeyFormSchema>;
-export type CreateApiKeyRequest = z.infer<typeof CreateApiKeyRequestSchema>;
-export type CreateApiKeyResponse = z.infer<typeof CreateApiKeyResponseSchema>;
-export type UpdateApiKeyRequest = z.infer<typeof UpdateApiKeyRequestSchema>;
-export type UpdateApiKeyResponse = z.infer<typeof UpdateApiKeyResponseSchema>;
-export type DeleteApiKeyRequest = z.infer<typeof DeleteApiKeyRequestSchema>;
-export type DeleteApiKeyResponse = z.infer<typeof DeleteApiKeyResponseSchema>;
-export type DeactivateApiKeyRequest = z.infer<
-  typeof DeactivateApiKeyRequestSchema
->;
-export type DeactivateApiKeyResponse = z.infer<
-  typeof DeactivateApiKeyResponseSchema
->;
-export type ReactivateApiKeyRequest = z.infer<
-  typeof ReactivateApiKeyRequestSchema
->;
-export type ReactivateApiKeyResponse = z.infer<
-  typeof ReactivateApiKeyResponseSchema
->;
-export type RenameApiKeyRequest = z.infer<typeof RenameApiKeyRequestSchema>;
-export type RenameApiKeyResponse = z.infer<typeof RenameApiKeyResponseSchema>;
-export type ApiKeySnapshot = z.infer<typeof ApiKeySnapshotSchema>;
-export type ApiKeyRemovalImpactRequest = z.infer<
-  typeof ApiKeyRemovalImpactRequestSchema
->;
-export type ApiKeyRemovalImpactResponse = z.infer<
-  typeof ApiKeyRemovalImpactResponseSchema
->;
-export type RemoveApiKeyRequest = z.infer<typeof RemoveApiKeyRequestSchema>;
-export type RemoveApiKeyResponse = z.infer<typeof RemoveApiKeyResponseSchema>;
-export type AdminPlaneScope = z.infer<typeof AdminPlaneScopeSchema>;
-export type CreateApiKeyIpPolicy = z.infer<typeof CreateApiKeyIpPolicySchema>;
-export type ListApiKeysResponse = z.infer<typeof ListApiKeysResponseSchema>;
-export type AdminApiKeyItem = z.infer<typeof AdminApiKeyItemSchema>;
-export type ListAllApiKeysResponse = z.infer<
-  typeof ListAllApiKeysResponseSchema
->;
-export type ValidateApiKeyRequest = z.infer<typeof ValidateApiKeyRequestSchema>;
-export type ValidateApiKeyResponse = z.infer<
-  typeof ValidateApiKeyResponseSchema
->;
 export type ApiKeyCreateInput = z.infer<typeof ApiKeyCreateInputSchema>;
 export type ApiKeyUpdateInput = z.infer<typeof ApiKeyUpdateInputSchema>;
-export type IpPolicyMode = z.infer<typeof IpPolicyModeSchema>;
-export type SetApiKeyIpPolicyRequest = z.infer<
-  typeof SetApiKeyIpPolicyRequestSchema
->;
-export type SetApiKeyIpPolicyResponse = z.infer<
-  typeof SetApiKeyIpPolicyResponseSchema
->;
-export type SetGlobalIpPolicyRequest = z.infer<
-  typeof SetGlobalIpPolicyRequestSchema
->;
-export type SetGlobalIpPolicyResponse = z.infer<
-  typeof SetGlobalIpPolicyResponseSchema
->;
 export type GetGlobalIpPolicyResponse = z.infer<
   typeof GetGlobalIpPolicyResponseSchema
 >;
@@ -704,7 +650,3 @@ export const OperatorCapabilitiesResponseSchema = z.object({
     }),
   }),
 });
-
-export type OperatorCapabilitiesResponse = z.infer<
-  typeof OperatorCapabilitiesResponseSchema
->;

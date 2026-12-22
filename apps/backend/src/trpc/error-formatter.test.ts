@@ -25,14 +25,7 @@
 import { publicProcedure, router } from "@repo/trpc";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
-import { describe, expect, it, vi } from "vitest";
-
-// apps/backend/src/trpc.ts imports ./auth, which throws at module load
-// without BETTER_AUTH_SECRET/APP_URL and pulls in a live pg Pool. The tRPC
-// instance under test is independent of all of that.
-vi.mock("../auth", () => ({
-  auth: { handler: vi.fn() },
-}));
+import { describe, expect, it } from "vitest";
 
 const boom = () => {
   throw new Error("internal detail that must not reach the client");
@@ -146,24 +139,5 @@ describe("@repo/trpc instance — the one every production router is built from"
 
     expect(status).toBe(401);
     expect(body.error?.message).toBe("nope");
-  });
-});
-
-describe("apps/backend own initTRPC instance", () => {
-  it("strips data.stack too", async () => {
-    // Currently only `createContext` is consumed from this module, but the
-    // instance exports procedures, so the formatter is pinned here as well —
-    // an errorFormatter only covers the instance it was passed to.
-    const backendTrpc = await import("../trpc");
-
-    const appRouter = backendTrpc.router({
-      explode: backendTrpc.publicProcedure.query(boom),
-    });
-
-    const { status, body } = await callOverHttp(appRouter, "explode");
-
-    expect(status).toBe(500);
-    expect(body.error?.data).toBeDefined();
-    expect(body.error?.data).not.toHaveProperty("stack");
   });
 });

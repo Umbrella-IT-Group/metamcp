@@ -32,9 +32,3 @@ export const createAppRouter = (implementations: {
     }),
   });
 };
-
-export type AppRouter = ReturnType<typeof createAppRouter>;
-
-// Export types for the router
-export type { BaseContext } from "./trpc";
-export { createFrontendRouter } from "./routers/frontend";

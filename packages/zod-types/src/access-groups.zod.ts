@@ -210,30 +210,3 @@ export const ListEndpointOptionsResponseSchema = z.object({
   ),
   message: z.string().optional(),
 });
-
-export type AccessGroup = z.infer<typeof AccessGroupSchema>;
-export type AccessGroupMember = z.infer<typeof AccessGroupMemberSchema>;
-export type AccessGroupEndpoint = z.infer<typeof AccessGroupEndpointSchema>;
-export type AccessGroupDetail = z.infer<typeof AccessGroupDetailSchema>;
-export type EndpointAccess = z.infer<typeof EndpointAccessSchema>;
-export type CreateAccessGroupRequest = z.infer<
-  typeof CreateAccessGroupRequestSchema
->;
-export type UpdateAccessGroupRequest = z.infer<
-  typeof UpdateAccessGroupRequestSchema
->;
-export type DeleteAccessGroupRequest = z.infer<
-  typeof DeleteAccessGroupRequestSchema
->;
-export type AccessGroupMemberRequest = z.infer<
-  typeof AccessGroupMemberRequestSchema
->;
-export type AccessGroupEndpointRequest = z.infer<
-  typeof AccessGroupEndpointRequestSchema
->;
-export type SetEndpointRestrictedRequest = z.infer<
-  typeof SetEndpointRestrictedRequestSchema
->;
-export type AccessGroupMutationResponse = z.infer<
-  typeof AccessGroupMutationResponseSchema
->;

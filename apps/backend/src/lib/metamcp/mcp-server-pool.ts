@@ -1798,20 +1798,6 @@ export class McpServerPool {
   }
 
   /**
-   * Invalidate and refresh idle sessions for multiple servers
-   */
-  async invalidateIdleSessions(
-    serverParams: Record<string, ServerParameters>,
-    namespaceUuid?: string,
-  ): Promise<void> {
-    const promises = Object.entries(serverParams).map(([serverUuid, params]) =>
-      this.invalidateIdleSession(serverUuid, params, namespaceUuid),
-    );
-
-    await Promise.allSettled(promises);
-  }
-
-  /**
    * Clean up idle session for a specific server without creating a new one
    * This should be called when a server is being deleted
    */
@@ -2621,26 +2607,6 @@ export class McpServerPool {
       });
     }
     return flattenToolPages(collected);
-  }
-
-  /**
-   * Get session age in milliseconds
-   */
-  getSessionAge(sessionId: string): number | undefined {
-    const timestamp = this.sessionTimestamps[sessionId];
-    return timestamp ? Date.now() - timestamp : undefined;
-  }
-
-  /**
-   * Check if a session is expired
-   */
-  async isSessionExpired(sessionId: string): Promise<boolean> {
-    const age = this.getSessionAge(sessionId);
-    if (age === undefined) return false;
-
-    const sessionLifetime = await configService.getSessionLifetime();
-    if (sessionLifetime === null) return false; // infinite sessions
-    return age > sessionLifetime;
   }
 }
 
