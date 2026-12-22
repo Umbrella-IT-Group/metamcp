@@ -1,4 +1,4 @@
-import { env } from "next-runtime-env";
+import { env } from "@/lib/runtime-config";
 
 /**
  * White-label branding config (Umbrella IT Group fork — see UMBRELLA_FORK.md).
@@ -6,11 +6,12 @@ import { env } from "next-runtime-env";
  * Three surfaces are deployment-configurable: the browser-tab title, the org
  * name rendered next to the sidebar logo, and the logo image itself.
  *
- * Read through `next-runtime-env`, which the fork already mounts in the root
- * layout (`<PublicEnvScript />`). That matters: every route in this app is
- * dynamically rendered, and next-runtime-env re-reads `process.env` per
- * request on the server and republishes it to `window.__ENV` on the client.
- * So changing a branding var is a container restart, NOT an image rebuild.
+ * Read through ./runtime-config, today `next-runtime-env`, which the fork
+ * mounts in the root layout (`<PublicEnvScript />`). That matters: every route
+ * in this app is dynamically rendered, and next-runtime-env re-reads
+ * `process.env` per request on the server and republishes it to `window.__ENV`
+ * on the client. So changing a branding var is a container restart, NOT an
+ * image rebuild.
  *
  * Only `NEXT_PUBLIC_`-prefixed vars can cross to the browser (next-runtime-env
  * filters on that prefix), and the sidebar brand is a client component, so the
@@ -72,8 +73,8 @@ export function resolveBrandText(
  *
  * This validates the SHAPE, it does not sanitize: `/a/../b` and backslash
  * forms pass. That is fine — the value is operator-supplied container config,
- * and it only ever becomes an image address the browser asks this app for (the
- * image optimizer is off, see next.config.js), so a malformed one is a 404.
+ * and it only ever becomes an image address the browser asks this app for (a
+ * plain <img>), so a malformed one is a 404.
  *
  * Serving a custom image: mount it into the container under
  * `apps/frontend/public/branding/` and point this var at the resulting path

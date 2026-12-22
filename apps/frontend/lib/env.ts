@@ -1,4 +1,4 @@
-import { env } from "next-runtime-env";
+import { env } from "@/lib/runtime-config";
 
 export const getAppUrl = () => {
   // Check if we're running on the server side
@@ -15,7 +15,7 @@ export const getAppUrl = () => {
     );
   }
 
-  // Client-side: use next-runtime-env
+  // Client-side: the settings the server published
   const NEXT_PUBLIC_APP_URL = env("NEXT_PUBLIC_APP_URL");
   if (!NEXT_PUBLIC_APP_URL) {
     // Fallback to current origin on client side

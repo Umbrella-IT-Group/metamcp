@@ -43,8 +43,10 @@ vi.mock("@/lib/trpc", () => {
     },
   };
 });
-vi.mock("next/navigation", () => ({
+vi.mock("@/lib/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/navigation")>()),
   useRouter: () => ({ push: vi.fn() }),
+  useParams: () => ({ uuid: "11111111-1111-4111-8111-111111111111" }),
   notFound: () => {
     throw new Error("not found");
   },
@@ -129,18 +131,8 @@ describe("a server of an unsupported connection type", () => {
     expect(count(html, BADGE)).toBe(2);
   });
 
-  const detail = () => {
-    const params = { uuid: "11111111-1111-4111-8111-111111111111" };
-    return renderToStaticMarkup(
-      React.createElement(McpServerDetailPage, {
-        // Already settled, so `use` reads it without suspending.
-        params: Object.assign(Promise.resolve(params), {
-          status: "fulfilled",
-          value: params,
-        }),
-      }),
-    );
-  };
+  const detail = () =>
+    renderToStaticMarkup(React.createElement(McpServerDetailPage));
 
   it.each(UNSUPPORTED)(
     "has a page for a $type server that offers edit and delete but no connection",
@@ -167,7 +159,10 @@ describe("a server of an unsupported connection type", () => {
     expect(html).not.toContain(BADGE);
     expect(html).toContain("mcp-servers:detail.mcpConnection");
     expect(useConnection).toHaveBeenCalledWith(
-      expect.objectContaining({ enabled: true }),
+      expect.objectContaining({
+        mcpServerUuid: "11111111-1111-4111-8111-111111111111",
+        enabled: true,
+      }),
     );
   });
 });

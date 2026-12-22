@@ -1,9 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 
 import { useTranslations } from "@/hooks/useTranslations";
+import { useRouter } from "@/lib/navigation";
 
 export default function RootPage() {
   const { t } = useTranslations();

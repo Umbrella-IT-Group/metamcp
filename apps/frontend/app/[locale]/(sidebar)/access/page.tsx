@@ -11,7 +11,6 @@ import {
   Trash2,
   Unlock,
 } from "lucide-react";
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -41,6 +40,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTranslations } from "@/hooks/useTranslations";
 import { authClient } from "@/lib/auth-client";
 import { getLocalizedPath } from "@/lib/i18n";
+import { Link } from "@/lib/navigation";
 import { pluralize } from "@/lib/pluralize";
 import { trpc } from "@/lib/trpc";
 
