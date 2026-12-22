@@ -18,7 +18,7 @@
  * owner rule applies to a key whichever way that switch is set, so it cannot
  * move an endpoint between these states.
  */
-export interface EndpointGateInput {
+interface EndpointGateInput {
   restricted: boolean;
   enable_oauth: boolean;
   enable_api_key_auth: boolean;

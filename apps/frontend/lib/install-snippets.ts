@@ -27,10 +27,10 @@
  * code is copied, and none of its one-click deep links are built here.
  */
 
-export type InstallClientId = "claudeCode" | "codex" | "cursor" | "vscode";
+type InstallClientId = "claudeCode" | "codex" | "cursor" | "vscode";
 export type InstallAuth = "apiKey" | "oauth" | "none";
 export type InstallBlockKind = "command" | "config" | "login";
-export type InstallBlockLanguage = "bash" | "json" | "toml";
+type InstallBlockLanguage = "bash" | "json" | "toml";
 
 export type InstallNoteKey =
   | "apiKeyNote"
@@ -48,7 +48,7 @@ export type InstallNoteKey =
   | "claudeStep4"
   | "claudeTeamNote";
 
-export interface InstallDestination {
+interface InstallDestination {
   scope: "project" | "user";
   path: string;
 }
@@ -94,7 +94,7 @@ export interface InstallSnippets {
   claudeWeb: InstallOption | null;
 }
 
-export type InstallResult =
+type InstallResult =
   | { ok: false; reason: "invalidUrl" }
   | ({ ok: true } & InstallSnippets);
 
@@ -102,7 +102,7 @@ export type InstallResult =
  * The string the endpoints list already uses for "a key you hold". Appears in
  * exactly one snippet, the `claude mcp add` command (see the module comment).
  */
-export const API_KEY_PLACEHOLDER = "YOUR_API_KEY";
+const API_KEY_PLACEHOLDER = "YOUR_API_KEY";
 
 /**
  * The name a client stores the server under. Claude Code and Codex prefix tool
