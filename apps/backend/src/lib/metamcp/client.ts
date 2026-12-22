@@ -1,17 +1,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  FetchLike,
-  Transport,
-} from "@modelcontextprotocol/sdk/shared/transport.js";
+import { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ServerParameters } from "@repo/zod-types";
 
+import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
-import { redactDiagnosticText } from "../diagnostic-redaction";
+import { configService } from "../config.service";
 import {
   isM365BrokerError,
   isPerUserBrokerError,
@@ -20,7 +16,6 @@ import {
 } from "../m365/errors";
 import { getInjectedFetchForServer } from "../m365/injected-fetch";
 import { recordConnectBrokerFailure } from "../m365/request-context";
-import { ProcessManagedStdioTransport } from "../stdio-transport/process-managed-transport";
 import { ASSERTED_ACTOR_HEADER, withAssertedActor } from "./asserted-actor";
 import {
   classifyBackendAuthRejection,
@@ -30,14 +25,7 @@ import { describeConnectError, formatConnectionAge } from "./connect-error";
 import { connectFailureReasonOf } from "./connect-failure-reason";
 import { metamcpLogStore } from "./log-store";
 import { resolveServerBearerToken } from "./server-bearer-crypto";
-import { serverErrorTracker } from "./server-error-tracker";
-import {
-  isStdioServerType,
-  stdioServersAllowed,
-  warnStdioServerSkipped,
-} from "./stdio-policy";
 import { createGuardedFetch, type McpUrlGuardOptions } from "./url-guard";
-import { resolveEnvVariables } from "./utils";
 import {
   getVerifiedCallerFetchForServer,
   VERIFIED_CALLER_HEADER,
@@ -54,15 +42,11 @@ const sleep = (time: number) =>
  * remote dropped us cleanly or the socket EOF'd); `error` means the
  * SDK's `Transport.onerror` fired (network-layer failure surfaced
  * out-of-band, not necessarily fatal but treated as a drop signal).
- *
- * Mirrors the STDIO `onProcessCrash` callback shape so the pool layer
- * can pivot on a single recovery path regardless of transport kind.
  */
 export type TransportDropReason = "close" | "error";
 
 /**
- * Callback fired when an HTTP/SSE transport drops asynchronously.
- * Sibling to `onProcessCrash` (which covers STDIO). The pool wires
+ * Callback fired when a transport drops asynchronously. The pool wires
  * this to its `invalidateServerConnection` cascade so a watchtower
  * restart on a backend MCP container can be detected and recovered
  * BEFORE the next request hits the dead pool entry.
@@ -81,7 +65,7 @@ export type TransportDropCallback = (
  * `connectMetaMcpClient`. Replaces the pre-PR #20 fixed `waitFor = 5000`
  * sleep which was too slow for fast watchtower bounces (3-8s) and
  * unnecessarily fast for cold-start cycles (the backend container
- * takes 20-30s to be ready to accept SSE). The schedule starts at
+ * takes 20-30s to be ready). The schedule starts at
  * 1s, doubles each attempt, and caps at 30s.
  *
  * Default schedule (attempts 0..6): 1s, 2s, 4s, 8s, 16s, 30s, 30s ...
@@ -133,46 +117,6 @@ export const computeReconnectBackoffMs = (attempt: number): number => {
 const SESSION_TERMINATE_TIMEOUT_MS = 2000;
 
 /**
- * Upper bound on `transport.start()`, the one connect step with no timeout
- * of its own.
- *
- * WHY THIS EXISTS: `client.connect(transport)` awaits start and only then
- * sends `initialize`, which the SDK bounds with its 60 s request timeout.
- * An SSE backend that answers the stream GET and then sends heartbeats
- * without ever sending its `endpoint` event keeps start pending forever
- * (each heartbeat also resets the guarded fetch's idle timeout), so the
- * connect never settled, its stream stayed open, and the pool held its
- * per-server and global reservation indefinitely, out of reach of eviction.
- *
- * WHY ONLY START: a deadline over the whole connect also fired after a
- * Streamable-HTTP `initialize` had answered, so it closed a transport that
- * held a live backend session, without the session DELETE, and retried into
- * a fresh one; it also cut handshakes the SDK allows (`initialize` near its
- * 60 s limit, then the initialized notification). Start finishes before
- * `initialize` is sent, so cutting it can strand no backend session, and
- * every step after start keeps the bound it had before this deadline: the
- * SDK's timeout on `initialize`, the guarded fetch's idle timeout on the
- * notification POST.
- *
- * WHY THIS VALUE: only SSE start does network I/O, one GET whose first
- * event is `endpoint`: the TypeScript SDK's SSEServerTransport writes it in
- * the same call as the response headers, and the Python SDK's `connect_sse`
- * sends it before any message. That GET's slow legitimate phases have their own
- * limits: the TCP connect undici's 10 s default (the pinned Agent in
- * url-guard sets no connect timeout), name resolution glibc's resolver
- * defaults of 5 s per try and 2 tries. 30 s leaves about 10 s past both for
- * a backend's first write. STDIO start resolves at the spawn event and
- * Streamable-HTTP start does no I/O, so neither comes near it.
- *
- * A timed-out start takes the ordinary failure path (transport closed,
- * retried with backoff), so a connect whose starts all hang holds its pool
- * reservation for at most maxAttempts times this plus the backoff sleeps:
- * 3 x 30 s + 1 s + 2 s (plus jitter), about 93 s, at the default
- * MCP_MAX_ATTEMPTS of 3.
- */
-export const TRANSPORT_START_TIMEOUT_MS = 30_000;
-
-/**
  * Send the MCP spec's session-termination `DELETE` (with `Mcp-Session-Id`)
  * to a Streamable-HTTP backend, then let the caller close the transport.
  *
@@ -200,23 +144,18 @@ export const TRANSPORT_START_TIMEOUT_MS = 30_000;
  * becomes exactly one WARN naming the server — surfaced, never swallowed
  * silently, never rethrown into the teardown path.
  *
- * SAFE TO CALL TWICE: STDIO and SSE transports carry no HTTP session and
- * no `terminateSession` method, so they short-circuit on the type check;
- * and the SDK clears its `_sessionId` after a successful DELETE while
- * `terminateSession()` returns immediately when there is no session id.
+ * SAFE TO CALL TWICE: the SDK clears its `_sessionId` after a successful
+ * DELETE, and `terminateSession()` returns immediately when there is no
+ * session id.
  * A double teardown (the same `ConnectedClient` reachable as both an idle
  * and an active slot during an invalidation cascade) therefore sends one
  * DELETE, not two. A FAILED DELETE deliberately leaves the session id in
  * place, so a later teardown retries it rather than orphaning the session.
  */
 const terminateBackendSession = async (
-  transport: Transport,
+  transport: StreamableHTTPClientTransport,
   serverParams: ServerParameters,
 ): Promise<void> => {
-  if (!(transport instanceof StreamableHTTPClientTransport)) {
-    return;
-  }
-
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
     const termination = transport.terminateSession();
@@ -253,58 +192,6 @@ const terminateBackendSession = async (
 };
 
 /**
- * Bound this transport's `start()` by TRANSPORT_START_TIMEOUT_MS, in place,
- * before `client.connect(transport)` calls it.
- *
- * The SDK calls `start()` from inside `connect`, after wiring its handlers
- * and before sending `initialize`, so the timer runs for start alone and is
- * cleared the moment start settles; nothing after start ever runs under it.
- *
- * At the deadline this logs one WARN naming the server and the deadline,
- * then rejects. The rejection surfaces from `client.connect` into the
- * caller's ordinary connect-failure path, which closes the transport and
- * retries with backoff, so the transport is closed exactly once, like any
- * failed attempt's. Closing is the cancellation: SSE aborts its stream
- * fetch and closes its EventSource. No backend session exists to terminate
- * first: SSE learns where to post only from the `endpoint` event that never
- * came, and Streamable HTTP allocates its session in the `initialize`
- * answer, after start.
- */
-const boundTransportStart = (
-  transport: Transport,
-  serverParams: ServerParameters,
-): void => {
-  const start = transport.start.bind(transport);
-  transport.start = async () => {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const starting = start();
-    // An abandoned start can still reject once its transport is closed;
-    // the sink keeps that late rejection from surfacing as an unhandled
-    // one. The race below still observes a rejection that arrives in time.
-    starting.catch(() => {});
-    try {
-      await Promise.race([
-        starting,
-        new Promise<never>((_resolve, reject) => {
-          timeoutHandle = setTimeout(() => {
-            logger.warn(
-              `Transport start for server ${serverParams.name} (${serverParams.uuid}) passed its ${TRANSPORT_START_TIMEOUT_MS}ms deadline; closing its transport`,
-            );
-            reject(
-              new Error(
-                `Transport start exceeded its ${TRANSPORT_START_TIMEOUT_MS}ms deadline`,
-              ),
-            );
-          }, TRANSPORT_START_TIMEOUT_MS);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timeoutHandle);
-    }
-  };
-};
-
-/**
  * A subscriber invoked when the backend MCP server emits
  * `notifications/tools/list_changed`. The proxy layer (and the pool
  * invalidation path) attach subscribers here to fan that signal out to
@@ -319,13 +206,11 @@ export type ListChangedSubscriber = () => Promise<void> | void;
 export interface ConnectedClient {
   client: Client;
   cleanup: () => Promise<void>;
-  onProcessCrash?: (exitCode: number | null, signal: string | null) => void;
   /**
-   * Sibling to `onProcessCrash` for HTTP/SSE backends. Fired when the
-   * SDK transport reports an async drop (`onclose` or `onerror`) that
-   * we did NOT initiate via `cleanup()`. The pool layer wires this to
-   * `invalidateServerConnection` to detect watchtower-driven container
-   * restarts BEFORE the next request hits the dead pool entry.
+   * Fired when the SDK transport reports an async drop (`onclose` or
+   * `onerror`) that we did NOT initiate via `cleanup()`. The pool layer
+   * wires this to `invalidateServerConnection` to detect watchtower-driven
+   * container restarts BEFORE the next request hits the dead pool entry.
    */
   onTransportDrop?: TransportDropCallback;
   /**
@@ -355,8 +240,7 @@ export const transformDockerUrl = (url: string): string => {
 };
 
 /**
- * The guarded outbound fetch for the pooled data plane (SSE and
- * Streamable-HTTP remote backends).
+ * The guarded outbound fetch for the pooled data plane.
  *
  * Before this, the pool dialed remote backends with the raw global fetch: no
  * address-range refusal, no redirect re-validation, no DNS pinning, no
@@ -426,12 +310,12 @@ const createPoolGuardedFetch = (): FetchLike =>
  *
  * Why the stored copy rather than the fetch: the row's headers are the only
  * place these names enter a pooled request, and every request reads them from
- * the object built here (the transport's `requestInit`, and the SSE stream
- * fetch). Dropping them here leaves both legitimate writers exactly as they
- * were, later in the chain: `withVerifiedCaller` for a server named in
- * VERIFIED_CALLER_SERVER_NAMES (it strips again at send time and sets both
- * from the authenticated caller), and the m365 injection, which deletes and
- * mints its user id per hop inside the guard (`InternalOnlyCredentials`).
+ * the object built here (the transport's `requestInit`). Dropping them here
+ * leaves both legitimate writers exactly as they were, later in the chain:
+ * `withVerifiedCaller` for a server named in VERIFIED_CALLER_SERVER_NAMES (it
+ * strips again at send time and sets both from the authenticated caller), and
+ * the m365 injection, which deletes and mints its user id per hop inside the
+ * guard (`InternalOnlyCredentials`).
  *
  * Rows that already store either header are not rewritten; this drop covers
  * them on every connection, and `mcpServers.create`, `.update` and
@@ -444,185 +328,79 @@ const storedHeadersForPool = (
 
 export const createMetaMcpClient = (
   serverParams: ServerParameters,
-): { client: Client | undefined; transport: Transport | undefined } => {
-  let transport: Transport | undefined;
-
-  // Create the appropriate transport based on server type
-  // Default to "STDIO" if type is undefined
-  if (isStdioServerType(serverParams.type)) {
-    // The stdio policy gate (see ./stdio-policy), checked before the child
-    // env is resolved or a transport exists. Every pooled connection is built
-    // here, so this is the backstop for the namespace, reconnect and lazy
-    // paths that never pass through startup's filter. The caller treats the
-    // skip shape as "no connection", like an unsupported type below.
-    if (!stdioServersAllowed()) {
-      warnStdioServerSkipped(serverParams);
-      return { client: undefined, transport: undefined };
-    }
-
-    // Resolve environment variable placeholders
-    const resolvedEnv = serverParams.env
-      ? resolveEnvVariables(serverParams.env)
-      : undefined;
-
-    const stdioParams: StdioServerParameters = {
-      command: serverParams.command || "",
-      args: serverParams.args || undefined,
-      env: resolvedEnv,
-      stderr: "pipe",
-    };
-    transport = new ProcessManagedStdioTransport(stdioParams);
-
-    // Handle stderr stream when set to "pipe"
-    if ((transport as ProcessManagedStdioTransport).stderr) {
-      const stderrStream = (transport as ProcessManagedStdioTransport).stderr;
-
-      // The child's stderr is text no part of this gateway wrote, and a
-      // server routinely prints its own configuration or a failing request
-      // there. Credential-shaped text is replaced before the line reaches the
-      // Live Logs ring, the console logger or `gateway_events`: all three are
-      // fed by `addLog`, so redacting at this one call is what covers them.
-      stderrStream?.on("data", (chunk: Buffer) => {
-        metamcpLogStore.addLog(
-          serverParams.name,
-          "error",
-          redactDiagnosticText(chunk.toString().trim()),
-        );
-      });
-
-      stderrStream?.on("error", (error: Error) => {
-        metamcpLogStore.addLog(
-          serverParams.name,
-          "error",
-          "stderr error",
-          redactDiagnosticText(error.message),
-        );
-      });
-    }
-  } else if (serverParams.type === "SSE" && serverParams.url) {
-    // Transform the URL if TRANSFORM_LOCALHOST_TO_DOCKER_INTERNAL is set to "true"
-    const transformedUrl = transformDockerUrl(serverParams.url);
-
-    // Build headers: start with the stored headers (minus the gateway-set
-    // identity headers, see storedHeadersForPool), then add auth header
-    const headers: Record<string, string> = {
-      ...storedHeadersForPool(serverParams),
-    };
-
-    // Check for authentication - prioritize OAuth tokens, fallback to
-    // bearerToken. The stored bearer is an `enc:v1:` envelope at rest
-    //, so it is decrypted here at the point of use; the
-    // plaintext exists only transiently while the header is built. A row that
-    // cannot be resolved yields no header (fail-closed) rather than a broken
-    // credential.
-    const authToken =
-      serverParams.oauth_tokens?.access_token ||
-      resolveServerBearerToken(serverParams.bearerToken);
-    if (authToken) {
-      headers["Authorization"] = `Bearer ${authToken}`;
-    }
-
-    // Every request this transport makes goes through the guarded, pinned
-    // fetch, not just the initial GET: the SSE POST back-channel targets the
-    // endpoint the REMOTE server advertises in its `endpoint` event, which is
-    // remote-controlled input the pool never sees otherwise. eventSourceInit
-    // .fetch takes precedence over the `fetch` option inside the SDK, so both
-    // are set for the stream GET and the back-channel POSTs to be covered.
-    // `withAssertedActor` stamps each request with the X-MCP-Actor of the
-    // inbound request it serves (the back-channel POST carries the tool call).
-    // For a server named in VERIFIED_CALLER_SERVER_NAMES the verified-caller
-    // wrapper strips any X-Umbrella-User-Id and X-Umbrella-Caller and sets
-    // both from the authenticated caller on tool calls; every other server
-    // gets the guarded fetch itself (its stored copies of both were already
-    // dropped above). See `verified-caller.ts`.
-    const poolFetch = withAssertedActor(
-      getVerifiedCallerFetchForServer(
-        serverParams.name,
-        createPoolGuardedFetch(),
-      ),
-    );
-    transport = new SSEClientTransport(new URL(transformedUrl), {
-      eventSourceInit: {
-        fetch: (url, init) => poolFetch(url, { ...init, headers }),
-      },
-      requestInit: {
-        headers,
-      },
-      fetch: poolFetch,
-    });
-  } else if (serverParams.type === "STREAMABLE_HTTP" && serverParams.url) {
-    // Transform the URL if TRANSFORM_LOCALHOST_TO_DOCKER_INTERNAL is set to "true"
-    const transformedUrl = transformDockerUrl(serverParams.url);
-
-    // Build headers: start with the stored headers (minus the gateway-set
-    // identity headers, see storedHeadersForPool), then add auth header
-    const headers: Record<string, string> = {
-      ...storedHeadersForPool(serverParams),
-    };
-
-    // Check for authentication - prioritize OAuth tokens, fallback to
-    // bearerToken. The stored bearer is an `enc:v1:` envelope at rest
-    //, so it is decrypted here at the point of use; the
-    // plaintext exists only transiently while the header is built. A row that
-    // cannot be resolved yields no header (fail-closed) rather than a broken
-    // credential.
-    const authToken =
-      serverParams.oauth_tokens?.access_token ||
-      resolveServerBearerToken(serverParams.bearerToken);
-    if (authToken) {
-      headers["Authorization"] = `Bearer ${authToken}`;
-    }
-
-    // M365 delegated broker: servers configured for per-user Graph token
-    // injection get the same guarded, pinned fetch with the per-user
-    // credential inside it. The guard strips any connection-level
-    // credential, validates and pins each hop's destination, and only then
-    // mints a token for the request's user, for a request that can execute
-    // backend code, when that destination is internal by address. The
-    // handshake, listings, stream and teardown stay token-free, and the
-    // token never reaches a public, mixed or name-trusted host. Request-
-    // scoped, so it survives pool idle-handoff/cap-reuse without cross-user
-    // token leakage. See `lib/m365/injected-fetch.ts` for the invariant.
-    const injectedFetch = getInjectedFetchForServer(
-      serverParams.name,
-      POOL_GUARD_OPTIONS,
-    );
-    // Every other server: the guarded, pinned outbound fetch (see
-    // createPoolGuardedFetch), covering the transport's own reconnects and
-    // every redirect hop the one-shot connect check cannot reach. Its
-    // stored bearer (above) is the operator's configured credential for
-    // that server and is sent wherever the row points, as before.
-    const guardedFetch = injectedFetch ?? createPoolGuardedFetch();
-
-    // Verified caller: for a server named in VERIFIED_CALLER_SERVER_NAMES,
-    // strip any X-Umbrella-User-Id and X-Umbrella-Caller (a stored row header
-    // included) and set both from the authenticated caller on requests that
-    // can execute a tool.
-    // Every other server gets its fetch back untouched; the row's stored
-    // copies of both were already dropped above. For a named server
-    // `injectedFetch` is always undefined, because a server in both lists is
-    // refused at boot and again here. See `verified-caller.ts`.
-    //
-    // Outermost: the caller-asserted X-MCP-Actor of the inbound request this
-    // request serves, read at send time from the request-scoped binding so a
-    // pooled connection never carries one caller's label on another's call.
-    // See `asserted-actor.ts`.
-    transport = new StreamableHTTPClientTransport(new URL(transformedUrl), {
-      requestInit: {
-        headers,
-      },
-      fetch: withAssertedActor(
-        getVerifiedCallerFetchForServer(serverParams.name, guardedFetch),
-      ),
-    });
-  } else {
-    metamcpLogStore.addLog(
-      serverParams.name,
-      "error",
-      `Unsupported server type: ${serverParams.type}`,
-    );
+): {
+  client: Client | undefined;
+  transport: StreamableHTTPClientTransport | undefined;
+} => {
+  if (!serverParams.url) {
+    metamcpLogStore.addLog(serverParams.name, "error", "The server has no URL");
     return { client: undefined, transport: undefined };
   }
+
+  // Transform the URL if TRANSFORM_LOCALHOST_TO_DOCKER_INTERNAL is set to
+  // "true"
+  const transformedUrl = transformDockerUrl(serverParams.url);
+
+  // Build headers: start with the stored headers (minus the gateway-set
+  // identity headers, see storedHeadersForPool), then add auth header
+  const headers: Record<string, string> = {
+    ...storedHeadersForPool(serverParams),
+  };
+
+  // Check for authentication - prioritize OAuth tokens, fallback to
+  // bearerToken. The stored bearer is an `enc:v1:` envelope at rest, so it is
+  // decrypted here at the point of use; the plaintext exists only transiently
+  // while the header is built. A row that cannot be resolved yields no header
+  // (fail-closed) rather than a broken credential.
+  const authToken =
+    serverParams.oauth_tokens?.access_token ||
+    resolveServerBearerToken(serverParams.bearerToken);
+  if (authToken) {
+    headers["Authorization"] = `Bearer ${authToken}`;
+  }
+
+  // M365 delegated broker: servers configured for per-user Graph token
+  // injection get the same guarded, pinned fetch with the per-user
+  // credential inside it. The guard strips any connection-level
+  // credential, validates and pins each hop's destination, and only then
+  // mints a token for the request's user, for a request that can execute
+  // backend code, when that destination is internal by address. The
+  // handshake, listings, stream and teardown stay token-free, and the
+  // token never reaches a public, mixed or name-trusted host. Request-
+  // scoped, so it survives pool idle-handoff/cap-reuse without cross-user
+  // token leakage. See `lib/m365/injected-fetch.ts` for the invariant.
+  const injectedFetch = getInjectedFetchForServer(
+    serverParams.name,
+    POOL_GUARD_OPTIONS,
+  );
+  // Every other server: the guarded, pinned outbound fetch (see
+  // createPoolGuardedFetch), covering the transport's own reconnects and
+  // every redirect hop the one-shot connect check cannot reach. Its
+  // stored bearer (above) is the operator's configured credential for
+  // that server and is sent wherever the row points, as before.
+  const guardedFetch = injectedFetch ?? createPoolGuardedFetch();
+
+  // Verified caller: for a server named in VERIFIED_CALLER_SERVER_NAMES,
+  // strip any X-Umbrella-User-Id and X-Umbrella-Caller (a stored row header
+  // included) and set both from the authenticated caller on requests that
+  // can execute a tool.
+  // Every other server gets its fetch back untouched; the row's stored
+  // copies of both were already dropped above. For a named server
+  // `injectedFetch` is always undefined, because a server in both lists is
+  // refused at boot and again here. See `verified-caller.ts`.
+  //
+  // Outermost: the caller-asserted X-MCP-Actor of the inbound request this
+  // request serves, read at send time from the request-scoped binding so a
+  // pooled connection never carries one caller's label on another's call.
+  // See `asserted-actor.ts`.
+  const transport = new StreamableHTTPClientTransport(new URL(transformedUrl), {
+    requestInit: {
+      headers,
+    },
+    fetch: withAssertedActor(
+      getVerifiedCallerFetchForServer(serverParams.name, guardedFetch),
+    ),
+  });
 
   const client = new Client(
     {
@@ -665,9 +443,9 @@ export interface ConnectMetaMcpClientDeps {
    * Called after EVERY failed connect attempt (a retried connect reports each
    * one, so the last call is the reason the connect gave up), with a short
    * reason for the servers page's "last connect failed" indicator. The reason
-   * is fixed text, a code, or the unwrapped network leaf (`describeConnectError`
-   * or the STDIO errno): never a response body, header or request. The pool
-   * scrubs it again before keeping it. A deps hook for the same reason as
+   * is fixed text, a code, or the unwrapped network leaf
+   * (`describeConnectError`): never a response body, header or request. The
+   * pool scrubs it again before keeping it. A deps hook for the same reason as
    * `onBackendAuthRejected`: the tests that mock this function keep their
    * signature.
    */
@@ -718,17 +496,28 @@ const NON_RETRYABLE_M365_BROKER_CODES: ReadonlySet<M365BrokerErrorCode> =
     ),
   );
 
+/** The connect attempts allowed when the setting cannot be read. */
+const FALLBACK_MAX_ATTEMPTS = 3;
+
+const connectMaxAttempts = async (): Promise<number> => {
+  try {
+    return await configService.getMcpMaxAttempts();
+  } catch (error) {
+    logger.warn(
+      "Failed to get MCP max attempts from config, using fallback:",
+      describeDbError(error),
+    );
+    return FALLBACK_MAX_ATTEMPTS;
+  }
+};
+
 export const connectMetaMcpClient = async (
   serverParams: ServerParameters,
-  onProcessCrash?: (exitCode: number | null, signal: string | null) => void,
   onTransportDrop?: TransportDropCallback,
   deps: ConnectMetaMcpClientDeps = {},
 ): Promise<ConnectedClient | undefined> => {
   const createClient = deps.createClient ?? createMetaMcpClient;
-  // Get max attempts from server error tracker instead of hardcoding
-  const maxAttempts = await serverErrorTracker.getServerMaxAttempts(
-    serverParams.uuid,
-  );
+  const maxAttempts = await connectMaxAttempts();
   let count = 0;
   let retry = true;
 
@@ -737,7 +526,7 @@ export const connectMetaMcpClient = async (
   );
 
   while (retry) {
-    let transport: Transport | undefined;
+    let transport: StreamableHTTPClientTransport | undefined;
     let client: Client | undefined;
     // Hoisted to loop scope (was declared inside the try) so the catch
     // block can set it before its cleanup `transport.close()` — that
@@ -755,17 +544,6 @@ export const connectMetaMcpClient = async (
     let announcedPostRefusal = false;
 
     try {
-      // Check if server is already in error state before attempting connection
-      const isInErrorState = await serverErrorTracker.isServerInErrorState(
-        serverParams.uuid,
-      );
-      if (isInErrorState) {
-        logger.info(
-          `Server ${serverParams.name} (${serverParams.uuid}) is already in ERROR state, skipping connection attempt`,
-        );
-        return undefined;
-      }
-
       // Create fresh client and transport for each attempt
       const result = createClient(serverParams);
       client = result.client;
@@ -775,35 +553,10 @@ export const connectMetaMcpClient = async (
         return undefined;
       }
 
-      // Set up process crash detection for STDIO transports BEFORE connecting
-      if (transport instanceof ProcessManagedStdioTransport) {
-        logger.info(
-          `Setting up crash handler for server ${serverParams.name} (${serverParams.uuid})`,
-        );
-        transport.onprocesscrash = (exitCode, signal) => {
-          logger.info(
-            `Process crashed for server ${serverParams.name} (${serverParams.uuid}): code=${exitCode}, signal=${signal}`,
-          );
-
-          // Notify the pool about the crash
-          if (onProcessCrash) {
-            logger.info(
-              `Calling onProcessCrash callback for server ${serverParams.name} (${serverParams.uuid})`,
-            );
-            onProcessCrash(exitCode, signal);
-          } else {
-            logger.info(
-              `No onProcessCrash callback provided for server ${serverParams.name} (${serverParams.uuid})`,
-            );
-          }
-        };
-      }
-
-      // HTTP/SSE parity with STDIO's `onprocesscrash`: wire `onclose` +
-      // `onerror` on the SDK Transport so we detect watchtower-driven
-      // backend restarts BEFORE the next request trips PR #13/#16's
-      // recovery cascade. Idle pool entries that sit dead because no
-      // request hit them are the failure mode this closes.
+      // Wire `onclose` + `onerror` on the SDK transport so we detect
+      // watchtower-driven backend restarts BEFORE the next request trips PR
+      // #13/#16's recovery cascade. Idle pool entries that sit dead because
+      // no request hit them are the failure mode this closes.
       //
       // Two guards keep these handlers from firing spurious "backend
       // drop" noise:
@@ -817,157 +570,149 @@ export const connectMetaMcpClient = async (
       //     connect-attempt log in the catch (with the unwrapped cause).
       //     Firing the drop path here would double-log it and invalidate
       //     a pool entry that doesn't exist yet.
-      const isHttpTransport =
-        transport instanceof SSEClientTransport ||
-        transport instanceof StreamableHTTPClientTransport;
-      if (isHttpTransport) {
-        const previousOnClose = transport.onclose;
-        transport.onclose = () => {
-          // Chain to any SDK-internal handler first so the SDK can do
-          // its own bookkeeping (Client.connect() may register one).
-          try {
-            previousOnClose?.();
-          } catch (chainError) {
-            logger.warn(
-              `Chained onclose handler threw for server ${serverParams.name} (${serverParams.uuid}):`,
-              chainError,
-            );
-          }
-          if (closing || connectedAt === undefined) {
-            return;
-          }
-          const age = formatConnectionAge(connectedAt);
-          logger.info(
-            `Transport closed unexpectedly for server ${serverParams.name} (${serverParams.uuid}) — ${age}`,
-          );
-          metamcpLogStore.record({
-            category: "connection",
-            serverName: serverParams.name,
-            serverUuid: serverParams.uuid,
-            level: "warn",
-            message: `Transport closed unexpectedly (backend drop, ${age})`,
-          });
-          if (onTransportDrop) {
-            try {
-              onTransportDrop("close");
-            } catch (cbError) {
-              logger.warn(
-                `onTransportDrop(close) threw for server ${serverParams.name} (${serverParams.uuid}):`,
-                cbError,
-              );
-            }
-          }
-        };
-
-        const previousOnError = transport.onerror;
-        transport.onerror = (transportError: Error) => {
-          try {
-            previousOnError?.(transportError);
-          } catch (chainError) {
-            logger.warn(
-              `Chained onerror handler threw for server ${serverParams.name} (${serverParams.uuid}):`,
-              chainError,
-            );
-          }
-          if (closing || connectedAt === undefined) {
-            return;
-          }
-          // A typed M365 broker refusal is the answer to ONE request (the
-          // injected fetch throws it before any byte leaves, for a tools/call
-          // whose user has no usable grant), not a fault of the backend. The
-          // SDK still reports every failed send here (`send()`,
-          // `terminateSession()` and the GET stream all call `onerror` and
-          // then rethrow), so without this return a refusal ran the whole
-          // drop path below: a WARN, `onTransportDrop`, invalidation of every
-          // session's pooled connection for the server and a list_changed
-          // fan-out, all because one user had not enrolled. The caller still
-          // gets the typed error, so the proxy answers the consumer with the
-          // enrollment prompt and logs the one refusal line. A genuine drop
-          // (a plain "terminated", ECONNREFUSED, a 5xx, "Connection closed")
-          // is not a broker error and falls through unchanged.
-          if (isM365BrokerError(transportError)) {
-            if (isPerUserBrokerError(transportError)) {
-              // The user's own enrollment state; the proxy's refusal line is
-              // the single INFO signal for it.
-              logger.debug(
-                `M365 broker refused a request for server ${serverParams.name} (${serverParams.uuid}) (${transportError.code}); the user's own enrollment state, not a backend drop`,
-              );
-            } else {
-              // not_configured / mint_failed: an operator-actionable fault.
-              logger.warn(
-                `M365 broker refused a request (${transportError.code}); not a backend drop. Server ${serverParams.name} (${serverParams.uuid}):`,
-                transportError,
-              );
-            }
-            return;
-          }
-          // The backend answered one POST with HTTP 401 or 403 over a
-          // connection that is alive. Like the broker refusal above, that is
-          // an answer to one request, not a drop: the backend can refuse one
-          // caller per call (it sees the verified caller on each request),
-          // and running the drop path invalidated every session's pooled
-          // connection for the server and re-notified every consumer because
-          // of it. The caller still gets the error. Only the POST shapes
-          // qualify: a refused stream (an SseError, or "Failed to open SSE
-          // stream") means the channel is dead and keeps the drop path. A
-          // sustained refusal still converges: the active health ping gets the
-          // same answer, counts failures and invalidates, and the next
-          // connect then names the credentials rejection.
-          const authRejection = classifyBackendAuthRejection(transportError);
-          if (authRejection?.via === "post") {
-            // Fixed text and status only; the body is the backend's text.
-            const refusalText = `A request to the backend was answered with HTTP ${authRejection.status}; the connection is alive, so it stays pooled`;
-            if (!announcedPostRefusal) {
-              announcedPostRefusal = true;
-              metamcpLogStore.record({
-                category: "connection",
-                serverName: serverParams.name,
-                serverUuid: serverParams.uuid,
-                level: "warn",
-                message: refusalText,
-              });
-            } else {
-              logger.debug(
-                `${refusalText}. Server ${serverParams.name} (${serverParams.uuid})`,
-              );
-            }
-            return;
-          }
-          const age = formatConnectionAge(connectedAt);
-          const detail = authRejection
-            ? describeBackendAuthRejection(authRejection.status, "request")
-            : describeConnectError(transportError);
-          // A refused stream still drops, but its backend response body must
-          // reach neither the event nor the pool callback, which logs it too.
-          const dropError = authRejection ? new Error(detail) : transportError;
+      const previousOnClose = transport.onclose;
+      transport.onclose = () => {
+        // Chain to any SDK-internal handler first so the SDK can do
+        // its own bookkeeping (Client.connect() may register one).
+        try {
+          previousOnClose?.();
+        } catch (chainError) {
           logger.warn(
-            `Transport error for server ${serverParams.name} (${serverParams.uuid}): ${detail} (${age})`,
-            ...(authRejection ? [] : [transportError]),
+            `Chained onclose handler threw for server ${serverParams.name} (${serverParams.uuid}):`,
+            chainError,
           );
-          metamcpLogStore.record({
-            category: "connection",
-            serverName: serverParams.name,
-            serverUuid: serverParams.uuid,
-            level: "warn",
-            message: `Transport error (backend drop, ${detail}, ${age})`,
-            ...(authRejection ? {} : { error: transportError }),
-          });
-          if (onTransportDrop) {
-            try {
-              onTransportDrop("error", dropError);
-            } catch (cbError) {
-              logger.warn(
-                `onTransportDrop(error) threw for server ${serverParams.name} (${serverParams.uuid}):`,
-                cbError,
-              );
-            }
+        }
+        if (closing || connectedAt === undefined) {
+          return;
+        }
+        const age = formatConnectionAge(connectedAt);
+        logger.info(
+          `Transport closed unexpectedly for server ${serverParams.name} (${serverParams.uuid}) — ${age}`,
+        );
+        metamcpLogStore.record({
+          category: "connection",
+          serverName: serverParams.name,
+          serverUuid: serverParams.uuid,
+          level: "warn",
+          message: `Transport closed unexpectedly (backend drop, ${age})`,
+        });
+        if (onTransportDrop) {
+          try {
+            onTransportDrop("close");
+          } catch (cbError) {
+            logger.warn(
+              `onTransportDrop(close) threw for server ${serverParams.name} (${serverParams.uuid}):`,
+              cbError,
+            );
           }
-        };
-      }
+        }
+      };
 
-      // Only start is bounded here: it has no SDK timeout of its own (see
-      // TRANSPORT_START_TIMEOUT_MS). A timeout lands in the catch below.
-      boundTransportStart(transport, serverParams);
+      const previousOnError = transport.onerror;
+      transport.onerror = (transportError: Error) => {
+        try {
+          previousOnError?.(transportError);
+        } catch (chainError) {
+          logger.warn(
+            `Chained onerror handler threw for server ${serverParams.name} (${serverParams.uuid}):`,
+            chainError,
+          );
+        }
+        if (closing || connectedAt === undefined) {
+          return;
+        }
+        // A typed M365 broker refusal is the answer to ONE request (the
+        // injected fetch throws it before any byte leaves, for a tools/call
+        // whose user has no usable grant), not a fault of the backend. The
+        // SDK still reports every failed send here (`send()`,
+        // `terminateSession()` and the GET stream all call `onerror` and
+        // then rethrow), so without this return a refusal ran the whole
+        // drop path below: a WARN, `onTransportDrop`, invalidation of every
+        // session's pooled connection for the server and a list_changed
+        // fan-out, all because one user had not enrolled. The caller still
+        // gets the typed error, so the proxy answers the consumer with the
+        // enrollment prompt and logs the one refusal line. A genuine drop
+        // (a plain "terminated", ECONNREFUSED, a 5xx, "Connection closed")
+        // is not a broker error and falls through unchanged.
+        if (isM365BrokerError(transportError)) {
+          if (isPerUserBrokerError(transportError)) {
+            // The user's own enrollment state; the proxy's refusal line is
+            // the single INFO signal for it.
+            logger.debug(
+              `M365 broker refused a request for server ${serverParams.name} (${serverParams.uuid}) (${transportError.code}); the user's own enrollment state, not a backend drop`,
+            );
+          } else {
+            // not_configured / mint_failed: an operator-actionable fault.
+            logger.warn(
+              `M365 broker refused a request (${transportError.code}); not a backend drop. Server ${serverParams.name} (${serverParams.uuid}):`,
+              transportError,
+            );
+          }
+          return;
+        }
+        // The backend answered one POST with HTTP 401 or 403 over a
+        // connection that is alive. Like the broker refusal above, that is
+        // an answer to one request, not a drop: the backend can refuse one
+        // caller per call (it sees the verified caller on each request),
+        // and running the drop path invalidated every session's pooled
+        // connection for the server and re-notified every consumer because
+        // of it. The caller still gets the error. Only the POST shapes
+        // qualify: a refused stream ("Failed to open SSE stream") means the
+        // channel is dead and keeps the drop path. A sustained refusal still
+        // converges: the active health ping gets the same answer, counts
+        // failures and invalidates, and the next connect then names the
+        // credentials rejection.
+        const authRejection = classifyBackendAuthRejection(transportError);
+        if (authRejection?.via === "post") {
+          // Fixed text and status only; the body is the backend's text.
+          const refusalText = `A request to the backend was answered with HTTP ${authRejection.status}; the connection is alive, so it stays pooled`;
+          if (!announcedPostRefusal) {
+            announcedPostRefusal = true;
+            metamcpLogStore.record({
+              category: "connection",
+              serverName: serverParams.name,
+              serverUuid: serverParams.uuid,
+              level: "warn",
+              message: refusalText,
+            });
+          } else {
+            logger.debug(
+              `${refusalText}. Server ${serverParams.name} (${serverParams.uuid})`,
+            );
+          }
+          return;
+        }
+        const age = formatConnectionAge(connectedAt);
+        const detail = authRejection
+          ? describeBackendAuthRejection(authRejection.status, "request")
+          : describeConnectError(transportError);
+        // A refused stream still drops, but its backend response body must
+        // reach neither the event nor the pool callback, which logs it too.
+        const dropError = authRejection ? new Error(detail) : transportError;
+        logger.warn(
+          `Transport error for server ${serverParams.name} (${serverParams.uuid}): ${detail} (${age})`,
+          ...(authRejection ? [] : [transportError]),
+        );
+        metamcpLogStore.record({
+          category: "connection",
+          serverName: serverParams.name,
+          serverUuid: serverParams.uuid,
+          level: "warn",
+          message: `Transport error (backend drop, ${detail}, ${age})`,
+          ...(authRejection ? {} : { error: transportError }),
+        });
+        if (onTransportDrop) {
+          try {
+            onTransportDrop("error", dropError);
+          } catch (cbError) {
+            logger.warn(
+              `onTransportDrop(error) threw for server ${serverParams.name} (${serverParams.uuid}):`,
+              cbError,
+            );
+          }
+        }
+      };
+
       await client.connect(transport);
       // Handshake complete — from here a transport close/error is a real
       // drop of an established connection, not a connect-time failure.
@@ -1033,16 +778,6 @@ export const connectMetaMcpClient = async (
           await terminateBackendSession(capturedTransport, serverParams);
           await capturedTransport.close();
           await capturedClient.close();
-        },
-        onProcessCrash: (exitCode, signal) => {
-          logger.warn(
-            `Process crash detected for server ${serverParams.name} (${serverParams.uuid}): code=${exitCode}, signal=${signal}`,
-          );
-
-          // Notify the pool about the crash
-          if (onProcessCrash) {
-            onProcessCrash(exitCode, signal);
-          }
         },
         onTransportDrop: (reason, dropError) => {
           logger.warn(
@@ -1150,30 +885,15 @@ export const connectMetaMcpClient = async (
           );
         }
       } else {
-        const errno =
-          transport instanceof ProcessManagedStdioTransport &&
-          error instanceof Error
-            ? (error as NodeJS.ErrnoException)
-            : undefined;
-        const syscall = errno?.syscall;
-        const spawnFailed =
-          syscall === "spawn" || syscall?.startsWith("spawn ");
-        // Node's spawn error prints the command in its message and the args
-        // on the error object. The server identity and errno are enough here.
-        // For other failures, unwrap the actionable network cause as before.
-        const detail = spawnFailed
-          ? `STDIO launch failed (${errno?.code ?? "unknown errno"})`
-          : describeConnectError(error);
-        failureReason = spawnFailed
-          ? detail
-          : connectFailureReasonOf(error, detail);
+        const detail = describeConnectError(error);
+        failureReason = connectFailureReasonOf(error, detail);
         metamcpLogStore.record({
           category: "connection",
           serverName: serverParams.name,
           serverUuid: serverParams.uuid,
           level: "error",
           message: `Connect attempt ${count + 1}/${maxAttempts} failed — ${detail}`,
-          ...(spawnFailed ? {} : { error }),
+          error,
         });
       }
 
@@ -1186,8 +906,7 @@ export const connectMetaMcpClient = async (
         );
       }
 
-      // CRITICAL FIX: Clean up transport/process on connection failure
-      // This prevents orphaned processes from accumulating
+      // Close the failed attempt's transport and client
       if (transport) {
         try {
           await transport.close();
@@ -1213,9 +932,7 @@ export const connectMetaMcpClient = async (
       // exactly as it does for any failed connect (unchanged contract);
       // the latched enrollment prompt is what reaches the consumer. A
       // credentials rejection stops here too, before the attempt counter and
-      // the backoff sleep. It never touches the error tracker: no ERROR
-      // status, no crash count, so the sticky breaker and its half-open probe
-      // cannot start flapping on a backend that simply refuses our key.
+      // the backoff sleep.
       if (nonRetryableBroker || authRejection) {
         return undefined;
       }

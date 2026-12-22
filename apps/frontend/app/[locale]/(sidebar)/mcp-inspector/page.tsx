@@ -155,17 +155,14 @@ function McpInspectorContent() {
   // Notification management functions using useMemoizedFn. The history is
   // capped by count and bytes (lib/inspector/notification-history), so a server
   // that notifies without pause cannot grow the tab without limit.
-  const addNotification = useMemoizedFn(
-    (notification: Notification, type: "notification" | "stderr") => {
-      const entry = {
-        id: `${Date.now()}-${Math.random()}`,
-        notification,
-        timestamp: new Date(),
-        type,
-      };
-      setNotificationHistory((prev) => appendNotification(prev, entry));
-    },
-  );
+  const onNotification = useMemoizedFn((notification: Notification) => {
+    const entry = {
+      id: `${Date.now()}-${Math.random()}`,
+      notification,
+      timestamp: new Date(),
+    };
+    setNotificationHistory((prev) => appendNotification(prev, entry));
+  });
 
   const clearNotifications = useMemoizedFn(() => {
     setNotificationHistory(EMPTY_NOTIFICATION_HISTORY);
@@ -173,15 +170,6 @@ function McpInspectorContent() {
 
   const removeNotification = useMemoizedFn((id: string) => {
     setNotificationHistory((prev) => removeNotificationFromHistory(prev, id));
-  });
-
-  // Memoized notification callbacks for useConnection
-  const onNotification = useMemoizedFn((notification: Notification) => {
-    addNotification(notification, "notification");
-  });
-
-  const onStdErrNotification = useMemoizedFn((notification: Notification) => {
-    addNotification(notification, "stderr");
   });
 
   // MCP Connection setup - only enable when the target is resolved and the
@@ -193,19 +181,21 @@ function McpInspectorContent() {
   const connection = useConnection({
     ...connectionOptions,
     onNotification,
-    onStdErrNotification,
     captureTraffic: true,
     enabled: targetEnabled && !listsLoading,
   });
+  // The only server target that is not connected to (see
+  // inspectorConnectionOptions): its connection type is not supported any more.
+  const unsupportedServer = target.kind === "server" && !targetEnabled;
 
   // Reconnect only when the target, or a setting its connection uses,
   // changes. The list queries return a new array whenever ANY row in the list
   // changes (another server's status, an edit, an add, a delete; the cache
   // keeps an unchanged row's object, so a server target is new only when its
   // own row changes). An effect that depends on the arrays therefore tears
-  // down and re-spawns a healthy connection, and wipes the notification and
-  // stderr panel, on every unrelated update. The key is a string, so React
-  // compares it by value; see lib/inspector-connection-key.ts (servers) and
+  // down and re-spawns a healthy connection, and wipes the notification panel,
+  // on every unrelated update. The key is a string, so React compares it by
+  // value; see lib/inspector-connection-key.ts (servers) and
   // lib/inspector/inspector-target.ts (gateway targets) for what it holds.
   const connectionKey = buildInspectorTargetKey(
     target,
@@ -217,7 +207,8 @@ function McpInspectorContent() {
     // Clear notifications when switching targets or changing their settings
     clearNotifications();
 
-    if (!connection || target.kind === "none" || listsLoading) {
+    // The hook is disabled for these, and ends a connection it still holds.
+    if (!connection || !targetEnabled || listsLoading) {
       return;
     }
 
@@ -443,7 +434,9 @@ function McpInspectorContent() {
                 size="sm"
                 onClick={handleConnectionToggle}
                 disabled={
-                  connection.connectionStatus === "connecting" || listsLoading
+                  connection.connectionStatus === "connecting" ||
+                  listsLoading ||
+                  unsupportedServer
                 }
               >
                 {connection.connectionStatus === "connected"
@@ -509,7 +502,11 @@ function McpInspectorContent() {
 
       {/* Inspector Content */}
       <div className="rounded-lg border p-6">
-        {target.kind !== "none" ? (
+        {unsupportedServer ? (
+          <p className="py-12 text-center text-sm text-muted-foreground">
+            {t("mcp-servers:unsupportedType.detail")}
+          </p>
+        ) : target.kind !== "none" ? (
           connection.connectionStatus === "connected" ? (
             <Inspector
               mcpServerUuid={connectionOptions.mcpServerUuid}

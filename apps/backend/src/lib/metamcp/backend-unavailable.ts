@@ -33,8 +33,9 @@ export const BACKEND_UNAVAILABLE = "backend_unavailable" as const;
 
 /**
  * Why the mounted server could not be used:
- *   - `error_gated`: the server's error gate is set (repeated crashes), so
- *     the pool does not connect to it until the gate is reset.
+ *   - `unsupported_connection_type`: the server is stored as STDIO or SSE,
+ *     which the gateway no longer connects, until an administrator switches it
+ *     to Streamable HTTP or removes it.
  *   - `no_session`: the pool returned no session even after the bounded
  *     warm-up (a connect failing or backing off, a connection cap, or a
  *     reconnect or teardown in flight; the pool does not say which).
@@ -43,10 +44,10 @@ export const BACKEND_UNAVAILABLE = "backend_unavailable" as const;
  *   - `routing_lookup_failed`: the gateway could not read the namespace's
  *     servers, so it could not tell an unknown name from an unavailable one,
  *     or its read of the routable servers missed one that is mounted under
- *     the prefix, active and not gated (a failed or racing read).
+ *     the prefix, active and of the supported type (a failed or racing read).
  */
 export type BackendUnavailableReason =
-  | "error_gated"
+  | "unsupported_connection_type"
   | "no_session"
   | "tool_lookup_failed"
   | "routing_lookup_failed";

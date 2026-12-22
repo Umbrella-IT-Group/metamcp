@@ -292,9 +292,6 @@ const ACTION_CLASSES: Readonly<
   "endpoint.delete": "destroy",
   "namespace.delete": "destroy",
   "mcpserver.delete": "destroy",
-  // Clearing a server's ERROR status lets the gateway connect to it again;
-  // it grants no caller anything.
-  "mcpserver.errors.reset": "change",
   // The caller compares the effective policies under the config and key
   // locks. Any newly admitted address is new access, even within the mint's
   // prefix bound. Missing evidence cannot grant the less restrictive class.

@@ -12,17 +12,11 @@ import type { ServerDetailLevel } from "@repo/trpc";
  * omission.
  */
 export interface StoredServerConnection {
-  command: string | null;
-  args: string[] | null | undefined;
-  env: Record<string, string> | null | undefined;
   url: string | null;
   headers: Record<string, string> | null | undefined;
 }
 
 export interface ServerConnectionView {
-  command: string | null;
-  args: string[];
-  env: Record<string, string>;
   url: string | null;
   headers: Record<string, string>;
 }
@@ -41,26 +35,14 @@ export function serverConnectionView(
   detail: ServerDetailLevel,
 ): ServerConnectionView {
   if (detail === "full") {
-    return {
-      command: server.command,
-      args: server.args ?? [],
-      env: server.env ?? {},
-      url: server.url,
-      headers: server.headers ?? {},
-    };
+    return { url: server.url, headers: server.headers ?? {} };
   }
   if (detail === "names_only") {
     // The schema's own empty and null values, never a sentinel string: a
     // client parses the reply unchanged and renders nothing fake. The names
     // stay because they say what is configured. The URL goes whole: a path,
     // a query or a fragment can carry a credential as well as userinfo.
-    return {
-      command: null,
-      args: [],
-      env: withheldValues(server.env),
-      url: null,
-      headers: withheldValues(server.headers),
-    };
+    return { url: null, headers: withheldValues(server.headers) };
   }
-  return { command: null, args: [], env: {}, url: null, headers: {} };
+  return { url: null, headers: {} };
 }

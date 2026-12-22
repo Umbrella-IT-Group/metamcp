@@ -321,7 +321,6 @@ describe("route and request classification", () => {
     ["/ep/message", "other"],
     ["/ep/api/openapi.json", "api"],
     ["/ep/api/some_tool", "api"],
-    ["/ep/admin/reset-errors", "admin"],
     ["/ep", "other"],
     ["/", "other"],
     ["/ep/unknown", "other"],
@@ -744,7 +743,7 @@ describe("logOriginPolicyBootState", () => {
 /**
  * The boot line is worth nothing if the boot never prints it. `index.ts` starts
  * the server at import, so the wiring is pinned against its source, the
- * technique `stdio-policy.test.ts` uses.
+ * technique `admin-converge.test.ts` uses.
  */
 describe("boot wiring", () => {
   const INDEX = readFileSync(

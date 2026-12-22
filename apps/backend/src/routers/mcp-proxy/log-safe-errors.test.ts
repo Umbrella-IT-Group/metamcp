@@ -50,8 +50,8 @@ const EXPECTED_BODY = {
   message: "MCP proxy request failed. Check the gateway logs for details.",
 };
 
-function databaseError(connectionRefused = false): DrizzleQueryError {
-  const error = new DrizzleQueryError(
+function databaseError(): DrizzleQueryError {
+  return new DrizzleQueryError(
     QUERY,
     [SECRET],
     Object.assign(new Error(`rejected value ${SECRET}`), {
@@ -60,10 +60,6 @@ function databaseError(connectionRefused = false): DrizzleQueryError {
       detail: `Failing row contains (${SECRET})`,
     }),
   );
-  // Also exercise the legacy /sse connection-refused branch, which used to
-  // bypass the outer catch and return the error object directly.
-  if (connectionRefused) Object.assign(error, { code: "ECONNREFUSED" });
-  return error;
 }
 
 let httpServer: HttpServer;
@@ -115,27 +111,18 @@ async function expectSafeFailure(response: Response): Promise<void> {
 }
 
 describe("Inspector proxy error responses", () => {
-  it.each([
-    ["POST", "/mcp", false],
-    ["GET", "/stdio", false],
-    ["GET", "/sse", false],
-    ["GET", "/sse", true],
-  ] as const)(
-    "%s /server%s keeps database values out of the body and log (connection refused: %s)",
-    async (method, path, connectionRefused) => {
-      vi.mocked(mcpServersRepository.findAllAccessibleToUser).mockRejectedValue(
-        databaseError(connectionRefused),
-      );
-      const query = new URLSearchParams({
-        transportType: "STREAMABLE_HTTP",
-        url: "https://upstream.example.test/mcp",
-      });
+  it("POST /server/mcp keeps database values out of the body and log", async () => {
+    vi.mocked(mcpServersRepository.findAllAccessibleToUser).mockRejectedValue(
+      databaseError(),
+    );
+    const query = new URLSearchParams({
+      url: "https://upstream.example.test/mcp",
+    });
 
-      await expectSafeFailure(
-        await fetch(`${baseUrl}/server${path}?${query}`, { method }),
-      );
-    },
-  );
+    await expectSafeFailure(
+      await fetch(`${baseUrl}/server/mcp?${query}`, { method: "POST" }),
+    );
+  });
 
   it("answers a namespace setup failure without database values in the body or log", async () => {
     vi.mocked(createServer).mockRejectedValue(databaseError());

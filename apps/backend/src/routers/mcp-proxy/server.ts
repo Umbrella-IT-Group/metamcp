@@ -1,23 +1,13 @@
 import { randomUUID } from "node:crypto";
 
-import {
-  SSEClientTransport,
-  SseError,
-} from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   FetchLike,
   Transport,
 } from "@modelcontextprotocol/sdk/shared/transport.js";
-import {
-  DatabaseMcpServer,
-  McpServerErrorStatusEnum,
-  McpServerTypeEnum,
-} from "@repo/zod-types";
+import { DatabaseMcpServer, isSupportedMcpServerType } from "@repo/zod-types";
 import express from "express";
-import { findActualExecutable } from "spawn-rx";
 import { z } from "zod";
 
 import { describeDbError } from "@/lib/db-error-summary";
@@ -61,24 +51,13 @@ import {
   MCP_REQUEST_BODY_LIMIT_BYTES,
   refuseDeclaredOversize,
 } from "../../lib/metamcp/mcp-request-body-limit";
-import { mcpServerPool } from "../../lib/metamcp/mcp-server-pool";
 import { resolveServerBearerToken } from "../../lib/metamcp/server-bearer-crypto";
-import {
-  assertStdioServersAllowed,
-  STDIO_SERVERS_DISABLED_MESSAGE,
-  StdioServersDisabledError,
-} from "../../lib/metamcp/stdio-policy";
-import {
-  getDefaultEnvironment,
-  resolveEnvVariables,
-} from "../../lib/metamcp/utils";
 import {
   isVerifiedCallerHeaderName,
   VERIFIED_CALLER_HEADER,
   VERIFIED_CALLER_IDENTITY_HEADER,
   withoutVerifiedCallerHeader,
 } from "../../lib/metamcp/verified-caller";
-import { ProcessManagedStdioTransport } from "../../lib/stdio-transport/process-managed-transport";
 
 // `x-mcp-actor` is best-effort, client-asserted attribution: it names who an
 // action is on behalf of so backend MCPs (shell-broker, ninja, inventory) can
@@ -87,93 +66,12 @@ import { ProcessManagedStdioTransport } from "../../lib/stdio-transport/process-
 // security identity stays the endpoint API-key auth, and for shell-broker the
 // CF-Access-verified approver — so forwarding a caller-set value is safe.
 // Lowercase because Node lowercases incoming header names.
-const SSE_HEADERS_PASSTHROUGH = ["authorization", "x-mcp-actor"];
-const STREAMABLE_HTTP_HEADERS_PASSTHROUGH = [
+const HEADERS_PASSTHROUGH = [
   "authorization",
   "mcp-session-id",
   "last-event-id",
   "x-mcp-actor",
 ];
-
-const defaultEnvironment = {
-  ...getDefaultEnvironment(),
-};
-
-// Cooldown mechanism for failed STDIO commands
-const STDIO_COOLDOWN_DURATION = 10000; // 10 seconds
-const stdioCommandCooldowns = new Map<string, number>();
-
-// Function to create a key for STDIO commands
-const createStdioKey = (
-  command: string,
-  args: string[],
-  env: Record<string, string>,
-) => {
-  return `${command}:${args.join(",")}:${JSON.stringify(env)}`;
-};
-
-// Function to check if a STDIO command is in cooldown
-const isStdioInCooldown = (
-  command: string,
-  args: string[],
-  env: Record<string, string>,
-): boolean => {
-  const key = createStdioKey(command, args, env);
-  const cooldownEnd = stdioCommandCooldowns.get(key);
-  if (cooldownEnd && Date.now() < cooldownEnd) {
-    return true;
-  }
-  if (cooldownEnd && Date.now() >= cooldownEnd) {
-    stdioCommandCooldowns.delete(key);
-  }
-  return false;
-};
-
-// Function to set a STDIO command in cooldown
-const setStdioCooldown = (
-  command: string,
-  args: string[],
-  env: Record<string, string>,
-) => {
-  const key = createStdioKey(command, args, env);
-  stdioCommandCooldowns.set(key, Date.now() + STDIO_COOLDOWN_DURATION);
-};
-
-/**
- * How a STDIO launch-failure or cooldown log line names its server: the row's
- * name (quoted, because an admin wrote it) and uuid. Never the command line:
- * arguments often carry a path, a token or a flag value, and the name and uuid
- * say which row to look at.
- */
-const stdioServerLabel = (params: StdioSpawnParams): string =>
-  `server=${JSON.stringify(params.serverName)} (${params.serverUuid})`;
-
-/** The cooldown a failed STDIO launch sets, as the lines below state it. */
-const STDIO_COOLDOWN_SECONDS = STDIO_COOLDOWN_DURATION / 1000;
-
-/** What a STDIO proxy session was actually started with. */
-export interface StdioSpawnParams {
-  serverUuid: string;
-  serverName: string;
-  errorStatus: string | null;
-  cmd: string;
-  args: string[];
-  env: Record<string, string>;
-}
-
-/** Single string form of a command line, used only to IDENTIFY a row. */
-const commandLine = (command: string, args: string): string =>
-  `${command} ${args}`.trim();
-
-/**
- * One refusal string for every way a request can fail to name a server the
- * caller may start. Unknown uuid, malformed uuid, wrong transport type, a
- * command line nobody registered, and somebody else's private server all
- * answer identically — the alternative tells a caller which of those it hit,
- * which is a server-enumeration oracle on a route that starts processes.
- */
-const NO_SUCH_SERVER =
-  "No registered STDIO MCP server matches this request. Connect to a server that exists in the server list.";
 
 /**
  * Guard rail, deliberately kept even though nothing today can trip it.
@@ -201,164 +99,12 @@ const uuidSchema = z.string().uuid();
 type SessionUser = { id?: string; role?: string; email?: unknown };
 
 /**
- * Find the registered `mcp_servers` row a STDIO proxy request is asking to
- * start, or throw.
- *
- * The request IDENTIFIES a server; it does not describe one. That distinction
- * is the whole point of this function: the spawn parameters used to be read
- * straight off the query string, so whatever `command` a caller sent is what
- * the backend executed with its own environment. Sourcing them from the row
- * instead means an unregistered command has nowhere to come from.
- *
- * Two ways to identify, in order:
- *  - `mcpServerUuid`, which is what the UI sends and is unambiguous.
- *  - the FULL command line, matched exactly against a registered STDIO row.
- *    This exists so a browser still holding an older bundle keeps working; it
- *    is not a second source of truth, because the matched row's stored values
- *    are what gets spawned either way. Matching is deliberately on the whole
- *    line and never on the executable alone — a `command`-only match would
- *    accept `npx <anything>` the moment one registered server used `npx`.
- *
- * SCOPED TO WHAT THE CALLER MAY SEE, by the same predicate the server list
- * itself uses (`findAllAccessibleToUser`: public rows plus the caller's own).
- * The admin gate on this router answers "may this person use the proxy at
- * all", not "whose servers may they start" — without this scope an admin could
- * name another user's PRIVATE server, one that never appears in their own UI,
- * and drive its tools with that user's stored `env` secrets. Being able to
- * reach a route is not the same as being entitled to every row behind it.
- */
-const findRegisteredStdioServer = async (
-  req: express.Request,
-): Promise<DatabaseMcpServer> => {
-  const user = (req as express.Request & { user?: SessionUser }).user;
-  const userId = user?.id;
-
-  if (!userId) {
-    // Fail closed. The gates ahead of this router already refuse a session
-    // without a user id, so reaching here means the chain changed.
-    logger.warn("STDIO proxy request refused: no session user on the request");
-    throw new Error(NO_SUCH_SERVER);
-  }
-
-  const accessible = await mcpServersRepository.findAllAccessibleToUser(userId);
-
-  const requestedUuid =
-    typeof req.query.mcpServerUuid === "string"
-      ? req.query.mcpServerUuid
-      : undefined;
-
-  if (requestedUuid) {
-    if (!uuidSchema.safeParse(requestedUuid).success) {
-      logger.warn("STDIO proxy request refused: malformed server identifier");
-      throw new Error(NO_SUCH_SERVER);
-    }
-
-    const server = accessible.find(
-      (candidate) =>
-        candidate.uuid === requestedUuid &&
-        candidate.type === McpServerTypeEnum.enum.STDIO &&
-        candidate.command,
-    );
-    if (!server) {
-      logger.warn(
-        "STDIO proxy request refused: no accessible server matches the requested identifier",
-      );
-      throw new Error(NO_SUCH_SERVER);
-    }
-    return server;
-  }
-
-  const requested = commandLine(
-    typeof req.query.command === "string" ? req.query.command : "",
-    typeof req.query.args === "string" ? req.query.args : "",
-  );
-  const server = accessible.find(
-    (candidate) =>
-      candidate.type === McpServerTypeEnum.enum.STDIO &&
-      candidate.command &&
-      commandLine(candidate.command, (candidate.args || []).join(" ")) ===
-        requested,
-  );
-
-  if (!server) {
-    // The refused command is NOT echoed: it is caller-controlled text, and the
-    // reason a request lands here at all is usually that someone sent one.
-    logger.warn(
-      "STDIO proxy request refused: no registered server matches the requested command",
-    );
-    throw new Error(NO_SUCH_SERVER);
-  }
-
-  return server;
-};
-
-/**
- * Build the spawn parameters for a resolved server row.
- *
- * `args` comes from the stored array rather than from a shell-parse of the
- * request's flattened string, so an argument that legitimately contains a
- * space survives instead of being split into two.
- *
- * The child env is the SAME curated allowlist the pool path uses
- * (`lib/metamcp/utils` getDefaultEnvironment, applied to the server env in
- * `convertDbServerToParams` and spawned via `lib/metamcp/client.ts`) plus this
- * server's own resolved env, and NOT a spread of the whole gateway
- * `process.env`. Matching that curated function rather than the SDK's shorter
- * default keeps an Inspector-spawned server's inherited env (PATH, proxy and
- * CA-cert variables) identical to a pool-spawned one, and stops an npx MCP an
- * admin registers from inheriting DATABASE_URL, BETTER_AUTH_SECRET and every
- * vendor secret. A server that genuinely needs a gateway variable still names
- * it explicitly with a `${VAR}` placeholder, which `resolveEnvVariables` fills.
- */
-const buildStdioSpawnParams = (server: DatabaseMcpServer): StdioSpawnParams => {
-  const env = {
-    ...defaultEnvironment,
-    ...resolveEnvVariables(server.env || {}),
-  } as Record<string, string>;
-
-  const { cmd, args } = findActualExecutable(
-    server.command || "",
-    server.args || [],
-  );
-
-  return {
-    serverUuid: server.uuid,
-    serverName: server.name,
-    errorStatus: server.error_status ?? null,
-    cmd,
-    args,
-    env,
-  };
-};
-
-/**
- * Resolve what a STDIO proxy request may spawn, from the server record only.
- *
- * Exported for unit tests (server.spawn-source.test.ts); the production caller
- * is `createTransport` below.
- */
-export const resolveStdioSpawnParams = async (
-  req: express.Request,
-): Promise<StdioSpawnParams> =>
-  buildStdioSpawnParams(await findRegisteredStdioServer(req));
-
-/**
- * Spawn parameters resolved for THIS request.
- *
- * The crash and cooldown handlers on the routes below need the same values the
- * process was actually started with. They used to re-derive them from the query
- * string, which no longer decides anything — re-deriving would key the cooldown
- * on one command line while the process ran another.
- */
-const resolvedStdioParams = new WeakMap<express.Request, StdioSpawnParams>();
-
-/**
  * The registered row THIS request's transport was built from, when there is
- * one: the STDIO row, the remote row named by uuid, or the remote row whose
- * url the request matched (its stored headers were merged). Set by
- * `createTransport`; read when the session is registered, so the session
- * closes with its row (lib/metamcp/inspector-sessions). An unregistered url
- * has no row and so no entry.
+ * one: the row named by uuid, or the row whose url the request matched (its
+ * stored headers were merged). Set by `createTransport`; read when the session
+ * is registered, so the session closes with its row
+ * (lib/metamcp/inspector-sessions). An unregistered url has no row and so no
+ * entry.
  */
 const openedServerUuid = new WeakMap<express.Request, string>();
 
@@ -382,9 +128,8 @@ const relayAudit = (req: express.Request): RelayAuditOptions => ({
 });
 
 /**
- * Refusal for a remote-transport request whose caller cannot be identified.
- * Same wording discipline as NO_SUCH_SERVER above: it describes nothing about
- * the estate.
+ * Refusal for a request whose caller cannot be identified. It describes
+ * nothing about the estate.
  */
 const NO_REMOTE_SERVER_CONTEXT =
   "Unable to establish who is making this request. Sign in again and retry.";
@@ -416,9 +161,8 @@ const storedHeadersFor = (
 ): Record<string, string> => withoutVerifiedCallerHeader(server?.headers || {});
 
 /**
- * Find the registered `mcp_servers` row that describes a REMOTE (SSE or
- * STREAMABLE_HTTP) destination, SCOPED TO WHAT THE CALLER MAY SEE, or
- * undefined when nothing they can see matches.
+ * Find the registered `mcp_servers` row that describes a destination, SCOPED
+ * TO WHAT THE CALLER MAY SEE, or undefined when nothing they can see matches.
  *
  * The row does NOT authorise the connection — `assertPublicMcpUrl` decides
  * whether a destination may be reached at all, and an unregistered public URL
@@ -432,8 +176,7 @@ const storedHeadersFor = (
  * destination the caller chose. The admin gate on this router answers "may
  * this person use the proxy at all", not "whose stored credentials may they
  * spend". Same predicate as the server list itself (`findAllAccessibleToUser`:
- * public rows plus the caller's own), and the same reasoning as the STDIO
- * resolver above.
+ * public rows plus the caller's own).
  *
  * Returns undefined rather than throwing when nothing matches, deliberately.
  * A URL with no row is the "point the Inspector at a server that is not saved
@@ -444,7 +187,6 @@ const storedHeadersFor = (
  */
 const findAccessibleRemoteServer = async (
   req: express.Request,
-  transportType: string,
   url: string,
 ): Promise<DatabaseMcpServer | undefined> => {
   const user = (req as express.Request & { user?: SessionUser }).user;
@@ -463,28 +205,18 @@ const findAccessibleRemoteServer = async (
   const accessible = await mcpServersRepository.findAllAccessibleToUser(userId);
 
   return accessible.find(
-    (candidate) => candidate.type === transportType && candidate.url === url,
+    (candidate) =>
+      isSupportedMcpServerType(candidate.type) && candidate.url === url,
   );
 };
 
 // Function to get HTTP headers.
-// Supports only "SSE" and "STREAMABLE_HTTP" transport types.
-const getHttpHeaders = (
-  req: express.Request,
-  transportType: string,
-): Record<string, string> => {
+const getHttpHeaders = (req: express.Request): Record<string, string> => {
   const headers: Record<string, string> = {
-    Accept:
-      transportType === McpServerTypeEnum.enum.SSE
-        ? "text/event-stream"
-        : "text/event-stream, application/json",
+    Accept: "text/event-stream, application/json",
   };
-  const defaultHeaders =
-    transportType === McpServerTypeEnum.enum.SSE
-      ? SSE_HEADERS_PASSTHROUGH
-      : STREAMABLE_HTTP_HEADERS_PASSTHROUGH;
 
-  for (const key of defaultHeaders) {
+  for (const key of HEADERS_PASSTHROUGH) {
     if (req.headers[key] === undefined) {
       continue;
     }
@@ -515,24 +247,23 @@ const getHttpHeaders = (
 };
 
 /**
- * The one answer for every way a request that names a remote server by
+ * The one answer for every way a request that names a server by
  * `mcpServerUuid` fails to open it: no session user, a malformed uuid, a uuid
- * the caller cannot see (another user's private server included), a row of
- * another transport type or with no url, a row marked ERROR, and a row whose
+ * the caller cannot see (another user's private server included), a row whose
+ * connection type is no longer supported or that has no url, and a row whose
  * address the destination guard refuses in the check made before the
- * transport is built. Constant for the reason NO_SUCH_SERVER is: an answer
- * that differs by cause tells a caller which rows exist. The specific reason
- * goes to the log, naming the row by name and uuid when there is one, never by
- * its url.
+ * transport is built. Constant, because an answer that differs by cause tells
+ * a caller which rows exist. The specific reason goes to the log, naming the
+ * row by name and uuid when there is one, never by its url.
  *
  * Not covered: a refusal by the guard on a request the transport makes later
- * (the SSE stream's first GET, a redirect hop, a lookup whose answer changed)
- * fails that request inside the transport, and a custom auth header naming a
- * reserved identity header (INSPECTOR_RESERVED_HEADER) keeps the answer it
- * gets on the by-url path. Neither answer names a row or an address.
+ * (a redirect hop, a lookup whose answer changed) fails that request inside the
+ * transport, and a custom auth header naming a reserved identity header
+ * (INSPECTOR_RESERVED_HEADER) keeps the answer it gets on the by-url path.
+ * Neither answer names a row or an address.
  */
 const REGISTERED_SERVER_REFUSED =
-  "This MCP server cannot be opened here: it is not a server you can see, it is in an error state, or its address is not one this gateway connects to. The gateway log records the specific reason.";
+  "This MCP server cannot be opened here: it is not a server you can see, its connection type is not supported, or its address is not one this gateway connects to. The gateway log records the specific reason.";
 
 /**
  * Thrown by the by-uuid path of `openRemoteServer` before anything is opened.
@@ -545,13 +276,13 @@ class RegisteredServerRefusedError extends Error {
   }
 }
 
-/** A remote transport's destination, fetch and headers, ready to construct. */
+/** A transport's destination, fetch and headers, ready to construct. */
 interface RemoteConnection {
   url: URL;
   /** Every request the transport makes goes through this. */
   fetch: FetchLike;
   headers: Record<string, string>;
-  /** How the connect log names the destination. Never carries a query string. */
+  /** How the connect log names the destination. Never carries a path or query. */
   logTarget: string;
   /** The registered row the connection was built from; none for a bare url. */
   serverUuid?: string;
@@ -560,17 +291,15 @@ interface RemoteConnection {
 }
 
 /**
- * Find the registered remote row a request names by `mcpServerUuid`, or throw
+ * Find the registered row a request names by `mcpServerUuid`, or throw
  * RegisteredServerRefusedError.
  *
- * The STDIO resolver's rules (findRegisteredStdioServer): the identifier must
- * be a uuid, the row must be one the caller may see (`findAllAccessibleToUser`:
- * public rows plus their own), its type must be the requested transport, and
- * it must have a url. Its error state is read off this same row.
+ * The identifier must be a uuid, the row must be one the caller may see
+ * (`findAllAccessibleToUser`: public rows plus their own), its connection type
+ * must be supported, and it must have a url.
  */
 const findRegisteredRemoteServer = async (
   req: express.Request,
-  transportType: string,
 ): Promise<{ server: DatabaseMcpServer; url: string }> => {
   const userId = (req as express.Request & { user?: SessionUser }).user?.id;
   if (!userId) {
@@ -595,18 +324,18 @@ const findRegisteredRemoteServer = async (
 
   const accessible = await mcpServersRepository.findAllAccessibleToUser(userId);
   const server = accessible.find(
-    (candidate) =>
-      candidate.uuid === requestedUuid && candidate.type === transportType,
+    (candidate) => candidate.uuid === requestedUuid,
   );
-  if (!server || !server.url) {
+  if (!server) {
     logger.warn(
-      "Registered server request refused: no accessible server of this transport type matches the requested identifier",
+      "Registered server request refused: no accessible server matches the requested identifier",
     );
     throw new RegisteredServerRefusedError();
   }
-
-  if (server.error_status === McpServerErrorStatusEnum.enum.ERROR) {
-    logger.info(`Server ${server.name} (${server.uuid}) is in ERROR state`);
+  if (!isSupportedMcpServerType(server.type) || !server.url) {
+    logger.warn(
+      `Registered server refused: server=${server.name} (${server.uuid}): it is stored as ${server.type} ${server.url ? "with" : "without"} a url, and only STREAMABLE_HTTP with a url can be opened`,
+    );
     throw new RegisteredServerRefusedError();
   }
 
@@ -703,8 +432,7 @@ const registeredServerGuardOptions = (
 /**
  * A fetch that refuses every request whose origin is not `origin` and hands
  * the rest to `fetch`. The guarded fetch already refuses a cross-origin
- * redirect under this posture; this covers the first hop of each request,
- * which on SSE is the back-channel endpoint the remote server advertises.
+ * redirect under this posture; this covers the first hop of each request.
  * The row authorised one origin, not every address in the same private range,
  * and the pin keeps that true whatever a future SDK does with its URLs.
  */
@@ -770,14 +498,13 @@ const registeredServerToken = async (
  */
 const registeredServerHeaders = async (
   req: express.Request,
-  transportType: string,
   server: DatabaseMcpServer,
 ): Promise<Record<string, string>> => {
   // Strip legacy identity keys before Headers parses them. Reserved names
   // with surrounding whitespace are invalid in a Headers initializer, so
   // leaving their removal to the per-hop guard would break the connection.
   let headers = withoutHeader(
-    { ...storedHeadersFor(server), ...getHttpHeaders(req, transportType) },
+    { ...storedHeadersFor(server), ...getHttpHeaders(req) },
     ASSERTED_ACTOR_HEADER,
   );
 
@@ -797,7 +524,7 @@ const registeredServerHeaders = async (
 };
 
 /**
- * Open a registered remote row by uuid (the server page and the Inspector's
+ * Open a registered row by uuid (the server page and the Inspector's
  * server targets send one). `query.url` is not read on this path: the row
  * decides where the connection goes, so two rows sharing a url cannot be
  * confused, and a destination is reached only by naming a row the caller may
@@ -806,9 +533,8 @@ const registeredServerHeaders = async (
  */
 const openRegisteredServer = async (
   req: express.Request,
-  transportType: string,
 ): Promise<RemoteConnection> => {
-  const { server, url } = await findRegisteredRemoteServer(req, transportType);
+  const { server, url } = await findRegisteredRemoteServer(req);
   const label = `server=${server.name} (${server.uuid})`;
   const options = registeredServerGuardOptions(server, label);
 
@@ -828,7 +554,7 @@ const openRegisteredServer = async (
   return {
     url: target.url,
     fetch: pinnedToOrigin(target.url.origin, createGuardedFetch(options)),
-    headers: await registeredServerHeaders(req, transportType, server),
+    headers: await registeredServerHeaders(req, server),
     logTarget: label,
     serverUuid: server.uuid,
     serverName: server.name,
@@ -836,14 +562,11 @@ const openRegisteredServer = async (
 };
 
 /**
- * Open a remote destination named by `query.url` (no `mcpServerUuid`): a tab
+ * Open a destination named by `query.url` (no `mcpServerUuid`): a tab
  * holding an older bundle, or a URL that is not saved. The strict posture:
  * public destinations only, so this path never reaches the private network.
  */
-const openByUrl = async (
-  req: express.Request,
-  transportType: string,
-): Promise<RemoteConnection> => {
+const openByUrl = async (req: express.Request): Promise<RemoteConnection> => {
   const url = transformDockerUrl(req.query.url as string);
 
   // The destination is caller-supplied, so it is checked BEFORE anything is
@@ -856,23 +579,7 @@ const openByUrl = async (
   // Find the row this URL belongs to, among the rows the caller may see.
   // Its stored `headers` are merged below, so an unscoped lookup here hands
   // out another user's vendor API keys: see findAccessibleRemoteServer.
-  const matchingServer = await findAccessibleRemoteServer(
-    req,
-    transportType,
-    url,
-  );
-
-  // Error state is read off the row already loaded rather than re-fetched by
-  // uuid: the re-fetch was a second, UNSCOPED lookup of a row we are already
-  // holding, which is the exact call this fix exists to remove from the path.
-  if (matchingServer?.error_status === McpServerErrorStatusEnum.enum.ERROR) {
-    logger.info(
-      `Server ${matchingServer.name} (${matchingServer.uuid}) is in ERROR state`,
-    );
-    throw new Error(
-      `Server is in error state and cannot be connected to. Please check the server configuration and try again later.`,
-    );
-  }
+  const matchingServer = await findAccessibleRemoteServer(req, url);
 
   return {
     url: target.url,
@@ -883,35 +590,29 @@ const openByUrl = async (
     // Merge custom headers from database with passthrough headers from request
     headers: {
       ...storedHeadersFor(matchingServer),
-      ...getHttpHeaders(req, transportType),
+      ...getHttpHeaders(req),
     },
-    // ORIGIN AND PATH ONLY, never the query string. Hosted MCP servers
-    // routinely carry their credential in it (`?api_key=`, `?token=`). It is
-    // JSON.stringify'd because the value is caller-supplied, and an embedded
-    // newline forges log lines.
-    logTarget: `url=${JSON.stringify(target.url.origin + target.url.pathname)}`,
+    // Hosted servers can put their credential in the path or query string.
+    logTarget: `url=${JSON.stringify(target.url.origin)}`,
     serverUuid: matchingServer?.uuid,
     serverName: matchingServer?.name ?? `url:${target.url.origin}`,
   };
 };
 
 /**
- * Where a remote (SSE or STREAMABLE_HTTP) Inspector connection goes, and with
- * what. A request that carries `mcpServerUuid` at all is resolved by uuid and
- * nothing else (openRegisteredServer); a request without one keeps the strict
- * by-url path (openByUrl), unchanged.
+ * Where an Inspector connection goes, and with what. A request that carries
+ * `mcpServerUuid` at all is resolved by uuid and nothing else
+ * (openRegisteredServer); a request without one keeps the strict by-url path
+ * (openByUrl), unchanged.
  *
  * Before 2026-11-13 only the by-url path existed, and every backend the
  * gateway serves is on the private container network, so the admin UI's
  * server page refused every registered server.
  */
-const openRemoteServer = (
-  req: express.Request,
-  transportType: string,
-): Promise<RemoteConnection> =>
+const openRemoteServer = (req: express.Request): Promise<RemoteConnection> =>
   req.query.mcpServerUuid !== undefined
-    ? openRegisteredServer(req, transportType)
-    : openByUrl(req, transportType);
+    ? openRegisteredServer(req)
+    : openByUrl(req);
 
 const serverRouter = express.Router();
 
@@ -925,8 +626,8 @@ const PROXY_ERROR_BODY = {
 // Auth (session) and authorization (admin-only) are applied once by the
 // parent router in `routers/mcp-proxy.ts`, so every route below is already
 // admin-gated by the time it runs. Do NOT mount this router anywhere else:
-// /stdio, /sse and POST /mcp all reach `createTransport`, which starts a
-// registered MCP server with the backend's environment.
+// POST /mcp reaches `createTransport`, which connects to a registered MCP
+// server with its stored credentials.
 
 const webAppTransports: Map<string, Transport> = new Map<string, Transport>(); // Web app transports by web app sessionId
 const serverTransports: Map<string, Transport> = new Map<string, Transport>(); // Server Transports by web app sessionId
@@ -992,16 +693,15 @@ const ownedTransport = (
 /**
  * Tear down a session that never became usable, so its id never reached the
  * client and nothing could ever close it afterwards:
- *  - a POST /mcp session whose first request the transport answered without
+ *  - a session whose first request the transport answered without
  *    initializing it: a body over the limit found while reading it (a
  *    declared oversize never gets this far, see refuseDeclaredOversize),
  *    invalid JSON, or a first request that is not an `initialize`;
- *  - an open on any of the three routes that could not register its session
+ *  - an open that could not register its session
  *    (lib/metamcp/inspector-sessions): its row changed, or its request
  *    ended, while the connection was opening.
- * Without this its upstream transport (a STDIO child, an SSE stream) stayed
- * open. `cleanupSession` cannot do it: its maps are filled only once the
- * session is registered.
+ * Without this its upstream transport stayed open. `cleanupSession` cannot do
+ * it: its maps are filled only once the session is registered.
  *
  * The server transport goes first. Its close reaches the proxy wiring
  * (lib/mcp-proxy), when it is set up, which marks the server side closed and
@@ -1036,9 +736,9 @@ const closeUninitializedSession = async (
 /**
  * The answer to an open that could not register its session because its row
  * was changed or deleted while the connection was opening (see
- * lib/metamcp/inspector-sessions). A constant, JSON-RPC shaped, and the same
- * on every route, like STDIO_DISABLED_BODY. A request that already ended has
- * nobody left to read it, so nothing is written for one.
+ * lib/metamcp/inspector-sessions). A constant, JSON-RPC shaped like the
+ * body-limit refusal, so an MCP client shows the message. A request that
+ * already ended has nobody left to read it, so nothing is written for one.
  */
 const SESSION_NOT_OPENED_BODY = Object.freeze({
   jsonrpc: "2.0",
@@ -1057,40 +757,8 @@ const answerSessionNotOpened = (res: express.Response) => {
 };
 
 /**
- * The answer to a request for a stdio server while stdio servers are disabled
- * (see lib/metamcp/stdio-policy). A constant: it never echoes the request, and
- * it is the same on POST /mcp, GET /stdio and GET /sse. JSON-RPC shaped, like
- * the body-limit refusal, so an MCP client shows the message.
- */
-const STDIO_DISABLED_BODY = Object.freeze({
-  jsonrpc: "2.0",
-  error: { code: -32000, message: STDIO_SERVERS_DISABLED_MESSAGE },
-  id: null,
-});
-
-/**
- * Answer a stdio policy refusal from `createTransport` with HTTP 400 and
- * return true; return false for any other error. Each route calls it first in
- * the catch around `createTransport`, whose fall-through answers an ordinary
- * throw with HTTP 500. Nothing has been started when this error is thrown, so
- * there is nothing to close.
- */
-const answerStdioPolicyRefusal = (
-  error: unknown,
-  res: express.Response,
-): boolean => {
-  if (!(error instanceof StdioServersDisabledError)) return false;
-  logger.warn(
-    "MCP proxy request refused: stdio servers are disabled on this gateway",
-  );
-  res.status(400).json(STDIO_DISABLED_BODY);
-  return true;
-};
-
-/**
- * The answer to a remote server request by uuid that cannot be opened (see
- * REGISTERED_SERVER_REFUSED). A constant, JSON-RPC shaped, and the same on
- * every route, like STDIO_DISABLED_BODY.
+ * The answer to a request by uuid that cannot be opened (see
+ * REGISTERED_SERVER_REFUSED). A constant, JSON-RPC shaped.
  */
 const REGISTERED_SERVER_REFUSED_BODY = Object.freeze({
   jsonrpc: "2.0",
@@ -1100,9 +768,9 @@ const REGISTERED_SERVER_REFUSED_BODY = Object.freeze({
 
 /**
  * Answer a RegisteredServerRefusedError from `createTransport` with HTTP 400
- * and return true; return false for any other error. Called beside
- * answerStdioPolicyRefusal. The reason was logged where it was thrown, and
- * nothing has been opened yet, so there is nothing to close.
+ * and return true; return false for any other error, which the catch around
+ * `createTransport` answers with HTTP 500. The reason was logged where it was
+ * thrown, and nothing has been opened yet, so there is nothing to close.
  */
 const answerRegisteredServerRefusal = (
   error: unknown,
@@ -1114,161 +782,34 @@ const answerRegisteredServerRefusal = (
 };
 
 const createTransport = async (req: express.Request): Promise<Transport> => {
-  const query = req.query;
-  // Only the transport type is logged. The whole query used to be dumped here,
-  // and an older client still sends its server's `env` in it — i.e. that line
-  // wrote vendor API keys into the application log. Nothing on this path reads
-  // the query for spawn input any more, so there is nothing left worth logging.
-  //
-  // JSON.stringify, not bare interpolation: the value is caller-supplied, so an
-  // embedded newline would forge whole log lines. The dump this replaced
-  // escaped CRLF for free by virtue of being stringified; interpolating one
-  // field out of it would quietly give that back.
+  const {
+    url,
+    fetch: guardedFetch,
+    headers,
+    logTarget,
+    serverUuid,
+    serverName,
+  } = await openRemoteServer(req);
+  if (serverUuid) openedServerUuid.set(req, serverUuid);
+  openedServerName.set(req, serverName);
+
+  // Header NAMES only: the values are the caller's bearer token and the
+  // server's vendor API keys. The destination is named by row
+  // (`server=<name> (<uuid>)`) or by origin alone (see RemoteConnection.logTarget).
   logger.info(
-    `MCP proxy connection request: transportType=${JSON.stringify(query.transportType)}`,
+    `MCP proxy connection: ${logTarget}, headers=[${Object.keys(headers).join(", ")}]`,
   );
 
-  const transportType = query.transportType as string;
-
-  if (transportType === McpServerTypeEnum.enum.STDIO) {
-    // The stdio policy gate (see lib/metamcp/stdio-policy), before the row is
-    // resolved, the cooldown is consulted or a transport exists. Each route
-    // below answers this typed error with STDIO_DISABLED_BODY and HTTP 400.
-    assertStdioServersAllowed();
-
-    // Command, args and env come from the `mcp_servers` row and nowhere else.
-    // `query.command` / `query.args` / `query.env` are no longer read as spawn
-    // input at all — see findRegisteredStdioServer.
-    const spawnParams = await resolveStdioSpawnParams(req);
-    const { cmd, args, env } = spawnParams;
-    resolvedStdioParams.set(req, spawnParams);
-    openedServerUuid.set(req, spawnParams.serverUuid);
-    openedServerName.set(req, spawnParams.serverName);
-
-    // Check if this command is in cooldown
-    if (isStdioInCooldown(cmd, args, env)) {
-      const cooldownEnd = stdioCommandCooldowns.get(
-        createStdioKey(cmd, args, env),
-      );
-      const secondsLeft = Math.max(
-        1,
-        Math.ceil(((cooldownEnd ?? Date.now()) - Date.now()) / 1000),
-      );
-      logger.info(
-        `STDIO server in cooldown: ${stdioServerLabel(spawnParams)}, ${secondsLeft}s left`,
-      );
-      if (cooldownEnd) {
-        throw new Error(
-          `Server ${JSON.stringify(spawnParams.serverName)} (${spawnParams.serverUuid}) is in cooldown. Please wait ${secondsLeft} seconds before retrying.`,
-        );
-      }
-    }
-
-    // Check if the server is in error state. Read off the row already loaded
-    // above rather than re-fetching it by uuid.
-    if (spawnParams.errorStatus === McpServerErrorStatusEnum.enum.ERROR) {
-      logger.info(
-        `Server ${spawnParams.serverName} (${spawnParams.serverUuid}) is in ERROR state`,
-      );
-      throw new Error(
-        `Server is in error state and cannot be connected to. Please check the server configuration and try again later.`,
-      );
-    }
-
-    logger.info(
-      `STDIO transport: server=${spawnParams.serverName} (${spawnParams.serverUuid})`,
-    );
-
-    const transport = new ProcessManagedStdioTransport({
-      command: cmd,
-      args,
-      env,
-      stderr: "pipe",
-    });
-
-    try {
-      await transport.start();
-      return transport;
-    } catch (error) {
-      // If the transport fails to start, put it in cooldown
-      setStdioCooldown(cmd, args, env);
-      logger.info(
-        `STDIO server failed to start, ${STDIO_COOLDOWN_SECONDS}s cooldown set: ${stdioServerLabel(spawnParams)}`,
-      );
-      throw error;
-    }
-  } else if (transportType === McpServerTypeEnum.enum.SSE) {
-    // Destination, fetch and headers: by uuid for a registered row, else the
-    // strict by-url path (see openRemoteServer).
-    const {
-      url,
-      fetch: guardedFetch,
+  // Covers the transport's own reconnects and every redirect hop, which the
+  // one-shot check cannot reach.
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: {
       headers,
-      logTarget,
-      serverUuid,
-      serverName,
-    } = await openRemoteServer(req, transportType);
-    if (serverUuid) openedServerUuid.set(req, serverUuid);
-    openedServerName.set(req, serverName);
-
-    // Header NAMES only. `headers` is the row's stored `headers` jsonb merged
-    // with the request's passthrough `authorization`, so stringifying the whole
-    // object wrote both the caller's bearer token and the server's vendor API
-    // keys into app.log on every SSE connect. The names are what a connectivity
-    // problem is actually diagnosed from; the values never were. The
-    // destination is named by row (`server=<name> (<uuid>)`) or by origin and
-    // path, never with its query string (see RemoteConnection.logTarget).
-    logger.info(
-      `SSE transport: ${logTarget}, headers=[${Object.keys(headers).join(", ")}]`,
-    );
-
-    // Every request this transport makes goes through the guard, not just the
-    // one validated above. The SSE back-channel POSTs to whatever endpoint the
-    // REMOTE server advertises in its `endpoint` event — remote-controlled
-    // input that never passes through this handler — and `eventSourceInit.fetch`
-    // takes precedence over the `fetch` option inside the SDK, so both have to
-    // be set for the stream and the POSTs to be covered.
-    //
-    // Back-channel coverage rests on the PINNED SDK (1.30.0) honouring
-    // `opts.fetch` for the POST to the server-advertised endpoint. If that pin
-    // moves, re-check `client/sse.js` still routes that POST through it.
-    const transport = new SSEClientTransport(url, {
-      eventSourceInit: {
-        fetch: (input, init) => guardedFetch(input, { ...init, headers }),
-      },
-      requestInit: {
-        headers,
-      },
-      fetch: guardedFetch,
-    });
-    await transport.start();
-    return transport;
-  } else if (transportType === McpServerTypeEnum.enum.STREAMABLE_HTTP) {
-    // Same resolution as the SSE branch above (see openRemoteServer).
-    const {
-      url,
-      fetch: guardedFetch,
-      headers,
-      serverUuid,
-      serverName,
-    } = await openRemoteServer(req, transportType);
-    if (serverUuid) openedServerUuid.set(req, serverUuid);
-    openedServerName.set(req, serverName);
-
-    // Covers the transport's own reconnects and every redirect hop, which the
-    // one-shot check cannot reach.
-    const transport = new StreamableHTTPClientTransport(url, {
-      requestInit: {
-        headers,
-      },
-      fetch: guardedFetch,
-    });
-    await transport.start();
-    return transport;
-  } else {
-    logger.error(`Invalid transport type: ${transportType}`);
-    throw new Error("Invalid transport type specified");
-  }
+    },
+    fetch: guardedFetch,
+  });
+  await transport.start();
+  return transport;
 };
 
 serverRouter.get("/mcp", async (req, res) => {
@@ -1310,18 +851,7 @@ serverRouter.post("/mcp", refuseDeclaredOversize, async (req, res) => {
       try {
         serverTransport = await createTransport(req);
       } catch (error) {
-        if (answerStdioPolicyRefusal(error, res)) {
-          return;
-        }
         if (answerRegisteredServerRefusal(error, res)) {
-          return;
-        }
-        if (error instanceof SseError && error.code === 401) {
-          logger.error(
-            "Received 401 Unauthorized from MCP server:",
-            error.message,
-          );
-          res.status(401).json(error);
           return;
         }
 
@@ -1339,34 +869,6 @@ serverRouter.post("/mcp", refuseDeclaredOversize, async (req, res) => {
         return;
       }
       const upstreamTransport = serverTransport;
-
-      // Set up crash detection for STDIO transports in StreamableHttp route
-      if (serverTransport instanceof ProcessManagedStdioTransport) {
-        serverTransport.onprocesscrash = async (exitCode, signal) => {
-          logger.warn(
-            `StreamableHttp STDIO process crashed with code: ${exitCode}, signal: ${signal}`,
-          );
-
-          const spawnParams = resolvedStdioParams.get(req);
-
-          if (spawnParams) {
-            // Report crash to server pool
-            const { serverUuid } = spawnParams;
-            mcpServerPool
-              .handleServerCrashWithoutNamespace(serverUuid, exitCode, signal)
-              .catch((error) => {
-                logger.error(
-                  `Error reporting StreamableHttp STDIO crash to server pool for ${serverUuid}:`,
-                  describeDbError(error),
-                );
-              });
-          } else {
-            logger.warn(
-              "Could not determine server UUID for crashed StreamableHttp STDIO process",
-            );
-          }
-        };
-      }
 
       // Generate session ID upfront for better tracking
       const sessionIdForRequest = randomUUID();
@@ -1431,10 +933,10 @@ serverRouter.post("/mcp", refuseDeclaredOversize, async (req, res) => {
       // Close what this request started unless it became a live session. The
       // proxy wiring or the first request can throw before
       // `onsessioninitialized` fills the session maps, and `cleanupSession`
-      // finds nothing in empty maps, so the upstream transport (a STDIO child,
-      // an SSE stream) used to stay open with no session id that could ever
-      // reach it. A session that did initialize is left as the success path
-      // leaves it: its id went to the client, which can use it or DELETE it.
+      // finds nothing in empty maps, so the upstream transport used to stay
+      // open with no session id that could ever reach it. A session that did
+      // initialize is left as the success path leaves it: its id went to the
+      // client, which can use it or DELETE it.
       if (
         serverTransport &&
         newSessionId &&
@@ -1514,330 +1016,6 @@ serverRouter.delete("/mcp", async (req, res) => {
     }
   } else {
     res.status(400).end("Missing sessionId");
-  }
-});
-
-serverRouter.get("/stdio", async (req, res) => {
-  // See POST /mcp: held until the session is registered or the open gives up.
-  const openToken = beginInspectorOpen();
-  res.on("close", () => finishInspectorOpen(openToken));
-  try {
-    logger.info("New STDIO connection request");
-    let serverTransport: Transport | undefined;
-    try {
-      serverTransport = await createTransport(req);
-      logger.info("Created server transport");
-    } catch (error) {
-      if (answerStdioPolicyRefusal(error, res)) {
-        return;
-      }
-      if (answerRegisteredServerRefusal(error, res)) {
-        return;
-      }
-      if (error instanceof SseError && error.code === 401) {
-        logger.error(
-          "Received 401 Unauthorized from MCP server. Authentication failure.",
-        );
-        res.status(401).json(error);
-        return;
-      }
-
-      throw error;
-    }
-
-    const webAppTransport = new SSEServerTransport(
-      "/mcp-proxy/server/message",
-      res,
-    );
-    logger.info("Created client transport");
-
-    // Registered before the maps are filled and before start() sends the
-    // endpoint event that carries the id.
-    if (
-      !bindInspectorSession(
-        webAppTransport.sessionId,
-        req,
-        () => cleanupSession(webAppTransport.sessionId),
-        openedServerUuid.get(req),
-        openToken,
-      )
-    ) {
-      await closeUninitializedSession(undefined, serverTransport);
-      answerSessionNotOpened(res);
-      return;
-    }
-
-    webAppTransports.set(webAppTransport.sessionId, webAppTransport);
-    serverTransports.set(webAppTransport.sessionId, serverTransport);
-
-    // Handle cleanup when connection closes
-    const handleConnectionClose = () => {
-      logger.info(`Connection closed for session ${webAppTransport.sessionId}`);
-      cleanupSession(webAppTransport.sessionId);
-    };
-
-    // Handle various connection termination scenarios
-    res.on("close", handleConnectionClose);
-    res.on("finish", handleConnectionClose);
-    res.on("error", (error) => {
-      logger.error(
-        `Response error for SSE session ${webAppTransport.sessionId}:`,
-        error,
-      );
-      handleConnectionClose();
-    });
-
-    await webAppTransport.start();
-
-    const stdinTransport = serverTransport as ProcessManagedStdioTransport;
-
-    // Set up crash detection for the server pool
-    stdinTransport.onprocesscrash = async (exitCode, signal) => {
-      logger.warn(
-        `STDIO process crashed with code: ${exitCode}, signal: ${signal}`,
-      );
-
-      const spawnParams = resolvedStdioParams.get(req);
-
-      if (spawnParams) {
-        const { serverUuid } = spawnParams;
-        logger.info(
-          `Reporting crash to server pool for server UUID: ${serverUuid}`,
-        );
-        // Report crash to server pool
-        mcpServerPool
-          .handleServerCrashWithoutNamespace(serverUuid, exitCode, signal)
-          .catch((error) => {
-            logger.error(
-              `Error reporting STDIO crash to server pool for ${serverUuid}:`,
-              describeDbError(error),
-            );
-          });
-      } else {
-        logger.warn(
-          "Could not determine server UUID for crashed STDIO process",
-        );
-      }
-    };
-
-    // Monitor for quick failures and set cooldown
-    const commandStartTime = Date.now();
-    const QUICK_FAILURE_THRESHOLD = 5000; // 5 seconds
-
-    // Handle transport close events
-    stdinTransport.onclose = () => {
-      const runTime = Date.now() - commandStartTime;
-      const spawnParams = resolvedStdioParams.get(req);
-      if (runTime < QUICK_FAILURE_THRESHOLD && spawnParams) {
-        // Process failed quickly, likely a startup error
-        const { cmd, args, env } = spawnParams;
-
-        setStdioCooldown(cmd, args, env);
-        logger.info(
-          `STDIO process terminated quickly (${runTime}ms), ${STDIO_COOLDOWN_SECONDS}s cooldown set: ${stdioServerLabel(spawnParams)}`,
-        );
-      }
-    };
-
-    if (stdinTransport.stderr) {
-      stdinTransport.stderr.on("data", (chunk: Buffer) => {
-        const errorContent = chunk.toString();
-        if (errorContent.includes("MODULE_NOT_FOUND")) {
-          webAppTransport
-            .send({
-              jsonrpc: "2.0",
-              method: "notifications/stderr",
-              params: {
-                content: "Command not found, transports removed",
-              },
-            })
-            .catch((error) => {
-              // Ignore "Not connected" errors during cleanup
-              if (error?.message && !error.message.includes("Not connected")) {
-                logger.error("Error sending stderr notification:", error);
-              }
-            });
-          webAppTransport.close();
-          cleanupSession(webAppTransport.sessionId);
-          logger.error("Command not found, transports removed");
-        } else {
-          // Check for common startup errors that should trigger cooldown
-          const spawnParams = resolvedStdioParams.get(req);
-          if (
-            spawnParams &&
-            (errorContent.includes("ENOENT") ||
-              errorContent.includes("no such file or directory"))
-          ) {
-            const { cmd, args, env } = spawnParams;
-
-            setStdioCooldown(cmd, args, env);
-            logger.info(
-              `STDIO process reported startup error, ${STDIO_COOLDOWN_SECONDS}s cooldown set: ${stdioServerLabel(spawnParams)}`,
-            );
-          }
-
-          webAppTransport
-            .send({
-              jsonrpc: "2.0",
-              method: "notifications/stderr",
-              params: {
-                content: errorContent,
-              },
-            })
-            .catch((error) => {
-              // Ignore "Not connected" errors as they're expected when connections close
-              if (error?.message && !error.message.includes("Not connected")) {
-                logger.error("Error sending stderr notification:", error);
-              }
-            });
-        }
-      });
-    }
-
-    mcpProxy({
-      transportToClient: webAppTransport,
-      transportToServer: serverTransport,
-      onCleanup: async () => {
-        await cleanupSession(webAppTransport.sessionId);
-      },
-      audit: relayAudit(req),
-    });
-  } catch (error) {
-    logger.error("Error in /stdio route:", describeDbError(error));
-    res.status(500).json(PROXY_ERROR_BODY);
-  } finally {
-    finishInspectorOpen(openToken);
-  }
-});
-
-serverRouter.get("/sse", async (req, res) => {
-  // See POST /mcp: held until the session is registered or the open gives up.
-  const openToken = beginInspectorOpen();
-  res.on("close", () => finishInspectorOpen(openToken));
-  try {
-    logger.info(
-      "New SSE connection request. NOTE: The sse transport is deprecated and has been replaced by StreamableHttp",
-    );
-    let serverTransport: Transport | undefined;
-    try {
-      serverTransport = await createTransport(req);
-    } catch (error) {
-      if (answerStdioPolicyRefusal(error, res)) {
-        return;
-      }
-      if (answerRegisteredServerRefusal(error, res)) {
-        return;
-      }
-      if (error instanceof SseError && error.code === 401) {
-        logger.error(
-          "Received 401 Unauthorized from MCP server. Authentication failure.",
-        );
-        res.status(401).json(error);
-        return;
-      } else if (error instanceof SseError && error.code === 404) {
-        logger.error(
-          "Received 404 not found from MCP server. Does the MCP server support SSE?",
-        );
-        res.status(404).json(error);
-        return;
-      } else if (JSON.stringify(error).includes("ECONNREFUSED")) {
-        logger.error(
-          "Connection refused. Is the MCP server running?",
-          describeDbError(error),
-        );
-        res.status(500).json(PROXY_ERROR_BODY);
-      } else {
-        throw error;
-      }
-    }
-
-    if (serverTransport) {
-      const webAppTransport = new SSEServerTransport(
-        "/mcp-proxy/server/message",
-        res,
-      );
-      // Registered before the maps are filled and before start() sends the
-      // endpoint event that carries the id.
-      if (
-        !bindInspectorSession(
-          webAppTransport.sessionId,
-          req,
-          () => cleanupSession(webAppTransport.sessionId),
-          openedServerUuid.get(req),
-          openToken,
-        )
-      ) {
-        await closeUninitializedSession(undefined, serverTransport);
-        answerSessionNotOpened(res);
-        return;
-      }
-      webAppTransports.set(webAppTransport.sessionId, webAppTransport);
-      logger.info("Created client transport");
-      if (serverTransport) {
-        serverTransports.set(webAppTransport.sessionId, serverTransport);
-      }
-      logger.info("Created server transport");
-
-      // Handle cleanup when connection closes
-      const handleConnectionClose = () => {
-        logger.info(
-          `Connection closed for session ${webAppTransport.sessionId}`,
-        );
-        cleanupSession(webAppTransport.sessionId);
-      };
-
-      // Handle various connection termination scenarios
-      res.on("close", handleConnectionClose);
-      res.on("finish", handleConnectionClose);
-      res.on("error", (error) => {
-        logger.error(
-          `Response error for STDIO session ${webAppTransport.sessionId}:`,
-          error,
-        );
-        handleConnectionClose();
-      });
-
-      await webAppTransport.start();
-
-      mcpProxy({
-        transportToClient: webAppTransport,
-        transportToServer: serverTransport,
-        onCleanup: async () => {
-          await cleanupSession(webAppTransport.sessionId);
-        },
-        audit: relayAudit(req),
-      });
-    }
-  } catch (error) {
-    logger.error("Error in /sse route:", describeDbError(error));
-    res.status(500).json(PROXY_ERROR_BODY);
-  } finally {
-    finishInspectorOpen(openToken);
-  }
-});
-
-serverRouter.post("/message", async (req, res) => {
-  try {
-    const sessionId = req.query.sessionId;
-    // logger.info(`Received POST message for sessionId ${sessionId}`);
-
-    const transport = ownedTransport(
-      req,
-      sessionId,
-      webAppTransports,
-    ) as SSEServerTransport;
-    if (!transport) {
-      res.status(404).end("Session not found");
-      return;
-    }
-    // The POST that carries a `tools/call` runs in its own caller scope, so
-    // the row names this request (see the POST /mcp branch above).
-    await runWithCallerContext(inspectorCaller(req), () =>
-      transport.handlePostMessage(req, res),
-    );
-  } catch (error) {
-    logger.error("Error in /message route:", describeDbError(error));
-    res.status(500).json(PROXY_ERROR_BODY);
   }
 });
 

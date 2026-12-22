@@ -59,12 +59,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   },
 }));
 
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: {
-    resetServerErrorState: vi.fn(),
-  },
-}));
-
 vi.mock("../lib/metamcp/utils", () => ({
   convertDbServerToParams: vi.fn(),
 }));
@@ -76,13 +70,13 @@ import {
 import { mcpServerPool } from "../lib/metamcp/mcp-server-pool";
 import { clearOverrideCache } from "../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { metaMcpServerPool } from "../lib/metamcp/metamcp-server-pool";
-import { serverErrorTracker } from "../lib/metamcp/server-error-tracker";
 import { mcpServersImplementations } from "./mcp-servers.impl";
 
 const fakeServer = (overrides: Record<string, unknown> = {}) =>
   ({
     uuid: "server-1",
     name: "autotask",
+    type: "STREAMABLE_HTTP",
     user_id: null,
     ...overrides,
   }) as any;
@@ -92,9 +86,6 @@ describe("mcpServers.reconnect implementation", () => {
     vi.clearAllMocks();
     vi.mocked(mcpServerPool.invalidateServerConnection).mockResolvedValue(
       undefined,
-    );
-    vi.mocked(serverErrorTracker.resetServerErrorState).mockResolvedValue(
-      undefined as never,
     );
     vi.mocked(metaMcpServerPool.invalidateIdleServers).mockResolvedValue(
       undefined,
@@ -107,7 +98,7 @@ describe("mcpServers.reconnect implementation", () => {
     ).mockResolvedValue([]);
   });
 
-  it("runs the full cascade, resets error state, and fans out to every affected namespace", async () => {
+  it("runs the full cascade and fans out to every affected namespace", async () => {
     vi.mocked(mcpServersRepository.findByUuid).mockResolvedValue(fakeServer());
     vi.mocked(
       namespaceMappingsRepository.findNamespacesByServerUuid,
@@ -123,9 +114,6 @@ describe("mcpServers.reconnect implementation", () => {
     // The FULL cascade (active + idle slots), not invalidateIdleSession.
     expect(mcpServerPool.invalidateServerConnection).toHaveBeenCalledWith(
       expect.any(String),
-      "server-1",
-    );
-    expect(serverErrorTracker.resetServerErrorState).toHaveBeenCalledWith(
       "server-1",
     );
     expect(metaMcpServerPool.invalidateIdleServers).toHaveBeenCalledWith([
@@ -180,7 +168,6 @@ describe("mcpServers.reconnect implementation", () => {
     expect(result.success).toBe(false);
     expect(result.message).toContain("Access denied");
     expect(mcpServerPool.invalidateServerConnection).not.toHaveBeenCalled();
-    expect(serverErrorTracker.resetServerErrorState).not.toHaveBeenCalled();
     expect(
       namespaceMappingsRepository.findNamespacesByServerUuid,
     ).not.toHaveBeenCalled();
@@ -232,7 +219,6 @@ describe("mcpServers.reconnect implementation", () => {
     expect(result.success).toBe(false);
     expect(result.message).toContain("Access denied");
     expect(mcpServerPool.invalidateServerConnection).not.toHaveBeenCalled();
-    expect(serverErrorTracker.resetServerErrorState).not.toHaveBeenCalled();
   });
 
   it("does not exempt an ADMIN from another user's PRIVATE server", async () => {

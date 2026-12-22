@@ -106,12 +106,12 @@ vi.mock("./fetch-metamcp", () => {
   }));
   return {
     getMcpServers,
-    // tools/list reads the routable set (and the error-gated servers, none
+    // tools/list reads the routable set (and the unsupported servers, none
     // here) through getNamespaceListingServers. Derived from getMcpServers so
     // a case that sets the routable set drives the listing too.
     getNamespaceListingServers: vi.fn(async () => ({
       routable: await getMcpServers(),
-      errorGated: {},
+      unsupported: {},
     })),
     getNamespaceServerStates: vi.fn(async () => []),
   };

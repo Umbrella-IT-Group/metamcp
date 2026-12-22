@@ -4,7 +4,6 @@ import {
   MCP_SERVER_ERROR_STATUSES,
   MCP_SERVER_STATUSES,
   MCP_SERVER_TYPES,
-  McpServerErrorStatusEnum,
   McpServerStatusEnum,
   McpServerTypeEnum,
   type NamespaceToolPolicy,
@@ -51,6 +50,7 @@ export const mcpServersTable = pgTable(
     type: mcpServerTypeEnum("type")
       .notNull()
       .default(McpServerTypeEnum.enum.STDIO),
+    // command, args, env and error_status are no longer read or written.
     command: text("command"),
     args: text("args")
       .array()
@@ -63,7 +63,7 @@ export const mcpServersTable = pgTable(
     url: text("url"),
     error_status: mcpServerErrorStatusEnum("error_status")
       .notNull()
-      .default(McpServerErrorStatusEnum.enum.NONE),
+      .default("NONE"),
     created_at: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

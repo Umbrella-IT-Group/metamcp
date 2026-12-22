@@ -7,12 +7,12 @@ import {
   type DatabaseMcpServer,
   DeleteMcpServerResponseSchema,
   GetMcpServerResponseSchema,
+  isSupportedMcpServerType,
   ListMcpServersResponseSchema,
-  McpServerTypeEnum,
   ReconnectMcpServerRequestSchema,
   ReconnectMcpServerResponseSchema,
-  ResetMcpServerErrorsRequestSchema,
-  ResetMcpServerErrorsResponseSchema,
+  SUPPORTED_MCP_SERVER_TYPE,
+  UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE,
   UpdateMcpServerAnyRequestSchema,
   UpdateMcpServerMetadataRequestSchema,
   UpdateMcpServerResponseSchema,
@@ -40,8 +40,6 @@ import {
 import { McpServersSerializer } from "../db/serializers";
 import { emitAdminEvent } from "../lib/audit/admin-event";
 import {
-  ADMIN_AUDIT_WRITE_FAILED_MESSAGE,
-  AdminAuditWriteError,
   AdminRuleRefusal,
   recordDenialAfterRollback,
   withAdminAudit,
@@ -55,69 +53,62 @@ import { closeInspectorSessionsForServer } from "../lib/metamcp/inspector-sessio
 import { mcpServerPool } from "../lib/metamcp/mcp-server-pool";
 import { clearOverrideCache } from "../lib/metamcp/metamcp-middleware/tool-overrides.functional";
 import { metaMcpServerPool } from "../lib/metamcp/metamcp-server-pool";
-import { resetServerErrors } from "../lib/metamcp/reset-server-errors";
-import { serverErrorTracker } from "../lib/metamcp/server-error-tracker";
-import {
-  isStdioServerType,
-  STDIO_SERVERS_DISABLED_MESSAGE,
-  stdioServersAllowed,
-} from "../lib/metamcp/stdio-policy";
 import { convertDbServerToParams } from "../lib/metamcp/utils";
 import { isVerifiedCallerHeaderName } from "../lib/metamcp/verified-caller";
 import { logRefusal } from "./refusal-log";
 import { topologyRemovalImplementations } from "./topology-removal.impl";
 
 /**
- * The stdio policy gate for `create` and `update` (see
- * `lib/metamcp/stdio-policy.ts`). Called BEFORE each method's `try`: the broad
- * catch there turns any throw into `success: false` inside an HTTP 200, and a
- * policy refusal has to reach the client as a real BAD_REQUEST (HTTP 400).
+ * The connection-type gate for `create` and `update`: only Streamable HTTP is
+ * stored. Called BEFORE each method's `try`: the broad catch there turns any
+ * throw into `success: false` inside an HTTP 200, and this refusal has to reach
+ * the client as a real BAD_REQUEST (HTTP 400).
  */
-function refuseStdioServerUnlessAllowed(type: string | undefined): void {
-  if (isStdioServerType(type) && !stdioServersAllowed()) {
-    throw new TRPCError({
-      code: "BAD_REQUEST",
-      message: STDIO_SERVERS_DISABLED_MESSAGE,
-    });
-  }
+function refuseUnsupportedServerType(type: string): void {
+  if (isSupportedMcpServerType(type)) return;
+  throw new TRPCError({
+    code: "BAD_REQUEST",
+    message: UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE,
+  });
 }
 
 /** How many refused bulk-import names the BAD_REQUEST message lists. */
 const BULK_IMPORT_REFUSED_NAMES_SHOWN = 10;
 
 /**
- * The stdio policy gate for `bulkImport`: the WHOLE request is refused, before
- * any row is written, when any entry is stdio or normalizes to stdio (no type,
- * an empty type, or a schema alias such as `std`, which the request schema
- * has already turned into "STDIO"). Refusing everything rather than importing
- * the HTTP/SSE entries keeps an import atomic: an administrator never has to
- * work out which half of a config landed. Called before the `try` for the
- * same reason as the gate above.
+ * The same gate for `bulkImport`: the WHOLE request is refused, before any row
+ * is written, when any entry has another type (an entry with a command and no
+ * type is stdio, which the request schema has already worked out). Refusing
+ * everything rather than importing the rest keeps an import atomic: an
+ * administrator never has to work out which half of a config landed. Called
+ * before the `try` for the same reason as the gate above.
  */
-function refuseStdioBulkImportUnlessAllowed(
+function refuseUnsupportedTypesInBulkImport(
   servers: z.infer<typeof BulkImportMcpServersRequestSchema>["mcpServers"],
 ): void {
-  if (stdioServersAllowed()) return;
-  const stdioNames = Object.entries(servers)
-    .filter(([, config]) => isStdioServerType(config.type))
-    .map(([name]) => name);
-  if (stdioNames.length === 0) return;
+  const refused = Object.entries(servers).filter(
+    ([, config]) => !isSupportedMcpServerType(config.type),
+  );
+  if (refused.length === 0) return;
 
-  // Names are caller-supplied object keys with no length bound, so the list
-  // is capped in count and length before it goes back in the message.
-  const shown = stdioNames
+  // Names and types are caller-supplied with no length bound, so the list is
+  // capped in count and length before it goes back in the message.
+  const shown = refused
     .slice(0, BULK_IMPORT_REFUSED_NAMES_SHOWN)
-    .map((name) => JSON.stringify(name.slice(0, 64)))
+    .map(
+      ([name, config]) =>
+        `${JSON.stringify(name.slice(0, 64))} (${config.type.slice(0, 32)})`,
+    )
     .join(", ");
   const more =
-    stdioNames.length > BULK_IMPORT_REFUSED_NAMES_SHOWN
-      ? ` and ${stdioNames.length - BULK_IMPORT_REFUSED_NAMES_SHOWN} more`
+    refused.length > BULK_IMPORT_REFUSED_NAMES_SHOWN
+      ? ` and ${refused.length - BULK_IMPORT_REFUSED_NAMES_SHOWN} more`
       : "";
   throw new TRPCError({
     code: "BAD_REQUEST",
     message:
-      `${STDIO_SERVERS_DISABLED_MESSAGE} Nothing was imported. ` +
-      `Entries that are stdio (an entry with no type is stdio): ${shown}${more}.`,
+      `${UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE} Nothing was imported. ` +
+      `Entries with another type: ${shown}${more}.`,
   });
 }
 
@@ -141,7 +132,7 @@ function namesIdentityHeader(
  * Identity headers are gateway-set only (`lib/metamcp/verified-caller.ts`),
  * so `create` and `update` refuse either name as a stored header key, in any
  * casing and with surrounding whitespace ignored. Called before each method's
- * `try`, for the same reason as the stdio gate above.
+ * `try`, for the same reason as the type gate above.
  *
  * Rows that already store one are not rewritten here. The pooled transport
  * drops the stored copy on every connection (`storedHeadersForPool` in
@@ -163,7 +154,7 @@ function refuseStoredIdentityHeaders(
 /**
  * The same refusal for `bulkImport`: the WHOLE request is refused, before any
  * row is written, when any entry stores either header, so an import is never
- * half applied (as with the stdio gate).
+ * half applied (as with the type gate).
  */
 function refuseStoredIdentityHeadersInBulkImport(
   servers: z.infer<typeof BulkImportMcpServersRequestSchema>["mcpServers"],
@@ -193,7 +184,7 @@ function replyDetailFor(actor: AuditActor | undefined): ServerDetailLevel {
 
 /**
  * The coded refusals of an operator-scope admin-plane key's attempt to create
- * a server or to change a server's connection. A server's address, command and
+ * a server or to change a server's connection. A server's address and
  * credentials are declared in the reviewed servers file and applied by the
  * configuration sync (sync scope); the operator scope keeps rename and
  * description (the metadata-only update variant). Fixed sentences, naming no
@@ -301,9 +292,8 @@ function serverUpdateEvent(written: {
       name: written.server.name,
       type: written.server.type,
       // Which fields this write changed and the previous and new value of
-      // each that cannot hold a credential. The connection fields (command,
-      // args, url, env, bearer token, headers) are named when changed and
-      // never recorded by value.
+      // each that cannot hold a credential. The connection fields (url, bearer
+      // token, headers) are named when changed and never recorded by value.
       ...describeUpdate(
         written.previous,
         written.server,
@@ -328,7 +318,7 @@ export const mcpServersImplementations = {
       "operator_server_create",
       "mcpserver.create",
     );
-    refuseStdioServerUnlessAllowed(input.type);
+    refuseUnsupportedServerType(input.type);
     refuseStoredIdentityHeaders(input.headers);
     try {
       // Determine user ownership based on input.user_id or default to current user
@@ -336,11 +326,11 @@ export const mcpServersImplementations = {
         input.user_id !== undefined ? input.user_id : null;
 
       // SECRETS. An MCP server row carries the VENDOR credentials this
-      // gateway uses to reach a third party: `bearerToken`, `env`, and
-      // `headers` (which is where an API key lives for an HTTP backend). None
-      // of the three appears in the audit event, and none may be added:
-      // `audit_log` is append-only and un-clearable by design, so a credential
-      // written into it cannot be taken back out. Identity and transport only.
+      // gateway uses to reach a third party: `bearerToken` and `headers` (which
+      // is where an API key lives for an HTTP backend). Neither appears in the
+      // audit event, and neither may be added: `audit_log` is append-only and
+      // un-clearable by design, so a credential written into it cannot be taken
+      // back out. Identity and transport only.
       //
       // For an admin-plane key the row and its audit row are one transaction
       // (an audit failure fails the create); for everyone else the event is
@@ -496,7 +486,7 @@ export const mcpServersImplementations = {
     userId: string,
     actor?: AuditActor,
   ): Promise<z.infer<typeof BulkImportMcpServersResponseSchema>> => {
-    refuseStdioBulkImportUnlessAllowed(input.mcpServers);
+    refuseUnsupportedTypesInBulkImport(input.mcpServers);
     refuseStoredIdentityHeadersInBulkImport(input.mcpServers);
     try {
       const serversToInsert = [];
@@ -514,14 +504,10 @@ export const mcpServersImplementations = {
             );
           }
 
-          // Provide default type if not specified
           const serverWithDefaults = {
             name: serverName,
-            type: serverConfig.type || ("STDIO" as const),
+            type: SUPPORTED_MCP_SERVER_TYPE,
             description: serverConfig.description || null,
-            command: serverConfig.command || null,
-            args: serverConfig.args || [],
-            env: serverConfig.env || {},
             url: serverConfig.url || null,
             bearerToken: undefined,
             headers: serverConfig.headers || {},
@@ -577,7 +563,7 @@ export const mcpServersImplementations = {
       // import that did not occur.
       //
       // Server NAMES only, never the configs — a bulk import body is a JSON
-      // blob of `env` and `headers`, i.e. the densest concentration of vendor
+      // blob of `headers`, i.e. the densest concentration of vendor
       // credentials this API accepts. Names answer "what appeared" without
       // copying any of it into an un-deletable table, and are clamped because
       // they are caller-supplied object keys with no length bound.
@@ -779,7 +765,7 @@ export const mcpServersImplementations = {
     // Before the existence and ownership reads as well as the write: the
     // answer does not depend on the row. An operator-scope key may send only
     // the metadata-only variant; the full variant (the one that carries a
-    // connection) is refused whatever it holds. The stdio and identity-header
+    // connection) is refused whatever it holds. The type and identity-header
     // gates apply to the full variant, the only one with those fields.
     if (!isMetadataOnly(input)) {
       await refuseOperatorScope(
@@ -788,9 +774,9 @@ export const mcpServersImplementations = {
         "mcpserver.update",
         input.uuid,
       );
-      // An existing stdio row can still be switched to Streamable HTTP or
-      // SSE, and deleted, with the flag off.
-      refuseStdioServerUnlessAllowed(input.type);
+      // An existing STDIO or SSE row can still be switched to Streamable HTTP,
+      // renamed and deleted.
+      refuseUnsupportedServerType(input.type);
       refuseStoredIdentityHeaders(input.headers);
     }
     try {
@@ -910,30 +896,16 @@ export const mcpServersImplementations = {
         };
       }
       const updatedServer = result.server;
-      // A metadata-only write cannot change a stdio connection or recover its
-      // error gate. Only a full update keeps the stdio recovery side effects;
-      // a rename or description must leave error status and Inspector sessions
-      // alone, just as it does for an HTTP server.
-      const fullStdioUpdate =
-        !isMetadataOnly(input) &&
-        updatedServer.type === McpServerTypeEnum.enum.STDIO;
 
       // Inspector sessions opened from this row (and any still opening on it)
       // hold a transport built from the row as it was. Close them, first and
       // whatever the pooled invalidation below does, when the write changed
-      // where the gateway connects or what it presents there; when a full
-      // update writes a stdio row, whose command, args and env that report
-      // does not cover;
-      // or when the locked write changed the owner, who decides who may see
-      // the row. A re-save that changed none of this (the sync's routine one,
-      // made for every row on every run) leaves them open, as the pool does.
-      // This never throws, so it cannot turn the committed write into a
-      // failure.
-      if (
-        result.destinationOrCredentialChanged ||
-        fullStdioUpdate ||
-        result.ownershipChanged
-      ) {
+      // where the gateway connects or what it presents there, or when the
+      // locked write changed the owner, who decides who may see the row. A
+      // re-save that changed none of this (the sync's routine one, made for
+      // every row on every run) leaves them open, as the pool does. This never
+      // throws, so it cannot turn the committed write into a failure.
+      if (result.destinationOrCredentialChanged || result.ownershipChanged) {
         await closeInspectorSessionsForServer(updatedServer.uuid);
       }
 
@@ -949,21 +921,6 @@ export const mcpServersImplementations = {
           "<update-trigger>",
           updatedServer.uuid,
         );
-      }
-
-      // Reset error status for full stdio updates only.
-      if (fullStdioUpdate) {
-        try {
-          await serverErrorTracker.resetServerErrorState(updatedServer.uuid);
-          logger.info(
-            `Reset error status for updated stdio server: ${updatedServer.name} (${updatedServer.uuid})`,
-          );
-        } catch (error) {
-          logger.error(
-            `Error resetting error status for updated stdio server ${updatedServer.name} (${updatedServer.uuid}):`,
-            describeDbError(error),
-          );
-        }
       }
 
       // Invalidate idle session for the updated server to refresh with new parameters (async)
@@ -1099,6 +1056,14 @@ export const mcpServersImplementations = {
         };
       }
 
+      // Nothing connects such a row, so "reconnected" would be untrue.
+      if (!isSupportedMcpServerType(server.type)) {
+        return {
+          success: false as const,
+          message: UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE,
+        };
+      }
+
       // Full pooled-connection cascade. Unlike the update path's
       // invalidateIdleSession (which rebuilds only the idle spare and leaves
       // live consumers on their stale connections), invalidateServerConnection
@@ -1114,22 +1079,6 @@ export const mcpServersImplementations = {
         "<reconnect-trigger>",
         server.uuid,
       );
-
-      // Clear the STDIO error circuit breaker so an ERROR-gated server can
-      // actually rebuild on the next request — a gateway restart clears this
-      // state too, and reconnect is the restart's replacement. Mirrors the
-      // reset the active-session health sweep runs right after its own
-      // invalidateServerConnection cascade. Best-effort: a reset failure must
-      // not fail the reconnect (the connections are already dropped), so it is
-      // logged, not thrown.
-      await serverErrorTracker
-        .resetServerErrorState(server.uuid)
-        .catch((error) => {
-          logger.error(
-            `Error resetting error state during reconnect of ${server.name} (${server.uuid}):`,
-            describeDbError(error),
-          );
-        });
 
       // Refresh the idle MetaMCP + OpenAPI aggregations and drop the tool
       // override caches for every namespace that includes this server, so the
@@ -1181,37 +1130,6 @@ export const mcpServersImplementations = {
         success: false as const,
         message: "Failed to reconnect MCP server",
       };
-    }
-  },
-
-  /**
-   * `mcpServers.resetErrors`: the implementation the cookie-only REST reset
-   * route shares (lib/metamcp/reset-server-errors). Coded errors reach the
-   * caller as themselves (NOT_FOUND, the change budget, a rule); an audit
-   * write failure is the fixed sentence every audited change answers with;
-   * anything else propagates and is masked by the error formatter. Never
-   * `success: false` inside a 200.
-   */
-  resetErrors: async (
-    input: z.infer<typeof ResetMcpServerErrorsRequestSchema>,
-    actor?: AuditActor,
-  ): Promise<z.infer<typeof ResetMcpServerErrorsResponseSchema>> => {
-    try {
-      return await resetServerErrors(input, actor);
-    } catch (error) {
-      if (error instanceof AdminAuditWriteError) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: ADMIN_AUDIT_WRITE_FAILED_MESSAGE,
-        });
-      }
-      if (!(error instanceof TRPCError)) {
-        logger.error(
-          "Error resetting MCP server error state:",
-          describeDbError(error),
-        );
-      }
-      throw error;
     }
   },
 };

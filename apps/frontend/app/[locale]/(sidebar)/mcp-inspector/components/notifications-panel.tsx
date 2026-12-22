@@ -2,7 +2,6 @@
 
 import {
   Activity,
-  AlertTriangle,
   Bell,
   ChevronDown,
   ChevronUp,
@@ -29,13 +28,12 @@ interface NotificationsPanelProps {
   onRemoveNotification: (id: string) => void;
 }
 
-type NotificationFilterType = "all" | "info" | "progress" | "stderr";
+type NotificationFilterType = "all" | "info" | "progress";
 
 interface NotificationCounts {
   all: number;
   info: number;
   progress: number;
-  stderr: number;
 }
 
 export function NotificationsPanel({
@@ -53,14 +51,11 @@ export function NotificationsPanel({
       all: notifications.length,
       info: 0,
       progress: 0,
-      stderr: 0,
     };
 
     // Count notifications by type
     notifications.forEach((notification) => {
-      if (notification.type === "stderr") {
-        counts.stderr++;
-      } else if (notification.notification.method?.includes("progress")) {
+      if (notification.notification.method?.includes("progress")) {
         counts.progress++;
       } else {
         counts.info++;
@@ -70,15 +65,11 @@ export function NotificationsPanel({
     // Filter notifications based on active filter
     const filtered = notifications.filter((notification) => {
       if (activeFilter === "all") return true;
-      if (activeFilter === "stderr") return notification.type === "stderr";
       if (activeFilter === "progress") {
         return notification.notification.method?.includes("progress");
       }
       if (activeFilter === "info") {
-        return (
-          notification.type !== "stderr" &&
-          !notification.notification.method?.includes("progress")
-        );
+        return !notification.notification.method?.includes("progress");
       }
       return true;
     });
@@ -91,17 +82,6 @@ export function NotificationsPanel({
   };
 
   const getNotificationTypeInfo = (notification: NotificationEntry) => {
-    if (notification.type === "stderr") {
-      return {
-        icon: AlertTriangle,
-        color: "text-red-600 dark:text-red-400",
-        bgColor: "bg-red-50 dark:bg-red-950/20",
-        borderColor: "border-red-200 dark:border-red-800",
-        badge: "stderr",
-        badgeVariant: "destructive" as const,
-      };
-    }
-
     // Handle different notification methods
     const method = notification.notification.method;
     if (method?.includes("progress")) {
@@ -126,16 +106,6 @@ export function NotificationsPanel({
   };
 
   const renderNotificationContent = (notification: NotificationEntry) => {
-    if (notification.type === "stderr") {
-      return (
-        <div className="text-xs text-red-700 dark:text-red-300 font-mono bg-red-50 dark:bg-red-950/20 p-1.5 rounded border border-red-200 dark:border-red-800">
-          {(notification.notification as any).params?.content ||
-            "stderr output"}
-        </div>
-      );
-    }
-
-    // For other notifications, display the method and params
     const method = notification.notification.method;
     const params = (notification.notification as any).params;
 
@@ -246,20 +216,6 @@ export function NotificationsPanel({
                     className="text-xs h-3.5 px-1 ml-1"
                   >
                     {counts.progress}
-                  </Badge>
-                </TabsTrigger>
-
-                <TabsTrigger
-                  value="stderr"
-                  className="text-xs h-6 px-3 flex items-center gap-1"
-                >
-                  <AlertTriangle className="h-3 w-3" />
-                  Stderr
-                  <Badge
-                    variant={counts.stderr > 0 ? "destructive" : "outline"}
-                    className="text-xs h-3.5 px-1 ml-1"
-                  >
-                    {counts.stderr}
                   </Badge>
                 </TabsTrigger>
               </TabsList>

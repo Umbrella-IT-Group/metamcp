@@ -1,5 +1,5 @@
 import {
-  McpServerErrorStatusEnum,
+  isSupportedMcpServerType,
   McpServerStatusEnum,
   type NamespaceToolPolicy,
   ServerParameters,
@@ -31,8 +31,8 @@ import { sanitizeName } from "./utils";
  * THE DEFECT THIS REPLACES. Both paths walked every server in the namespace,
  * opened (or waited on) a session for each one, and only then compared the
  * server's name with the tool's prefix. When the owning server had no session
- * at that moment (a connection cap, a reconnect or teardown in flight, the
- * error gate) the only rescue was a fallback that resolves the server from the
+ * at that moment (a connection cap, a reconnect or teardown in flight) the
+ * only rescue was a fallback that resolves the server from the
  * namespace's ACTIVE tool mapping rows. A namespace with no mapping rows (the
  * `allow_all` default, never curated) could never be rescued, and every one of
  * those misses answered `Unknown tool: <name>`, the text a typo gets. Under
@@ -257,7 +257,8 @@ export async function routeUnmappedToolCall(
         sanitizeName(row.serverName || "") === serverPrefix,
     );
     // No params means the server is not routable right now (removed, an
-    // INACTIVE mount, or error-gated); the decision below tells those apart.
+    // INACTIVE mount, or an unsupported connection type); the decision below
+    // tells those apart.
     const paramsForMatch = match ? serverParams[match.serverUuid] : undefined;
 
     if (match && paramsForMatch) {
@@ -337,13 +338,13 @@ export async function routeUnmappedToolCall(
 /**
  * The error for a call that could not be routed. A noted unavailable owner
  * answers unavailable. Before answering `Unknown tool`, the namespace's
- * mounted servers are read once more, error-gated ones included: a gated
- * server under the prefix answers unavailable (`error_gated`); a routable,
- * ungated one the first read missed answers unavailable
- * (`routing_lookup_failed`); anything else `Unknown tool`. A failed read also
- * answers `routing_lookup_failed` rather than calling a possibly real tool
- * unknown. A successful negative listing rules out only its own server, not
- * another mounted server with the same name that the routable read omitted.
+ * mounted servers are read once more, those of an unsupported type included:
+ * such a server under the prefix answers unavailable
+ * (`unsupported_connection_type`); a routable one the first read missed answers
+ * unavailable (`routing_lookup_failed`); anything else `Unknown tool`. A failed
+ * read also answers `routing_lookup_failed` rather than calling a possibly real
+ * tool unknown. A successful negative listing rules out only its own server,
+ * not another mounted server with the same name that the routable read omitted.
  */
 async function unroutedToolError(options: {
   namespaceUuid: string;
@@ -388,18 +389,22 @@ async function unroutedToolError(options: {
       (options.includeInactiveServers ||
         state.mountStatus === McpServerStatusEnum.enum.ACTIVE),
   );
-  const gated = owners.find(
-    (state) => state.errorStatus !== McpServerErrorStatusEnum.enum.NONE,
+  const unsupported = owners.find(
+    (state) => !isSupportedMcpServerType(state.type),
   );
-  if (gated) {
-    return new BackendUnavailableError(toolName, gated.name, "error_gated");
+  if (unsupported) {
+    return new BackendUnavailableError(
+      toolName,
+      unsupported.name,
+      "unsupported_connection_type",
+    );
   }
-  // Mounted, routable and not gated, yet absent from the routable set this
-  // call read moments ago: that read failed (getMcpServers answers an empty
+  // Mounted and routable, yet absent from the routable set this call read
+  // moments ago: that read failed (getMcpServers answers an empty
   // set on a database error, it does not throw) or the server was mounted in
   // between. Either way the name is not unknown, so it must not read as one.
-  // (getMcpServers also skips an SSE or Streamable-HTTP server stored with no
-  // url, a database-only edge the API refuses; that one lands here too.)
+  // (getMcpServers also skips a server stored with no url, a database-only edge
+  // the API refuses; that one lands here too.)
   const unread = owners[0];
   if (unread) {
     return new BackendUnavailableError(

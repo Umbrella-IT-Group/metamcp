@@ -11,14 +11,14 @@
  * Driven over a real socket through the real router, the real proxy wiring
  * (lib/mcp-proxy) and a real SDK server transport. The upstream end is a
  * stand-in client transport that answers each request, so no connection
- * leaves the process; the destination guard, the database and the pool are
- * faked. Dropping `maxRequestBodySize` from the route fails these tests.
+ * leaves the process; the destination guard and the database are faked.
+ * Dropping `maxRequestBodySize` from the route fails these tests.
  *
  * A refused initialize must not leave its upstream transport behind: the route
- * starts it (a STDIO child, an SSE stream) before the body is read, and the
- * 413 carries no session id, so nothing could ever close it afterwards. The
- * stand-in counts starts and closes to pin that a declared oversize starts
- * nothing and a body refused while it is read closes what it started.
+ * starts it before the body is read, and the 413 carries no session id, so
+ * nothing could ever close it afterwards. The stand-in counts starts and
+ * closes to pin that a declared oversize starts nothing and a body refused
+ * while it is read closes what it started.
  */
 import type { Server as HttpServer } from "node:http";
 
@@ -85,9 +85,6 @@ vi.mock("../../db/repositories", () => ({
   },
 }));
 vi.mock("../../db/index", () => ({ db: {}, pool: {} }));
-vi.mock("../../lib/metamcp/mcp-server-pool", () => ({
-  mcpServerPool: { handleServerCrashWithoutNamespace: vi.fn() },
-}));
 vi.mock("../../lib/metamcp/client", () => ({
   transformDockerUrl: (url: string) => url,
 }));

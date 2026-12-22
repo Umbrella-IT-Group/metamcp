@@ -3,7 +3,8 @@ import type { ConnectionStatus } from "@/lib/constants";
 /**
  * What the server page's tools panel shows.
  *
- *   server-error      the row is marked ERROR; the page does not connect.
+ *   unsupported       a connection type the gateway no longer opens; the page
+ *                     does not connect.
  *   tools             connected; the tool list itself.
  *   connecting        a connect is under way; the loading placeholder.
  *   connection-error  the connect failed; an error, not the placeholder.
@@ -13,17 +14,17 @@ import type { ConnectionStatus } from "@/lib/constants";
  * server the proxy refused looked like one still loading, with no end.
  */
 export type ToolsPanelView =
-  | "server-error"
+  | "unsupported"
   | "tools"
   | "connecting"
   | "connection-error"
   | "idle";
 
 export function toolsPanelView(
-  serverInError: boolean,
+  supportedType: boolean,
   connectionStatus: ConnectionStatus,
 ): ToolsPanelView {
-  if (serverInError) return "server-error";
+  if (!supportedType) return "unsupported";
   switch (connectionStatus) {
     case "connected":
       return "tools";

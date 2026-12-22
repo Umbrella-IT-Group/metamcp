@@ -401,13 +401,9 @@ describe("namespaces.get", () => {
           name: "srv",
           description: null,
           type: "STREAMABLE_HTTP",
-          command: "canary-command-3f2a91",
-          args: ["canary-arg-71be04"],
           url: "https://canary-user:canary-pass@vendor.internal/canary-path-d1f60b",
-          env: { TOKEN: "canary-env-value-c05d17" },
           bearerToken: "enc:v1:canary",
           headers: { Authorization: "canary-header-value-9a44e2" },
-          error_status: "NONE",
           created_at: new Date("2026-11-01T00:00:00Z"),
           user_id: null,
           status: "ACTIVE",
@@ -428,15 +424,11 @@ describe("namespaces.get", () => {
 
     expect(JSON.stringify(names)).not.toContain("canary-");
     expect(names.data?.servers[0]).toMatchObject({
-      env: { TOKEN: "" },
       headers: { Authorization: "" },
       url: null,
-      command: null,
-      args: [],
     });
     expect(full.data?.servers[0]).toMatchObject({
-      env: { TOKEN: "canary-env-value-c05d17" },
-      command: "canary-command-3f2a91",
+      headers: { Authorization: "canary-header-value-9a44e2" },
     });
   });
 });

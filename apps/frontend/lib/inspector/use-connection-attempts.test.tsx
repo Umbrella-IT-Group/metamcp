@@ -85,7 +85,6 @@ vi.mock("@modelcontextprotocol/sdk/client/auth.js", async (importOriginal) => ({
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 
 import { useConnection } from "@/hooks/useConnection";
-import { StdErrNotificationSchema } from "@/lib/notificationTypes";
 
 import { RpcTrafficStore } from "./rpc-traffic/store";
 
@@ -118,9 +117,6 @@ const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const SERVER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TARGET_A: Props = {
   mcpServerUuid: SERVER,
-  transportType: "STREAMABLE_HTTP",
-  command: "",
-  args: "",
   url: "/mcp-proxy/metamcp/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/mcp",
   isMetaMCP: true,
   captureTraffic: true,
@@ -425,101 +421,93 @@ describe("the connection hook's attempts", () => {
     });
   });
 
-  it.each(["STDIO", "STREAMABLE_HTTP"] as const)(
-    "blocks SDK-managed sign-in after a late %s handshake 401",
-    async (transportType) => {
-      const realConnect = Client.prototype.connect;
-      const net = network();
-      // The first attempt uses the real SDK handshake and OAuth path. The
-      // replacement connects immediately through network()'s normal stub.
-      vi.mocked(Client.prototype.connect).mockImplementationOnce(
-        async function (this: Client, transport: Transport) {
-          net.attempts.push({ client: this, transport });
-          await realConnect.call(this, transport);
-        },
-      );
-      const unauthorized = gate();
-      const requested = gate();
-      const target: Props = {
-        ...TARGET_A,
-        transportType,
-        isMetaMCP: false,
-        url: "https://backend-a.example.test/mcp",
-      };
-      const resourcePath =
-        transportType === "STDIO"
-          ? "/mcp-proxy/server/stdio"
-          : "/mcp-proxy/server/mcp";
-      const location = { href: "https://gateway.example.test/inspector" };
-      vi.stubGlobal("window", { ...window, location });
-      const stored = new Map<string, string>();
-      vi.stubGlobal("sessionStorage", {
-        setItem: (key: string, value: string) => stored.set(key, value),
-        getItem: (key: string) => stored.get(key) ?? null,
-        removeItem: (key: string) => stored.delete(key),
-      });
-      const discovery = vi.fn();
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: string | URL | Request) => {
-          const url = new URL(
-            input instanceof Request ? input.url : String(input),
-          );
-          if (url.pathname === "/mcp-proxy/server/health") {
-            return new Response(JSON.stringify({ status: "ok" }));
-          }
-          if (url.pathname === resourcePath) {
-            requested.open();
-            await unauthorized.promise;
-            return new Response("Unauthorized", { status: 401 });
-          }
-          if (
-            url.pathname.startsWith("/.well-known/oauth-protected-resource")
-          ) {
-            discovery();
-            return Response.json({
-              resource: `https://gateway.example.test${resourcePath}`,
-              authorization_servers: ["https://login.example.test"],
-            });
-          }
-          if (
-            url.href ===
-            "https://login.example.test/.well-known/oauth-authorization-server"
-          ) {
-            return Response.json({
-              issuer: "https://login.example.test",
-              authorization_endpoint: "https://login.example.test/authorize",
-              token_endpoint: "https://login.example.test/token",
-              response_types_supported: ["code"],
-              code_challenge_methods_supported: ["S256"],
-            });
-          }
-          throw new Error(`Unexpected request: ${url.href}`);
-        }),
-      );
-      const hook = await mounted(target);
-      const pending = await hook.start(() => hook.current.connect());
-      await requested.promise;
-      expect(hook.current.connectionStatus).toBe("connecting");
+  it("blocks SDK-managed sign-in after a late handshake 401", async () => {
+    const realConnect = Client.prototype.connect;
+    const net = network();
+    // The first attempt uses the real SDK handshake and OAuth path. The
+    // replacement connects immediately through network()'s normal stub.
+    vi.mocked(Client.prototype.connect).mockImplementationOnce(async function (
+      this: Client,
+      transport: Transport,
+    ) {
+      net.attempts.push({ client: this, transport });
+      await realConnect.call(this, transport);
+    });
+    const unauthorized = gate();
+    const requested = gate();
+    const target: Props = {
+      ...TARGET_A,
+      isMetaMCP: false,
+      url: "https://backend-a.example.test/mcp",
+    };
+    const resourcePath = "/mcp-proxy/server/mcp";
+    const location = { href: "https://gateway.example.test/inspector" };
+    vi.stubGlobal("window", { ...window, location });
+    const stored = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      setItem: (key: string, value: string) => stored.set(key, value),
+      getItem: (key: string) => stored.get(key) ?? null,
+      removeItem: (key: string) => stored.delete(key),
+    });
+    const discovery = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+        );
+        if (url.pathname === "/mcp-proxy/server/health") {
+          return new Response(JSON.stringify({ status: "ok" }));
+        }
+        if (url.pathname === resourcePath) {
+          requested.open();
+          await unauthorized.promise;
+          return new Response("Unauthorized", { status: 401 });
+        }
+        if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+          discovery();
+          return Response.json({
+            resource: `https://gateway.example.test${resourcePath}`,
+            authorization_servers: ["https://login.example.test"],
+          });
+        }
+        if (
+          url.href ===
+          "https://login.example.test/.well-known/oauth-authorization-server"
+        ) {
+          return Response.json({
+            issuer: "https://login.example.test",
+            authorization_endpoint: "https://login.example.test/authorize",
+            token_endpoint: "https://login.example.test/token",
+            response_types_supported: ["code"],
+            code_challenge_methods_supported: ["S256"],
+          });
+        }
+        throw new Error(`Unexpected request: ${url.href}`);
+      }),
+    );
+    const hook = await mounted(target);
+    const pending = await hook.start(() => hook.current.connect());
+    await requested.promise;
+    expect(hook.current.connectionStatus).toBe("connecting");
 
-      await hook.render({
-        ...target,
-        url: "https://backend-b.example.test/mcp",
-      });
-      await hook.run(() => hook.current.connect());
-      await hook.complete(pending, unauthorized.open);
+    await hook.render({
+      ...target,
+      url: "https://backend-b.example.test/mcp",
+    });
+    await hook.run(() => hook.current.connect());
+    await hook.complete(pending, unauthorized.open);
 
-      expect(discovery).toHaveBeenCalled();
-      expect(auth).not.toHaveBeenCalled();
-      expect(redirectAuth).not.toHaveBeenCalled();
-      expect(saveVerifier).not.toHaveBeenCalled();
-      expect(location.href).toBe("https://gateway.example.test/inspector");
-      expect(stored.has("test-code-verifier")).toBe(false);
-      expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-      expect(hook.current.connectionStatus).toBe("connected");
-      await hook.unmount();
-    },
-  );
+    expect(discovery).toHaveBeenCalled();
+    expect(auth).not.toHaveBeenCalled();
+    expect(redirectAuth).not.toHaveBeenCalled();
+    expect(saveVerifier).not.toHaveBeenCalled();
+    expect(location.href).toBe("https://gateway.example.test/inspector");
+    expect(stored.has("test-code-verifier")).toBe(false);
+    expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
+    expect(hook.current.connectionStatus).toBe("connected");
+    await hook.unmount();
+  });
 
   it("blocks hook-managed sign-in that becomes stale during authorization", async () => {
     const net = network();
@@ -616,7 +604,6 @@ describe("the connection hook's attempts", () => {
       const hook = await mounted({
         ...TARGET_A,
         isMetaMCP: false,
-        transportType: "STREAMABLE_HTTP",
       });
       const started = await hook.start(() => hook.current.connect());
       if (retryError) {
@@ -718,9 +705,6 @@ describe("the connection hook's attempts", () => {
     net.connectGates.push(first);
     const streamable: Props = {
       mcpServerUuid: SERVER,
-      transportType: "STREAMABLE_HTTP",
-      command: "",
-      args: "",
       url: "https://backend.example.test/mcp",
       captureTraffic: true,
     };
@@ -782,30 +766,24 @@ describe("the connection hook's attempts", () => {
     await hook.unmount();
   });
 
-  it.each(["SSE", "STREAMABLE_HTTP"] as const)(
+  // Both are reached over Streamable HTTP, so both have a session to end.
+  it.each([
+    ["a namespace", false],
+    ["a server", true],
+  ] as const)(
     "closes the previous transport when the target changes to %s",
-    async (nextType) => {
+    async (_next, previousIsNamespace) => {
       const net = network();
-      const previousType = nextType === "SSE" ? "STREAMABLE_HTTP" : "SSE";
       const hook = await mounted({
         ...TARGET_A,
-        isMetaMCP: false,
-        transportType: previousType,
+        isMetaMCP: previousIsNamespace,
       });
       await hook.run(() => hook.current.connect());
-      await hook.render({
-        ...TARGET_B,
-        isMetaMCP: false,
-        transportType: nextType,
-      });
+      await hook.render({ ...TARGET_B, isMetaMCP: !previousIsNamespace });
       net.order.length = 0;
 
       await hook.run(() => hook.current.disconnect());
-      expect(net.order).toEqual(
-        previousType === "STREAMABLE_HTTP"
-          ? ["terminateSession", "close"]
-          : ["close"],
-      );
+      expect(net.order).toEqual(["terminateSession", "close"]);
       expect(net.closed).toEqual([net.attempts[0]?.client]);
       await hook.unmount();
     },
@@ -867,24 +845,18 @@ describe("the connection hook's attempts", () => {
     const handshake = gate();
     net.connectGates.push(handshake);
     const onNotification = vi.fn();
-    const onStdErrNotification = vi.fn();
     const registered = vi.spyOn(Client.prototype, "setNotificationHandler");
-    const hook = await mounted({
-      ...TARGET_A,
-      onNotification,
-      onStdErrNotification,
-    });
+    const hook = await mounted({ ...TARGET_A, onNotification });
     const pending = await hook.start(() => hook.current.connect());
     const first = net.attempts[0]?.client;
     const handlers = registered.mock.calls
       .filter(
         ([schema], index) =>
           registered.mock.contexts[index] === first &&
-          (schema === LoggingMessageNotificationSchema ||
-            schema === StdErrNotificationSchema),
+          schema === LoggingMessageNotificationSchema,
       )
       .map(([, handler]) => handler);
-    expect(handlers).toHaveLength(2);
+    expect(handlers).toHaveLength(1);
     await hook.run(async () => {
       for (const handler of handlers) {
         await handler({ method: "notifications/test" });
@@ -894,11 +866,9 @@ describe("the connection hook's attempts", () => {
       });
     });
     expect(onNotification).toHaveBeenCalledTimes(2);
-    expect(onStdErrNotification).toHaveBeenCalledOnce();
     onNotification.mockClear();
-    onStdErrNotification.mockClear();
 
-    await hook.render({ ...TARGET_B, onNotification, onStdErrNotification });
+    await hook.render({ ...TARGET_B, onNotification });
     await hook.run(() => hook.current.connect());
     await hook.run(async () => {
       for (const handler of handlers) {
@@ -910,7 +880,6 @@ describe("the connection hook's attempts", () => {
     });
 
     expect(onNotification).not.toHaveBeenCalled();
-    expect(onStdErrNotification).not.toHaveBeenCalled();
     await hook.complete(pending, handshake.open);
     await hook.unmount();
   });
@@ -1008,7 +977,6 @@ describe("the connection hook's attempts", () => {
     const hook = await mounted({
       ...TARGET_A,
       isMetaMCP: false,
-      transportType: "STREAMABLE_HTTP",
     });
     await hook.run(() => hook.current.connect());
     const failure = new Error("session DELETE refused");
@@ -1090,10 +1058,7 @@ describe("the connection hook's attempts", () => {
 // proxy request, and the proxy answers the way it refuses a server.
 describe("which server the hook asks the proxy to open", () => {
   const REGISTERED = "dddddddd-4444-4444-8444-dddddddddddd";
-  const TRANSPORTS = [
-    ["STREAMABLE_HTTP", "/mcp-proxy/server/mcp"],
-    ["SSE", "/mcp-proxy/server/sse"],
-  ] as const;
+  const PROXY_PATH = "/mcp-proxy/server/mcp";
 
   /** Every URL the hook fetches; the proxy refuses the server. */
   const refusingProxy = (): URL[] => {
@@ -1121,133 +1086,57 @@ describe("which server the hook asks the proxy to open", () => {
     return requested;
   };
 
-  it.each(TRANSPORTS)(
-    "names a registered %s server by uuid alone, and a refusal ends in error",
-    async (transportType, path) => {
-      const requested = refusingProxy();
-      const hook = await mounted({
-        mcpServerUuid: REGISTERED,
-        transportType,
-        command: "",
-        args: "",
-        url: "http://mcp-backend.example.com:3000/mcp?api_key=ROW-SECRET",
-      });
-
-      await hook.run(() => hook.current.connect());
-
-      const proxy = requested.find((url) => url.pathname === path);
-      expect(proxy?.searchParams.get("mcpServerUuid")).toBe(REGISTERED);
-      expect(proxy?.searchParams.get("transportType")).toBe(transportType);
-      expect(proxy?.searchParams.has("url")).toBe(false);
-      expect(proxy?.href).not.toContain("ROW-SECRET");
-      expect(hook.current.connectionStatus).toBe("error");
-      await hook.unmount();
-    },
-  );
-
-  describe("a STDIO server", () => {
-    const COMMAND = "npx";
-    const ARGS = "-y some-server --token ARG-SECRET";
-
-    it("is opened by uuid alone: no command or arguments in the URL", async () => {
-      const requested = refusingProxy();
-      const hook = await mounted({
-        mcpServerUuid: REGISTERED,
-        transportType: "STDIO",
-        command: COMMAND,
-        args: ARGS,
-        url: "",
-      });
-
-      await hook.run(() => hook.current.connect());
-
-      const proxy = requested.find(
-        (url) => url.pathname === "/mcp-proxy/server/stdio",
-      );
-      expect(proxy?.searchParams.get("mcpServerUuid")).toBe(REGISTERED);
-      expect(proxy?.searchParams.has("command")).toBe(false);
-      expect(proxy?.searchParams.has("args")).toBe(false);
-      expect(proxy?.href).not.toContain("ARG-SECRET");
-      await hook.unmount();
+  it("names a registered server by uuid alone, and a refusal ends in error", async () => {
+    const requested = refusingProxy();
+    const hook = await mounted({
+      mcpServerUuid: REGISTERED,
+      url: "http://mcp-backend.example.com:3000/mcp?api_key=ROW-SECRET",
     });
 
-    it("still sends the command line when there is no uuid to send", async () => {
-      const requested = refusingProxy();
-      const hook = await mounted({
-        mcpServerUuid: "",
-        transportType: "STDIO",
-        command: COMMAND,
-        args: ARGS,
-        url: "",
-      });
+    await hook.run(() => hook.current.connect());
 
-      await hook.run(() => hook.current.connect());
+    const proxy = requested.find((url) => url.pathname === PROXY_PATH);
+    expect(proxy?.searchParams.get("mcpServerUuid")).toBe(REGISTERED);
+    expect(proxy?.searchParams.has("url")).toBe(false);
+    expect(proxy?.href).not.toContain("ROW-SECRET");
+    expect(hook.current.connectionStatus).toBe("error");
+    await hook.unmount();
+  });
 
-      const proxy = requested.find(
-        (url) => url.pathname === "/mcp-proxy/server/stdio",
-      );
-      expect(proxy?.searchParams.has("mcpServerUuid")).toBe(false);
-      expect(proxy?.searchParams.get("command")).toBe(COMMAND);
-      expect(proxy?.searchParams.get("args")).toBe(ARGS);
-      await hook.unmount();
+  it("logs a failed connect by route and server, never by the full URL", async () => {
+    refusingProxy();
+    const hook = await mounted({
+      mcpServerUuid: REGISTERED,
+      url: "http://mcp-backend.example.com:3000/mcp?api_key=ROW-SECRET",
     });
 
-    it.each([
-      ["STDIO", ARGS, ""],
-      ["SSE", "", "http://mcp-backend.example.com:3000/sse?api_key=ROW-SECRET"],
-    ] as const)(
-      "logs a failed %s connect by route and server, never by the full URL",
-      async (transportType, args, url) => {
-        refusingProxy();
-        const hook = await mounted({
-          mcpServerUuid: REGISTERED,
-          transportType,
-          command: COMMAND,
-          args,
-          url,
-        });
+    await hook.run(() => hook.current.connect());
 
-        await hook.run(() => hook.current.connect());
-
-        const logged = vi
-          .mocked(console.error)
-          .mock.calls.map((call) => String(call[0]))
-          .find((line) => line.startsWith("Failed to connect to MCP Server"));
-        expect(logged).toBeDefined();
-        expect(logged).toContain(
-          `/mcp-proxy/server/${transportType.toLowerCase()}`,
-        );
-        expect(logged).toContain(REGISTERED);
-        expect(logged).not.toContain("?");
-        expect(logged).not.toContain("ARG-SECRET");
-        expect(logged).not.toContain("ROW-SECRET");
-        expect(logged).not.toContain("gateway.example.test");
-        await hook.unmount();
-      },
-    );
+    const logged = vi
+      .mocked(console.error)
+      .mock.calls.map((call) => String(call[0]))
+      .find((line) => line.startsWith("Failed to connect to MCP Server"));
+    expect(logged).toBeDefined();
+    expect(logged).toContain(PROXY_PATH);
+    expect(logged).toContain(REGISTERED);
+    expect(logged).not.toContain("?");
+    expect(logged).not.toContain("ROW-SECRET");
+    expect(logged).not.toContain("gateway.example.test");
+    await hook.unmount();
   });
 
   // The compatibility path: a target with no uuid (no current page has one)
   // is still named by its url, and the proxy holds that to public addresses.
-  it.each(TRANSPORTS)(
-    "names a %s target with no uuid by its url",
-    async (transportType, path) => {
-      const requested = refusingProxy();
-      const target = "https://mcp.example.com/mcp";
-      const hook = await mounted({
-        mcpServerUuid: "",
-        transportType,
-        command: "",
-        args: "",
-        url: target,
-      });
+  it("names a target with no uuid by its url", async () => {
+    const requested = refusingProxy();
+    const target = "https://mcp.example.com/mcp";
+    const hook = await mounted({ mcpServerUuid: "", url: target });
 
-      await hook.run(() => hook.current.connect());
+    await hook.run(() => hook.current.connect());
 
-      const proxy = requested.find((url) => url.pathname === path);
-      expect(proxy?.searchParams.get("url")).toBe(target);
-      expect(proxy?.searchParams.has("mcpServerUuid")).toBe(false);
-      await hook.unmount();
-    },
-  );
+    const proxy = requested.find((url) => url.pathname === PROXY_PATH);
+    expect(proxy?.searchParams.get("url")).toBe(target);
+    expect(proxy?.searchParams.has("mcpServerUuid")).toBe(false);
+    await hook.unmount();
+  });
 });

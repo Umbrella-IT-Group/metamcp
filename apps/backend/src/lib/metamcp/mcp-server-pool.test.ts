@@ -46,16 +46,6 @@ vi.mock("../config.service", () => ({
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    recordServerCrash: vi.fn(),
-    resetServerAttempts: vi.fn(),
-    markSuccess: vi.fn(),
-    getServerAttempts: vi.fn().mockReturnValue(0),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-    resetServerErrorState: vi.fn(),
-  },
-}));
 
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
@@ -316,15 +306,10 @@ describe("McpServerPool.invalidateServerConnection — cascade across sessions",
 // -------------------------------------------------------------------
 // Transport-drop cascade (PR #20)
 //
-// HTTP/SSE backends gain `onclose`/`onerror` callbacks that mirror
-// STDIO's `onProcessCrash`. The pool wires those callbacks to a
-// private `handleTransportDrop` that:
-//   1. Cascade-invalidates every pool slot for the affected serverUuid
-//      (reusing PR #16's path — which fires PR #19 list_changed
-//      subscribers on the way out).
-//   2. Resets the error-tracker count IF the last success was within
-//      the recovery-reset threshold (transient bounce, not real
-//      failure).
+// The pool wires a transport's `onclose`/`onerror` callbacks to a private
+// `handleTransportDrop` that cascade-invalidates every pool slot for the
+// affected serverUuid (reusing PR #16's path — which fires PR #19
+// list_changed subscribers on the way out).
 // -------------------------------------------------------------------
 
 describe("McpServerPool.isPooledClient", () => {
@@ -387,7 +372,6 @@ describe("McpServerPool.handleTransportDrop — recovery cascade", () => {
   let internals: {
     activeSessions: Record<string, Record<string, FakeClient>>;
     idleSessions: Record<string, FakeClient>;
-    serverLastSuccessAt: Record<string, number>;
     handleTransportDrop: (
       serverUuid: string,
       reason: "close" | "error",
@@ -395,16 +379,11 @@ describe("McpServerPool.handleTransportDrop — recovery cascade", () => {
     ) => Promise<void>;
   };
 
-  beforeEach(async () => {
-    const trackerModule = await import("./server-error-tracker");
-    vi.mocked(trackerModule.serverErrorTracker.resetServerAttempts).mockClear();
-    vi.mocked(trackerModule.serverErrorTracker.markSuccess).mockClear();
-
+  beforeEach(() => {
     pool = new PoolConstructor();
     internals = pool as never;
     internals.activeSessions = {};
     internals.idleSessions = {};
-    internals.serverLastSuccessAt = {};
   });
 
   it("cascade-invalidates every pool slot on transport drop", async () => {
@@ -435,42 +414,6 @@ describe("McpServerPool.handleTransportDrop — recovery cascade", () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(subscriber).toHaveBeenCalledTimes(1);
-  });
-
-  it("resets error tracker when drop occurs within recovery threshold", async () => {
-    const trackerModule = await import("./server-error-tracker");
-    // Last success was 10ms ago — well within the 5min default.
-    internals.serverLastSuccessAt["server-1"] = Date.now() - 10;
-
-    await internals.handleTransportDrop("server-1", "close");
-
-    expect(
-      vi.mocked(trackerModule.serverErrorTracker.resetServerAttempts),
-    ).toHaveBeenCalledWith("server-1");
-  });
-
-  it("does NOT reset error tracker when last success was beyond threshold", async () => {
-    const trackerModule = await import("./server-error-tracker");
-    // Last success was 10 min ago — exceeds default 5min threshold.
-    internals.serverLastSuccessAt["server-1"] = Date.now() - 10 * 60 * 1000;
-
-    await internals.handleTransportDrop("server-1", "close");
-
-    expect(
-      vi.mocked(trackerModule.serverErrorTracker.resetServerAttempts),
-    ).not.toHaveBeenCalled();
-  });
-
-  it("does NOT reset error tracker when there is no recorded success", async () => {
-    // Server never connected successfully — drop is a real failure
-    // signal and the circuit breaker should accumulate normally.
-    const trackerModule = await import("./server-error-tracker");
-
-    await internals.handleTransportDrop("server-1", "error", new Error("boom"));
-
-    expect(
-      vi.mocked(trackerModule.serverErrorTracker.resetServerAttempts),
-    ).not.toHaveBeenCalled();
   });
 });
 
@@ -955,134 +898,34 @@ describe("McpServerPool.checkActiveSessionHealth — zombie active-connection sw
   });
 });
 
-describe("McpServerPool half-open ERROR-gate probe", () => {
-  // The DB error_status gate is otherwise sticky forever: once a server
-  // is marked ERROR, connectMetaMcpClient refuses every attempt and the
-  // only request-path reset (cold-start warmup) requires the WHOLE pool
-  // to be empty — which never happens while other namespaces hold live
-  // connections. Observed as the unkillable "No session for: autotask"
-  // loop in the zero-tool outage.
-
-  type ProbeInternals = {
-    activeSessions: Record<string, unknown>;
-    idleSessions: Record<string, unknown>;
-    sessionToServers: Record<string, Set<string>>;
-    creatingIdleSessions: Set<string>;
-    serverParamsCache: Record<string, unknown>;
-    lastErrorProbeAt: Record<string, number>;
-    errorProbeIntervalMs: number;
-    checkIdleSessionHealth: () => Promise<void>;
-  };
-
-  let pool: McpServerPool;
-  let internals: ProbeInternals;
-  let tracker: {
-    isServerInErrorState: ReturnType<typeof vi.fn>;
-    resetServerErrorState: ReturnType<typeof vi.fn>;
-  };
-  let createIdleSpy: ReturnType<typeof vi.fn>;
-
-  beforeEach(async () => {
-    pool = new PoolConstructor();
-
-    internals = pool as never;
-    internals.activeSessions = {};
-    internals.idleSessions = {};
-    internals.sessionToServers = {};
-    internals.creatingIdleSessions = new Set();
-    internals.serverParamsCache = {
-      "server-err": { uuid: "server-err", name: "errored-backend" },
+describe("McpServerPool idle rebuild", () => {
+  it("recreates an idle session for a known server that has none", async () => {
+    const pool = new PoolConstructor();
+    const createIdleSpy = vi.fn();
+    const internals = pool as never as {
+      serverParamsCache: Record<string, unknown>;
+      createIdleSessionAsync: unknown;
+      checkIdleSessionHealth: () => Promise<void>;
     };
-    internals.lastErrorProbeAt = {};
+    internals.serverParamsCache = {
+      "server-1": { uuid: "server-1", name: "backend" },
+    };
+    internals.createIdleSessionAsync = createIdleSpy;
 
-    tracker = (await import("./server-error-tracker"))
-      .serverErrorTracker as never;
-    tracker.isServerInErrorState.mockReset().mockResolvedValue(true);
-    tracker.resetServerErrorState.mockReset();
-
-    createIdleSpy = vi.fn();
-    (
-      pool as never as { createIdleSessionAsync: unknown }
-    ).createIdleSessionAsync = createIdleSpy;
-  });
-
-  it("probes an ERROR-gated server once the interval has elapsed", async () => {
     await internals.checkIdleSessionHealth();
 
-    expect(tracker.resetServerErrorState).toHaveBeenCalledTimes(1);
-    expect(tracker.resetServerErrorState).toHaveBeenCalledWith("server-err");
     expect(createIdleSpy).toHaveBeenCalledWith(
-      "server-err",
-      internals.serverParamsCache["server-err"],
+      "server-1",
+      internals.serverParamsCache["server-1"],
     );
-  });
-
-  it("does not re-probe within the interval", async () => {
-    await internals.checkIdleSessionHealth();
-    await internals.checkIdleSessionHealth();
-
-    expect(tracker.resetServerErrorState).toHaveBeenCalledTimes(1);
-  });
-
-  it("re-probes after the interval has elapsed again", async () => {
-    await internals.checkIdleSessionHealth();
-    // Simulate the probe interval passing.
-    internals.lastErrorProbeAt["server-err"] =
-      Date.now() - internals.errorProbeIntervalMs - 1;
-    await internals.checkIdleSessionHealth();
-
-    expect(tracker.resetServerErrorState).toHaveBeenCalledTimes(2);
-  });
-
-  it("MCP_ERROR_PROBE_INTERVAL_MS=0 disables the probe", async () => {
-    const prev = process.env.MCP_ERROR_PROBE_INTERVAL_MS;
-    process.env.MCP_ERROR_PROBE_INTERVAL_MS = "0";
-    try {
-      const gatedPool = new PoolConstructor();
-      const gated = gatedPool as never as ProbeInternals;
-      gated.activeSessions = {};
-      gated.idleSessions = {};
-      gated.sessionToServers = {};
-      gated.creatingIdleSessions = new Set();
-      gated.serverParamsCache = {
-        "server-err": { uuid: "server-err", name: "errored-backend" },
-      };
-      gated.lastErrorProbeAt = {};
-      (
-        gatedPool as never as { createIdleSessionAsync: unknown }
-      ).createIdleSessionAsync = vi.fn();
-
-      await gated.checkIdleSessionHealth();
-
-      expect(tracker.resetServerErrorState).not.toHaveBeenCalled();
-    } finally {
-      if (prev === undefined) {
-        delete process.env.MCP_ERROR_PROBE_INTERVAL_MS;
-      } else {
-        process.env.MCP_ERROR_PROBE_INTERVAL_MS = prev;
-      }
-    }
-  });
-
-  it("non-ERROR servers keep the plain idle-rebuild path, no gate reset", async () => {
-    tracker.isServerInErrorState.mockResolvedValue(false);
-
-    await internals.checkIdleSessionHealth();
-
-    expect(tracker.resetServerErrorState).not.toHaveBeenCalled();
-    expect(createIdleSpy).toHaveBeenCalledWith(
-      "server-err",
-      internals.serverParamsCache["server-err"],
-    );
+    await pool.cleanupAll();
   });
 });
 
 describe("McpServerPool connect-failure stamp — /health/upstream truthfulness", () => {
-  // HTTP/SSE backends never trip the ERROR circuit breaker (crash
-  // counting is STDIO-only), so before this stamp a hard-down HTTP
-  // backend read `reachable: true` on /health/upstream forever. The
-  // pool stamps every failed connect attempt and clears the stamp on
-  // success; the endpoint reads it via getPoolStatus.
+  // The pool stamps every failed connect attempt and clears the stamp on
+  // success; the endpoint reads it via getPoolStatus. Without it a
+  // hard-down backend reads `reachable: true` on /health/upstream forever.
 
   type StampInternals = {
     lastConnectFailureAt: Record<string, number>;
@@ -1544,13 +1387,6 @@ describe("health checks: a -32601 answer to ping is alive (upstream #337)", () =
       "server-1": { uuid: "server-1", name: "no-ping-backend" },
     };
     internals.activePingFailures = {};
-    const tracker = (await import("./server-error-tracker"))
-      .serverErrorTracker as never as {
-      isServerInErrorState: ReturnType<typeof vi.fn>;
-      resetServerErrorState: ReturnType<typeof vi.fn>;
-    };
-    tracker.isServerInErrorState.mockReset().mockResolvedValue(false);
-    tracker.resetServerErrorState.mockReset();
     createIdleSpy = vi.fn();
     (
       pool as never as { createIdleSessionAsync: unknown }

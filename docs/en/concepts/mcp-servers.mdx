@@ -3,88 +3,31 @@ title: "MCP Servers"
 description: "Learn how to configure and manage MCP server instances in MetaMCP"
 ---
 
-A **MCP Server** is a configuration that tells MetaMCP how to start and manage a Model Context Protocol server. The tools these servers provide are aggregated and exposed through MetaMCP endpoints. This gateway relays tools only. It still advertises the MCP `prompts` and `resources` capabilities but answers those requests itself: `prompts/list`, `resources/list` and `resources/templates/list` return empty lists, `prompts/get` and `resources/read` return a "Method not found" error, and none of them is forwarded to a server. The capabilities stay advertised because changing them would make every connected client start a new session after an upgrade.
+A **MCP Server** is a configuration that tells MetaMCP how to connect to a Model Context Protocol server. The tools these servers provide are aggregated and exposed through MetaMCP endpoints. This gateway relays tools only. It still advertises the MCP `prompts` and `resources` capabilities but answers those requests itself: `prompts/list`, `resources/list` and `resources/templates/list` return empty lists, `prompts/get` and `resources/read` return a "Method not found" error, and none of them is forwarded to a server. The capabilities stay advertised because changing them would make every connected client start a new session after an upgrade.
 
 ## What is a MCP Server?
 
 MCP Servers are the building blocks of MetaMCP. Each server configuration defines:
 
-- **How to start the server** (command, arguments, environment)
-- **What type of server it is** (STDIO, SSE, Streamable HTTP)
-- **Authentication requirements** (if any)
-- **Resource dependencies** (Python packages, Node modules, etc.)
+- **Where the server is** (its Streamable HTTP address)
+- **Authentication requirements** (if any): a bearer token, custom headers, or an OAuth sign-in
 
 <Card title="Example Configuration" icon="code">
 ```json
 {
   "name": "HackerNews",
-  "type": "STDIO", 
-  "command": "uvx",
-  "args": ["mcp-hn"],
+  "type": "STREAMABLE_HTTP",
+  "url": "https://hackernews.example.com/mcp",
   "description": "Access HackerNews stories and comments"
 }
 ```
 </Card>
 
-## Server Types
+## Connection Type
 
-MetaMCP supports three types of MCP servers:
+MetaMCP connects to MCP servers over **Streamable HTTP**, the standard for remote MCP. It does not start STDIO servers and does not connect to SSE servers. To use a server that only speaks one of those, run it behind a bridge that serves Streamable HTTP, in a container or on a host of its own, and register the bridge's address.
 
-<AccordionGroup>
-  <Accordion icon="terminal" title="STDIO Servers">
-    **Most common type** - Communicates via standard input/output streams
-    
-    ```json
-    {
-      "type": "STDIO",
-      "command": "uvx", 
-      "args": ["mcp-server-package"],
-      "env": {
-        "API_KEY": "your-api-key"
-      }
-    }
-    ```
-    
-    **Use cases:**
-    - Python packages installed via `uvx`
-    - Node.js packages via `npx`
-    - Custom executable scripts
-  </Accordion>
-
-  <Accordion icon="globe" title="SSE Servers">
-    **Server-Sent Events** - Communicates via SSE (Server-Sent Events)
-
-    ```json
-    {
-      "type": "SSE",
-      "url": "https://api.example.com/sse",
-      "bearerToken": "your-bearer-token",
-      "headers": {
-        "X-Custom-Header": "value"
-      }
-    }
-    ```
-
-    <Info>You can leave bearerToken as blank if the server uses OAuth.</Info>
-  </Accordion>
-
-  <Accordion icon="globe" title="Streamable HTTP Servers">
-    **HTTP-based streaming** - Streamable HTTP is now the standard for remote MCP
-
-    ```json
-    {
-      "type": "STREAMABLE_HTTP",
-      "url": "https://api.example.com/mcp",
-      "bearerToken": "your-bearer-token",
-      "headers": {
-        "X-Custom-Header": "value"
-      }
-    }
-    ```
-
-    <Info>You can leave bearerToken as blank if the server uses OAuth.</Info>
-  </Accordion>
-</AccordionGroup>
+A server stored as STDIO or SSE by an earlier version stays in the list, marked **Not supported**. It is never connected, and a namespace that contains it reports it as unreachable. Edit it and enter a Streamable HTTP URL to switch it over, or delete it.
 
 ## Configuration Options
 
@@ -94,98 +37,41 @@ MetaMCP supports three types of MCP servers:
 ```json Required Fields
 {
   "name": "unique-server-name",
-  "type": "STDIO|SSE|STREAMABLE_HTTP",
-  "command": "command-to-run", // STDIO only
-  "args": ["arg1", "arg2"],     // STDIO only
-  "url": "https://...",         // SSE/STREAMABLE_HTTP only
+  "url": "https://api.example.com/mcp"
 }
 ```
 
 ```json Optional Fields
 {
   "description": "Human-readable description",
-  "env": {
-    "KEY": "value"
-  },
-  "bearerToken": "auth-token",  // SSE/STREAMABLE_HTTP only
-  "headers": {                  // SSE/STREAMABLE_HTTP only
+  "type": "STREAMABLE_HTTP",    // the default, and the only type accepted
+  "bearerToken": "auth-token",
+  "headers": {
     "X-Custom-Header": "value"
   }
 }
 ```
 </CodeGroup>
 
-### Environment Variables
-
-Pass environment variables to STDIO servers:
-
-```json
-{
-  "name": "TimeServer",
-  "type": "STDIO",
-  "command": "uvx",
-  "args": ["mcp-server-time", "--local-timezone=America/New_York"],
-  "env": {
-    "TZ": "America/New_York"
-  }
-}
-```
-
-#### Environment Variable Interpolation
-
-Use `${ENV_VAR}` syntax to reference environment variables at runtime:
-
-```json
-{
-  "name": "ExampleServer",
-  "type": "STDIO",
-  "command": "uvx",
-  "args": ["mcp-example"],
-  "env": {
-    "API_KEY": "${API_KEY}",
-    "DEBUG": "true"
-  }
-}
-```
-
-**Benefits:**
-- **Secure**: API keys and secrets aren't hardcoded in configs
-- **Flexible**: Values resolved from container environment
-- **Backward compatible**: Raw values still work as before
-
-**How it works:**
-- `${VAR_NAME}` gets replaced with `process.env.VAR_NAME` at runtime
-- Missing variables log a warning but don't crash the server
-- Secrets are automatically redacted in logs
-
 ### Authentication
 
-For servers requiring authentication:
+For a server that takes a bearer token, set it in the server configuration:
 
-<CodeGroup>
-```json STDIO with API Keys
-{
-  "env": {
-    "API_KEY": "your-secret-key"
-  }
-}
-```
-
-```json Remote with Bearer Token
+```json
 {
   "bearerToken": "your-bearer-token"
 }
 ```
-</CodeGroup>
+
+<Info>Leave bearerToken blank if the server uses OAuth.</Info>
 
 ### Custom Headers
 
-Add custom HTTP headers to **SSE and Streamable HTTP servers**:
+Add custom HTTP headers to the requests MetaMCP sends to the server:
 
 ```json
 {
-  "type": "SSE",
-  "url": "https://api.example.com/sse",
+  "url": "https://api.example.com/mcp",
   "headers": {
     "X-API-Key": "your-api-key",
     "X-API-Version": "v2",
@@ -232,24 +118,16 @@ Export all your configured MCP servers to a JSON file:
 2. **Click** "Export JSON" button
 3. **Choose** to either download the file or copy to clipboard
 
+A server marked **Not supported** is left out of the export, and the dialog names it.
+
 <Card title="Export Format" icon="code">
 ```json
 {
   "mcpServers": {
     "HackerNews": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["mcp-hn"],
+      "type": "streamable_http",
+      "url": "https://hackernews.example.com/mcp",
       "description": "Access HackerNews stories and comments"
-    },
-    "TimeServer": {
-      "type": "stdio", 
-      "command": "uvx",
-      "args": ["mcp-server-time"],
-      "env": {
-        "TZ": "America/New_York"
-      },
-      "description": "Time and timezone utilities"
     },
     "RemoteAPI": {
       "type": "streamable_http",
@@ -274,40 +152,7 @@ Import multiple MCP servers from a JSON configuration:
 3. **Paste** or type your JSON configuration
 4. **Click** "Import" to add the servers
 
-<CodeGroup>
-```json STDIO Server Format
-{
-  "mcpServers": {
-    "ServerName": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["package-name"],
-      "env": {
-        "API_KEY": "your-key"
-      },
-      "description": "Optional description"
-    }
-  }
-}
-```
-
-```json SSE Server Format
-{
-  "mcpServers": {
-    "ServerName": {
-      "type": "sse",
-      "url": "https://api.example.com/sse",
-      "bearerToken": "your-token",
-      "headers": {
-        "X-Custom-Header": "value"
-      },
-      "description": "Optional description"
-    }
-  }
-}
-```
-
-```json Streamable HTTP Format
+```json
 {
   "mcpServers": {
     "ServerName": {
@@ -322,13 +167,9 @@ Import multiple MCP servers from a JSON configuration:
   }
 }
 ```
-</CodeGroup>
 
 <Note>
-**Type Values (Case-Insensitive):**
-- `"stdio"`, `"STDIO"`, `"std"` → STDIO
-- `"sse"`, `"SSE"` → SSE  
-- `"streamable_http"`, `"STREAMABLE_HTTP"`, `"streamablehttp"`, `"http"` → STREAMABLE_HTTP
+**Type:** `"streamable_http"`, `"streamablehttp"` or `"http"`, in any case. An entry without a type is read as Streamable HTTP. If any entry is a STDIO or SSE server, or has a `command` and no type, the whole import is refused with a message that names it, and nothing is imported.
 </Note>
 
 <Note>
@@ -358,59 +199,31 @@ MetaMCP pre-allocates idle sessions for better performance:
 - **Cleanup**: Idle sessions recycled after timeout
 </Card>
 
-## Custom Dockerfile for Dependencies
-
-If your MCP servers require additional dependencies beyond `uvx` or `npx`, you can customize the MetaMCP Dockerfile:
-
-```dockerfile
-FROM metamcp:latest
-
-# Install Python dependencies
-RUN pip install requests beautifulsoup4
-
-# Install system packages
-RUN apt-get update && apt-get install -y \
-    curl \
-    git \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Node.js packages globally
-RUN npm install -g some-mcp-package
-```
-
-<Warning>
-Custom dependencies increase the Docker image size and startup time. Consider using lightweight alternatives when possible.
-</Warning>
-
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion icon="triangle-alert" title="Server Won't Start">
+  <Accordion icon="triangle-alert" title="Server Won't Connect">
     **Common causes:**
-    - Missing dependencies (install via custom Dockerfile)
-    - Incorrect command or arguments
-    - Environment variables not set
-    - Network connectivity issues (for SSE/Streamable HTTP)
+    - Incorrect URL
+    - The server is not running, or not reachable from the MetaMCP container
+    - A missing or wrong bearer token or header
+    - The server is marked **Not supported** (stored as STDIO or SSE)
     
     **Debug steps:**
     1. Check server logs in MetaMCP dashboard
-    2. Test command manually in terminal
-    3. Verify environment variables
-    4. Check network connectivity
+    2. Check network connectivity
   </Accordion>
 
   <Accordion icon="clock" title="Slow Performance">
     **Optimization strategies:**
     - Increase idle session count for frequently used servers
-    - Use local servers instead of remote when possible
-    - Pre-install dependencies in custom Docker image
+    - Run servers close to MetaMCP when possible
     - Configure appropriate timeout values
   </Accordion>
 
   <Accordion icon="shield" title="Authentication Issues">
     **Common problems:**
     - Expired API keys or bearer tokens
-    - Incorrect environment variable names
     - Missing required headers
     - Rate limiting from external APIs
     

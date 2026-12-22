@@ -33,9 +33,6 @@ vi.mock("./metamcp/mcp-server-pool", () => ({
     getPoolConfig: h.getPoolConfig,
   },
 }));
-vi.mock("./metamcp/server-error-tracker", () => ({
-  serverErrorTracker: { isServerInErrorState: vi.fn() },
-}));
 vi.mock("../routers/oauth/utils", () => ({
   getBaseUrl: () => "https://gateway.example.invalid",
 }));
@@ -49,8 +46,8 @@ const { createUpstreamHealthHandler } = await import(
 
 const T0 = new Date("2026-11-11T05:00:00.000Z").getTime();
 const ROWS = [
-  { uuid: "srv-rejected", name: "backend-rejected", error_status: "NONE" },
-  { uuid: "srv-ok", name: "backend-ok", error_status: "NONE" },
+  { uuid: "srv-rejected", name: "backend-rejected", type: "STREAMABLE_HTTP" },
+  { uuid: "srv-ok", name: "backend-ok", type: "STREAMABLE_HTTP" },
 ];
 const POOL = {
   idle: 1,

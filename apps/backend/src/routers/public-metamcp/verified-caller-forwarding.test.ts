@@ -297,7 +297,7 @@ beforeEach(async () => {
   };
   h.listing.mockResolvedValue({
     routable: { [params.uuid]: params },
-    errorGated: {},
+    unsupported: {},
   });
   h.getSession.mockImplementation(() => {
     connecting ??= (async () => {

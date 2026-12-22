@@ -76,7 +76,7 @@ export const MCP_REQUEST_BODY_LIMIT_BYTES = 10 * 1024 * 1024;
  * session id has had a session allocated by then: the public route takes a
  * per-credential admission slot, a pooled server instance, a resident
  * registration and an `mcp_sessions` row, and `/mcp-proxy/server/mcp` starts
- * the upstream transport (a STDIO child or an SSE stream). The 413 carries no
+ * the upstream transport. The 413 carries no
  * session id, so nothing could ever use or close what was allocated, and a
  * caller repeating oversized initializes pinned it until the idle sweeper or
  * an eviction reached it. Refused here, a declared oversize allocates

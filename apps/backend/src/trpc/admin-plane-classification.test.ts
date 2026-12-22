@@ -144,7 +144,8 @@ describe("classification", () => {
     // TEST-EDIT (SPEC, topology removal): six added (removalImpact and remove
     // of endpoints, namespaces and mcpServers), 94 to 100.
     // TEST-EDIT: endpointPresentation.get and set removed, 100 to 98.
-    expect(ALL).toHaveLength(98);
+    // TEST-EDIT (SPEC, stdio removal): mcpServers.resetErrors gone, 98 to 97.
+    expect(ALL).toHaveLength(97);
   });
 
   it("lists as operator mutations exactly the operator procedures that are mutations", () => {
@@ -154,7 +155,8 @@ describe("classification", () => {
     expect([...ADMIN_PLANE_OPERATOR_MUTATIONS].sort()).toEqual(fromRouter);
     // TEST-EDIT (key powers): four operator mutations added, 21 to 25.
     // TEST-EDIT (SPEC, topology removal): three removals added, 25 to 28.
-    expect(fromRouter).toHaveLength(28);
+    // TEST-EDIT (SPEC, stdio removal): mcpServers.resetErrors gone, 28 to 27.
+    expect(fromRouter).toHaveLength(27);
   });
 
   it.each([...ADMIN_PLANE_OPERATOR_MUTATIONS])(
@@ -306,11 +308,10 @@ describe("budget classes", () => {
     "frontend.accessGroups.update": ["group.update"],
     "frontend.apiKeys.create": ["apikey.create"],
     "frontend.apiKeys.deactivate": ["apikey.revoke"],
-    // TEST-EDIT (key powers): the actions the four new mutations write.
+    // TEST-EDIT (key powers): the actions the new mutations write.
     "frontend.apiKeys.reactivate": ["apikey.reactivate"],
     "frontend.apiKeys.rename": ["apikey.update"],
     "frontend.apiKeys.remove": ["apikey.delete"],
-    "frontend.mcpServers.resetErrors": ["mcpserver.errors.reset"],
     "frontend.apiKeys.setGlobalIpPolicy": ["config.api_key_ip_policy.set"],
     "frontend.apiKeys.setIpPolicy": ["apikey.ip_policy.set"],
     "frontend.endpoints.create": ["endpoint.create"],
@@ -350,10 +351,7 @@ describe("budget classes", () => {
   // here (the budget table check below fails when an action it classifies is
   // no longer found).
   // TEST-EDIT (SPEC, topology removal): the removals' shared implementation.
-  const SHARED_IMPLEMENTATION_FILES = [
-    "../lib/metamcp/reset-server-errors.ts",
-    "./topology-removal.impl.ts",
-  ];
+  const SHARED_IMPLEMENTATION_FILES = ["./topology-removal.impl.ts"];
 
   /**
    * Every audit action named in the implementation files that host the
@@ -426,11 +424,10 @@ describe("budget classes", () => {
     );
   });
 
-  it("counts a reactivation as loosen, a removal as destroy, and a rename or error reset as an ordinary change", () => {
+  it("counts a reactivation as loosen, a removal as destroy, and a rename as an ordinary change", () => {
     expect(budgetClassOf("apikey.reactivate", {})).toBe("loosen");
     expect(budgetClassOf("apikey.delete", {})).toBe("destroy");
     expect(budgetClassOf("apikey.update", {})).toBe("change");
-    expect(budgetClassOf("mcpserver.errors.reset", {})).toBe("change");
   });
 
   it("counts each leaf-only topology removal as destroy, by a named entry", () => {

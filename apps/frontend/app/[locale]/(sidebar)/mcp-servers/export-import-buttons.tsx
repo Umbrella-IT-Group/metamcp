@@ -1,9 +1,6 @@
 "use client";
 
-import {
-  BulkImportMcpServersRequest,
-  McpServerTypeEnum,
-} from "@repo/zod-types";
+import { BulkImportMcpServersRequest } from "@repo/zod-types";
 import { Download, Upload } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -20,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useTranslations } from "@/hooks/useTranslations";
+import { buildServersExport } from "@/lib/mcp-servers-export";
 import { trpc } from "@/lib/trpc";
 
 export function ExportImportButtons() {
@@ -92,57 +90,12 @@ export function ExportImportButtons() {
     },
   });
 
-  // Function to generate export JSON
-  const generateExportJson = () => {
-    const mcpServersConfig: Record<string, Record<string, unknown>> = {};
-
-    servers.forEach((server) => {
-      const config: Record<string, unknown> = {
-        type: server.type.toUpperCase(),
-      };
-
-      if (server.description) {
-        config.description = server.description;
-      }
-
-      if (server.type === McpServerTypeEnum.enum.STDIO) {
-        if (server.command) {
-          config.command = server.command;
-        }
-        if (server.args && server.args.length > 0) {
-          config.args = server.args;
-        }
-        if (server.env && Object.keys(server.env).length > 0) {
-          config.env = server.env;
-        }
-      } else if (
-        server.type === McpServerTypeEnum.enum.SSE ||
-        server.type === McpServerTypeEnum.enum.STREAMABLE_HTTP
-      ) {
-        if (server.url) {
-          config.url = server.url;
-        }
-        if (server.bearerToken) {
-          config.bearerToken = server.bearerToken;
-        }
-        if (server.headers && Object.keys(server.headers).length > 0) {
-          config.headers = server.headers;
-        }
-      }
-
-      mcpServersConfig[server.name] = config;
-    });
-
-    return {
-      mcpServers: mcpServersConfig,
-    };
-  };
+  const { exported, leftOut } = buildServersExport(servers);
+  const exportJson = JSON.stringify(exported, null, 2);
 
   // Function to download JSON file
   const downloadExportJson = () => {
-    const exportData = generateExportJson();
-    const jsonString = JSON.stringify(exportData, null, 2);
-    const blob = new Blob([jsonString], { type: "application/json" });
+    const blob = new Blob([exportJson], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -158,9 +111,7 @@ export function ExportImportButtons() {
 
   // Function to copy JSON to clipboard
   const copyExportJson = () => {
-    const exportData = generateExportJson();
-    const jsonString = JSON.stringify(exportData, null, 2);
-    navigator.clipboard.writeText(jsonString).then(() => {
+    navigator.clipboard.writeText(exportJson).then(() => {
       toast.success(t("mcp-servers:export.copiedToClipboard"), {
         description: t("mcp-servers:export.copiedDescription"),
       });
@@ -215,8 +166,15 @@ export function ExportImportButtons() {
                 {t("mcp-servers:export.preview")}
               </label>
               <CodeBlock language="json" maxHeight="256px" className="text-xs">
-                {JSON.stringify(generateExportJson(), null, 2)}
+                {exportJson}
               </CodeBlock>
+              {leftOut.length > 0 && (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {t("mcp-servers:unsupportedType.exportLeftOut", {
+                    names: leftOut.join(", "),
+                  })}
+                </p>
+              )}
             </div>
             <div className="flex justify-end space-x-2">
               <Button
@@ -258,31 +216,14 @@ export function ExportImportButtons() {
             >
               {`{
   "mcpServers": {
-    "CommandBasedServerName": {
-      "command": "command",
-      "args": ["arg1", "arg2"],
-      "env": {
-        "KEY": "value"
-      },
-      "description": "Optional description",
-      "type": "stdio" // optional, defaults to "stdio" (case-insensitive)
-    },
-    "UrlBasedServerName": {
-      "url": "https://example.com/sse",
+    "ServerName": {
+      "url": "https://example.com/mcp",
       "bearerToken": "optional-bearer-token",
       "headers": {
         "X-Custom-Header": "value"
       },
       "description": "Optional description",
-      "type": "sse" // optional, defaults to "stdio" (case-insensitive)
-    },
-    "StreamableHttpServerName": {
-      "url": "https://example.com/mcp",
-      "headers": {
-        "X-Custom-Header": "value"
-      },
-      "description": "Optional description",
-      "type": "streamable_http" // case-insensitive
+      "type": "streamable_http" // optional (case-insensitive)
     }
   }
 }`}

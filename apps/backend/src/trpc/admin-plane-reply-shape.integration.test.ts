@@ -3,12 +3,12 @@
  * Postgres, through the real /trpc stack:
  *
  *  - an admin-plane key (operator or sync scope) never receives a stored
- *    connection value: distinct canaries in a server's command, arguments,
- *    environment, headers and in a URL's userinfo, path, query and fragment
- *    are absent from list, the create and update replies, the servers embedded
- *    by `namespaces.get` and the audit read, while a person signed in as an
- *    administrator still sees them and `mcpServers.get` and `listAll` stay
- *    refused to a key;
+ *    connection value: distinct canaries in a server's headers, in a URL's
+ *    userinfo, path, query and fragment, and in the columns of the removed
+ *    stdio type are absent from list, the create and update replies, the
+ *    servers embedded by `namespaces.get` and the audit read, while a person
+ *    signed in as an administrator still sees them and `mcpServers.get` and
+ *    `listAll` stay refused to a key;
  *  - an operator-scope key cannot create a server or send the full update (a
  *    coded rule and a `denied` row each), renames through the strict
  *    metadata-only variant and changes nothing else, and the sync scope keeps
@@ -60,7 +60,11 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
 
 type Reply = Awaited<ReturnType<Fixture["trpc"]>>;
 
-/** One value per place a connection can hold a credential, all distinct. */
+/**
+ * One value per place a connection can hold a credential, all distinct. The
+ * command, argument and environment columns are no longer read; a row kept from
+ * an earlier version can still hold values there, which nobody is shown.
+ */
 const CANARY = {
   command: "canary-command-3f2a91",
   arg: "canary-arg-71be04",
@@ -76,9 +80,6 @@ const CANARY = {
 const CANARY_URL = `https://${CANARY.user}:${CANARY.pass}@vendor.example.test:8443/${CANARY.path}/mcp?k=${CANARY.query}#${CANARY.fragment}`;
 /** The same, for the values an update writes. */
 const NEXT = {
-  command: "canary-command-next-8a1d",
-  arg: "canary-arg-next-2f90",
-  envValue: "canary-env-next-6b43",
   headerValue: "canary-header-next-d7e5",
   path: "canary-path-next-31c8",
   query: "canary-query-next-a60f",
@@ -88,6 +89,9 @@ const NEXT = {
 const NEXT_URL = `https://vendor-next.example.test:8443/${NEXT.path}/mcp?k=${NEXT.query}#${NEXT.fragment}`;
 
 const everyCanary = [...Object.values(CANARY), ...Object.values(NEXT)];
+
+/** The values of the columns that are no longer read. */
+const UNREAD = [CANARY.command, CANARY.arg, CANARY.envValue];
 
 const absent = (value: unknown) => {
   const text = JSON.stringify(value);
@@ -339,10 +343,7 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         expect(row).toMatchObject({
           name: server.name,
           type: "STREAMABLE_HTTP",
-          env: { TOKEN: "" },
           headers: { Authorization: "" },
-          command: null,
-          args: [],
           url: null,
           bearerToken: null,
         });
@@ -357,19 +358,19 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         (entry) => entry.uuid === server.uuid,
       );
       expect(row).toMatchObject({
-        env: { TOKEN: CANARY.envValue },
-        command: CANARY.command,
-        args: [CANARY.arg],
         url: CANARY_URL,
         headers: { Authorization: `Bearer ${CANARY.headerValue}` },
         bearerToken: null,
       });
+      for (const value of UNREAD) {
+        expect(JSON.stringify(row)).not.toContain(value);
+      }
       const got = await humanRead("mcpServers.get", { uuid: server.uuid });
       expect(dataOf<Record<string, unknown>>(got)).toMatchObject({
         url: CANARY_URL,
       });
       const everything = await humanRead("mcpServers.listAll", undefined);
-      expect(JSON.stringify(everything.data)).toContain(CANARY.envValue);
+      expect(JSON.stringify(everything.data)).toContain(CANARY.headerValue);
 
       for (const key of [fx.operator.key, fx.sync.key]) {
         for (const [procedure, input] of [
@@ -411,10 +412,7 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         expect(embedded).toMatchObject({
           name: server.name,
           status: "ACTIVE",
-          env: { TOKEN: "" },
           headers: { Authorization: "" },
-          command: null,
-          args: [],
           url: null,
           bearerToken: null,
         });
@@ -424,8 +422,7 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
           personal,
         ).servers.find((entry) => entry.uuid === server.uuid);
         expect(seen).toMatchObject({
-          env: { TOKEN: CANARY.envValue },
-          command: CANARY.command,
+          headers: { Authorization: `Bearer ${CANARY.headerValue}` },
           url: CANARY_URL,
         });
       },
@@ -437,9 +434,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         name,
         type: "STREAMABLE_HTTP",
         url: CANARY_URL,
-        command: CANARY.command,
-        args: [CANARY.arg],
-        env: { TOKEN: CANARY.envValue },
         headers: { Authorization: `Bearer ${CANARY.headerValue}` },
         bearerToken: CANARY.bearer,
       });
@@ -447,10 +441,7 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
       absent(created.data);
       expect(dataOf<Record<string, unknown>>(created)).toMatchObject({
         name,
-        env: { TOKEN: "" },
         headers: { Authorization: "" },
-        command: null,
-        args: [],
         url: null,
         bearerToken: null,
       });
@@ -463,18 +454,14 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         name,
         type: "STREAMABLE_HTTP",
         url: NEXT_URL,
-        command: NEXT.command,
-        args: [NEXT.arg],
-        env: { TOKEN: NEXT.envValue },
         headers: { Authorization: `Bearer ${NEXT.headerValue}` },
         bearerToken: NEXT.bearer,
       });
       expect(ok(updated)).toBe(true);
       absent(updated.data);
       expect(dataOf<Record<string, unknown>>(updated)).toMatchObject({
-        env: { TOKEN: "" },
+        headers: { Authorization: "" },
         url: null,
-        command: null,
       });
       expect((await serverRow(uuid)).url).toBe(NEXT_URL);
     });
@@ -485,7 +472,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         name,
         type: "STREAMABLE_HTTP",
         url: CANARY_URL,
-        env: { TOKEN: CANARY.envValue },
         headers: { Authorization: `Bearer ${CANARY.headerValue}` },
       });
       expect(ok(created)).toBe(true);
@@ -493,7 +479,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
       serverUuids.push(uuid);
       expect(dataOf<Record<string, unknown>>(created)).toMatchObject({
         url: CANARY_URL,
-        env: { TOKEN: CANARY.envValue },
         bearerToken: null,
       });
       const updated = await human("mcpServers.update", {
@@ -501,14 +486,12 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         name,
         type: "STREAMABLE_HTTP",
         url: NEXT_URL,
-        env: { TOKEN: NEXT.envValue },
         // A URL change must say what happens to the stored headers.
         headers: { Authorization: `Bearer ${NEXT.headerValue}` },
       });
       expect(ok(updated)).toBe(true);
       expect(dataOf<Record<string, unknown>>(updated)).toMatchObject({
         url: NEXT_URL,
-        env: { TOKEN: NEXT.envValue },
       });
     });
 
@@ -519,9 +502,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         name: server.name,
         type: "STREAMABLE_HTTP",
         url: NEXT_URL,
-        command: NEXT.command,
-        args: [NEXT.arg],
-        env: { TOKEN: NEXT.envValue },
         headers: { Authorization: `Bearer ${NEXT.headerValue}` },
         bearerToken: NEXT.bearer,
       });
@@ -564,7 +544,7 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
       expect(dataOf<Record<string, unknown>>(reply)).toMatchObject({
         uuid: server.uuid,
         name: renamed,
-        env: { TOKEN: "" },
+        headers: { Authorization: "" },
         url: null,
       });
       const after = await serverRow(server.uuid);
@@ -632,13 +612,12 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
     });
 
     it.each(["operator", "sync", "person"] as const)(
-      "keeps an error-gated stdio row unchanged except for its name on a metadata-only update by %s",
+      "keeps a row of the removed stdio type unchanged except for its name on a metadata-only update by %s",
       async (caller) => {
         const server = await seedServer();
-        await one(
-          `UPDATE mcp_servers SET type = 'STDIO', error_status = 'ERROR' WHERE uuid = $1`,
-          [server.uuid],
-        );
+        await one(`UPDATE mcp_servers SET type = 'STDIO' WHERE uuid = $1`, [
+          server.uuid,
+        ]);
         const before = await serverRow(server.uuid);
         const name = uniq("rs-stdio-renamed");
         const update =
@@ -658,9 +637,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
     it.each([
       ["a URL", { url: NEXT_URL }],
       ["a type", { type: "SSE" }],
-      ["a command", { command: NEXT.command }],
-      ["arguments", { args: [NEXT.arg] }],
-      ["an environment", { env: { TOKEN: NEXT.envValue } }],
       ["headers", { headers: { Authorization: NEXT.headerValue } }],
       ["a bearer token", { bearerToken: NEXT.bearer }],
       ["an owner", { user_id: fx?.memberId ?? null }],
@@ -2477,13 +2453,14 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
       };
       // TEST-EDIT (SPEC, topology removal): contract 4; the operator set
       // grows to 50 procedures (28 mutations); the markers are unchanged.
+      // TEST-EDIT (SPEC, stdio removal): 49 procedures (27 mutations).
       expect(caps.contract_version).toBe(4);
       expect(caps.markers).toEqual([
         "server-reads-redacted-v1",
         "server-update-metadata-only-v1",
       ]);
-      expect(caps.procedures).toHaveLength(50);
-      expect(caps.mutations).toHaveLength(28);
+      expect(caps.procedures).toHaveLength(49);
+      expect(caps.mutations).toHaveLength(27);
       expect(caps.procedures).toContain("frontend.mcpServers.create");
       expect(caps.procedures).toContain("frontend.mcpServers.update");
     });

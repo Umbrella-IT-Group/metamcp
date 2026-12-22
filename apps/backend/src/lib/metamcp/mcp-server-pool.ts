@@ -11,8 +11,7 @@ import logger from "@/utils/logger";
 
 // Import the specific repo file (not the ../../db/repositories barrel): the
 // barrel pulls in sibling repos whose module-load reaches db/index, which the
-// pool unit test can't satisfy (no DATABASE_URL). server-error-tracker is
-// fully mocked in that test, so this is the only live db import the pool has.
+// pool unit test can't satisfy (no DATABASE_URL).
 import { mcpServersRepository } from "../../db/repositories/mcp-servers.repo";
 import { configService } from "../config.service";
 import { backendErrorForLogging } from "./backend-auth-rejection";
@@ -23,13 +22,11 @@ import {
   flattenToolPages,
   reportToolsListTruncation,
 } from "./paginate-tools-list";
-import { serverErrorTracker } from "./server-error-tracker";
 import { toolsListRenotifyWatch } from "./tools-list-renotify";
 import { toolsSyncCache } from "./tools-sync-cache";
 
 // The reason kept for a failed connect that reported none (an early return in
-// the connect loop: the server is already in ERROR state, or no client could
-// be built).
+// the connect loop: no client could be built).
 const NO_CONNECT_REASON =
   "No connection was established (see the connection log)";
 
@@ -71,27 +68,19 @@ export function isPingAnsweredError(error: unknown): boolean {
 }
 
 // How long shutdown waits for connects already in flight. A connect has no
-// cancellation hook and can stay pending indefinitely: an SSE backend that
-// heartbeats without sending its `endpoint` event keeps SDK startup pending
-// before the initialize timeout even starts. Established clients drain
-// alongside this wait, never behind it. 5 s is half of Docker's default 10 s
-// stop grace period, leaving the rest for that drain, the MetaMCP server pool
-// and process exit before SIGKILL. A connect abandoned at the deadline still
-// closes its client if it completes later (openReservedConnection).
+// cancellation hook, and one to a backend that accepts the request and never
+// answers stays pending for the SDK's 60 s request timeout, on each of its
+// attempts. Established clients drain alongside this wait, never behind it.
+// 5 s is half of Docker's default 10 s stop grace period, leaving the rest for
+// that drain, the MetaMCP server pool and process exit before SIGKILL. A
+// connect abandoned at the deadline still closes its client if it completes
+// later (openReservedConnection).
 export const SHUTDOWN_PENDING_CONNECT_WAIT_MS = 5000;
 
 // One pending connect's hold on its server's capacity. Shutdown releases the
 // hold of a connect it abandons, so `held` makes the release idempotent when
 // that connect settles later and releases its own.
 type ConnectReservation = { serverUuid: string; held: boolean };
-
-// The server resets that one pending connect caused itself.
-// connectMetaMcpClient retries in place, and a STDIO attempt that crashes
-// resets its server (cleanupServerSessions), bumping the generation getSession
-// sampled before connecting. That reset says nothing about a later attempt of
-// the same connect, so getSession excludes exactly these bumps; any other bump
-// still discards its result.
-type OwnCrashResets = { count: number };
 
 export interface McpServerPoolStatus {
   idle: number;
@@ -221,36 +210,15 @@ export class McpServerPool {
   // debugging of a live pool.
   private readonly activeHealthCheckEnabled: boolean;
 
-  // Last half-open probe per ERROR-gated server, keyed by serverUuid.
-  // The ERROR circuit breaker (DB error_status) is otherwise sticky
-  // forever: nothing on the request path resets it once the pool holds
-  // any live connection for any OTHER server (the cold-start warmup's
-  // idle===0 && active===0 guard never fires), so an ERROR-gated
-  // backend stays excluded until an admin reset or a process restart.
-  private lastErrorProbeAt: Record<string, number> = {};
-
-  // Half-open probe interval (ms) for ERROR-gated servers, env
-  // `MCP_ERROR_PROBE_INTERVAL_MS`; default 5 min; <= 0 disables.
-  private readonly errorProbeIntervalMs: number;
-
-  // Per-server timestamp of the most recent successful connection.
-  // Used by the recovery-reset path: if a transport drop produces a
-  // SUCCESSFUL reconnect within `MCP_RECOVERY_RESET_THRESHOLD_MS` of
-  // the last success, we treat the drop as transient (watchtower
-  // bounce / network blip) and clear the error tracker count so the
-  // sticky circuit breaker doesn't accumulate against legitimate
-  // bounces. If the gap exceeds the threshold, the bounce is treated
-  // as a genuine failure cluster and the tracker count is preserved.
+  // Per-server timestamp of the most recent successful connection, for
+  // /health/upstream (getPoolStatus).
   private serverLastSuccessAt: Record<string, number> = {};
 
   // Per-server timestamp of the most recent FAILED connect attempt.
   // Cleared on every successful connect, so an entry here means the
-  // latest attempt to reach this backend failed. HTTP/SSE backends
-  // never trip the ERROR circuit breaker (crash counting is
-  // STDIO-only), so without this stamp a hard-down HTTP backend reads
-  // "reachable" on /health/upstream forever — the endpoint's only
-  // signal was `!in_error`. Surfaced via getPoolStatus for the
-  // external uptime probe.
+  // latest attempt to reach this backend failed. Without this stamp a
+  // hard-down backend reads "reachable" on /health/upstream forever.
+  // Surfaced via getPoolStatus for the external uptime probe.
   private lastConnectFailureAt: Record<string, number> = {};
 
   // The scrubbed reason for the stamp above, for the servers page's "last
@@ -274,17 +242,14 @@ export class McpServerPool {
     { at: number; status: 401 | 403 }
   > = {};
 
-  // Time-since-success threshold (ms) for the recovery reset path.
-  // Tunable via `MCP_RECOVERY_RESET_THRESHOLD_MS`; default 5 min.
-  private readonly recoveryResetThresholdMs: number;
-
   // Default number of idle sessions per server UUID
   private readonly defaultIdleCount: number;
 
   // Maximum physical reservations across connects, owners and retirement.
   private readonly maxTotalConnections: number;
 
-  // Maximum connections per individual server UUID (prevents per-server process explosion)
+  // Maximum connections per individual server UUID (prevents one server
+  // exhausting the pool)
   private readonly maxConnectionsPerServer: number;
 
   // Floor of active connections capacity eviction will not take from a
@@ -316,16 +281,8 @@ export class McpServerPool {
     this.maxTotalConnections = maxTotalConnections;
     this.maxConnectionsPerServer = maxConnectionsPerServer;
     this.minConnectionsPerNamespace = Math.max(0, minConnectionsPerNamespace);
-    this.recoveryResetThresholdMs = parseInt(
-      process.env.MCP_RECOVERY_RESET_THRESHOLD_MS || "300000",
-      10,
-    );
     this.activeHealthCheckEnabled =
       (process.env.MCP_ACTIVE_HEALTH_CHECK || "true").toLowerCase() !== "false";
-    this.errorProbeIntervalMs = parseInt(
-      process.env.MCP_ERROR_PROBE_INTERVAL_MS || "300000",
-      10,
-    );
     this.toolsSweepIntervalMs =
       parseInt(process.env.TOOLS_SWEEP_INTERVAL_SECONDS || "60", 10) * 1000;
     this.startCleanupTimer();
@@ -600,16 +557,11 @@ export class McpServerPool {
     // The session map's identity also identifies this public-session lifetime.
     // DELETE can detach it while a connection is being established, and even
     // a new session with the same id must not inherit that orphaned result.
-    // A generation bump means the server was updated, deleted or reset in the
-    // meantime, except the resets this connect's own crashed attempts caused.
+    // A generation bump means the server was updated or deleted in the
+    // meantime.
     const sessionServers = this.activeSessions[sessionId];
     const generation = this.idleSessionGenerations[serverUuid] ?? 0;
-    const ownCrashResets: OwnCrashResets = { count: 0 };
-    const newClient = await this.createNewConnection(
-      params,
-      namespaceUuid,
-      ownCrashResets,
-    );
+    const newClient = await this.createNewConnection(params, namespaceUuid);
     if (!newClient) {
       return undefined;
     }
@@ -617,8 +569,7 @@ export class McpServerPool {
     if (
       this.cleanupAllPromise ||
       this.activeSessions[sessionId] !== sessionServers ||
-      (this.idleSessionGenerations[serverUuid] ?? 0) - ownCrashResets.count !==
-        generation
+      (this.idleSessionGenerations[serverUuid] ?? 0) !== generation
     ) {
       try {
         await this.retireClient(serverUuid, newClient);
@@ -633,7 +584,8 @@ export class McpServerPool {
 
     // Re-check after the async gap: a concurrent getSession() call for the same
     // (sessionId, serverUuid) pair may have stored a connection while we were awaiting
-    // createNewConnection(). If so, discard ours to avoid leaking the spawned process.
+    // createNewConnection(). If so, discard ours to avoid leaking the
+    // connection.
     if (this.activeSessions[sessionId]?.[serverUuid]) {
       this.retireClient(serverUuid, newClient).catch((error) => {
         logger.error(
@@ -663,7 +615,6 @@ export class McpServerPool {
   private async createNewConnection(
     params: ServerParameters,
     namespaceUuid?: string,
-    ownCrashResets?: OwnCrashResets,
   ): Promise<ConnectedClient | undefined> {
     if (this.cleanupAllPromise) return undefined;
     // Check connection limit before attempting to create. At the cap,
@@ -709,7 +660,6 @@ export class McpServerPool {
       params,
       reservation,
       namespaceUuid,
-      ownCrashResets,
     );
     this.connectionAttempts.set(attempt, reservation);
     const finished = () => this.connectionAttempts.delete(attempt);
@@ -721,18 +671,12 @@ export class McpServerPool {
     params: ServerParameters,
     reservation: ConnectReservation,
     namespaceUuid?: string,
-    ownCrashResets?: OwnCrashResets,
   ): Promise<ConnectedClient | undefined> {
     try {
       logger.info(
         `Creating new connection for server ${params.name} (${params.uuid}) with namespace: ${namespaceUuid || "none"}`,
       );
 
-      // A crash reported while connecting is one of this connect's own failed
-      // attempts: each failed attempt closes its transport before the retry,
-      // and a closed transport reports no crash. Its reset is credited to
-      // ownCrashResets. Later crashes are the returned client's.
-      let connecting = true;
       // The reason of this connect's most recent failed attempt, reported by
       // the connect loop (onConnectAttemptFailed). The loop swallows its
       // errors and resolves undefined, so this hook is the only way the reason
@@ -740,45 +684,8 @@ export class McpServerPool {
       let lastAttemptReason: string | undefined;
       const connectedClient = await connectMetaMcpClient(
         params,
-        (exitCode, signal) => {
-          logger.info(
-            `Crash handler callback called for server ${params.name} (${params.uuid}) with namespace: ${namespaceUuid || "none"}`,
-          );
-          const ownReset = connecting ? ownCrashResets : undefined;
-
-          // Handle process crash - always set up crash handler
-          if (namespaceUuid) {
-            // If we have a namespace context, use it
-            this.handleServerCrash(
-              params.uuid,
-              namespaceUuid,
-              exitCode,
-              signal,
-              ownReset,
-            ).catch((error) => {
-              logger.error(
-                `Error handling server crash for ${params.uuid} in ${namespaceUuid}:`,
-                describeDbError(error),
-              );
-            });
-          } else {
-            // If no namespace context, still track the crash globally
-            this.handleServerCrashWithoutNamespace(
-              params.uuid,
-              exitCode,
-              signal,
-              ownReset,
-            ).catch((error) => {
-              logger.error(
-                `Error handling server crash for ${params.uuid} (no namespace):`,
-                describeDbError(error),
-              );
-            });
-          }
-        },
         (reason, dropError) => {
-          // HTTP/SSE parity with STDIO's `onProcessCrash`. Watchtower
-          // restarts of the backend container leave our pooled
+          // Watchtower restarts of the backend container leave our pooled
           // ConnectedClient with a dead socket; this callback fires
           // when the SDK Transport reports the drop (`onclose` or
           // `onerror`). We schedule the same cascade invalidation
@@ -806,12 +713,11 @@ export class McpServerPool {
           },
         },
       );
-      connecting = false;
       if (!connectedClient) {
         // connectMetaMcpClient swallows its own errors and resolves
         // undefined, so this is the single chokepoint where every
-        // failed connect attempt (cold start, sweep-triggered rebuild,
-        // half-open probe) lands. Stamp it for /health/upstream.
+        // failed connect attempt (cold start, sweep-triggered rebuild)
+        // lands. Stamp it for /health/upstream.
         this.lastConnectFailureAt[params.uuid] = Date.now();
         // Scrubbed here, at the one place the reason is kept, whatever the
         // caller of the hook passed (see connect-failure-reason.ts).
@@ -839,10 +745,6 @@ export class McpServerPool {
         return undefined;
       }
 
-      // Mark this serverUuid as having a recent successful connection.
-      // Used by the recovery-reset threshold: if the next failure-then-
-      // success cycle lands within the threshold, we'll clear the
-      // circuit breaker accumulation.
       this.markServerSuccess(params.uuid);
 
       return connectedClient;
@@ -870,17 +772,12 @@ export class McpServerPool {
       delete this.pendingConnections[serverUuid];
   }
 
-  /**
-   * Record that a server connection successfully established. Used
-   * by the recovery-reset path: a drop followed by a quick success
-   * means watchtower / network bounce, not real failure.
-   */
+  /** Record that a server connection successfully established. */
   private markServerSuccess(serverUuid: string): void {
     this.serverLastSuccessAt[serverUuid] = Date.now();
     delete this.lastConnectFailureAt[serverUuid];
     delete this.lastConnectFailureReason[serverUuid];
     delete this.backendAuthRejections[serverUuid];
-    serverErrorTracker.markSuccess(serverUuid);
     // A session whose tools/list left this server out is owed a
     // list_changed once it answers again: probe it now rather than on the
     // watch's backoff. A no-op when nobody is owed.
@@ -888,12 +785,10 @@ export class McpServerPool {
   }
 
   /**
-   * Handle an HTTP/SSE transport drop callback. Mirrors the recovery
-   * path used by `metamcp-proxy.ts`'s on-request recovery: cascade
-   * invalidate every pool slot for the affected serverUuid (which
-   * also fires `listChangedSubscribers` from PR #19) and, if we had
-   * a recent success, reset the error tracker so a transient bounce
-   * doesn't accumulate the circuit breaker count.
+   * Handle a transport drop callback. Mirrors the recovery path used by
+   * `metamcp-proxy.ts`'s on-request recovery: cascade invalidate every
+   * pool slot for the affected serverUuid (which also fires
+   * `listChangedSubscribers` from PR #19).
    */
   private async handleTransportDrop(
     serverUuid: string,
@@ -904,22 +799,6 @@ export class McpServerPool {
       `Transport drop for server ${serverUuid}: reason=${reason}`,
       error,
     );
-
-    // Recovery-reset: if the most recent success was within the
-    // threshold, this is a transient bounce — clear the accumulated
-    // crash attempts so the sticky circuit breaker can't refuse
-    // future reconnects after a few bounces in a row. If the gap
-    // exceeds the threshold (sustained failure), preserve the count.
-    const lastSuccess = this.serverLastSuccessAt[serverUuid];
-    if (
-      lastSuccess !== undefined &&
-      Date.now() - lastSuccess <= this.recoveryResetThresholdMs
-    ) {
-      logger.info(
-        `Resetting error tracker attempts for ${serverUuid} (transient drop within ${this.recoveryResetThresholdMs}ms of last success)`,
-      );
-      serverErrorTracker.resetServerAttempts(serverUuid);
-    }
 
     // Cascade invalidate across every session's slot for this
     // serverUuid. The `<transport-drop>` sentinel session-id is for
@@ -1326,8 +1205,8 @@ export class McpServerPool {
    * Servers whose MOST RECENT connect failed: the failure time (ms) and a
    * short scrubbed reason, for the servers page's "last connect failed"
    * indicator. Cleared by the next successful connect and by a gateway
-   * restart. An indicator only: it never changes a server's Error Status,
-   * routing or availability. Copies, not live records.
+   * restart. An indicator only: it never changes a server's routing or
+   * availability. Copies, not live records.
    */
   getLastConnectFailures(): Record<string, { at: number; reason: string }> {
     const failures: Record<string, { at: number; reason: string }> = {};
@@ -1583,7 +1462,8 @@ export class McpServerPool {
 
   /**
    * Invalidate and refresh idle session for a specific server
-   * This should be called when a server's parameters (command, args, etc.) change
+   * This should be called when a server's parameters (URL, credentials, etc.)
+   * change
    */
   async invalidateIdleSession(
     serverUuid: string,
@@ -1649,7 +1529,7 @@ export class McpServerPool {
     // Bump rather than delete the generation entry. Deleting would reset the
     // effective value to 0 (via the ?? 0 default), which could spuriously match
     // an in-flight creation that also captured 0 before this cleanup ran,
-    // allowing a stale subprocess to repopulate idleSessions after the server
+    // allowing a stale connection to repopulate idleSessions after the server
     // was removed.
     this.idleSessionGenerations[serverUuid] =
       (this.idleSessionGenerations[serverUuid] ?? 0) + 1;
@@ -1907,95 +1787,6 @@ export class McpServerPool {
   }
 
   /**
-   * Handle server process crash. `ownCrashResets` is set only by a pending
-   * pool connect whose own attempt crashed (openReservedConnection).
-   */
-  async handleServerCrash(
-    serverUuid: string,
-    namespaceUuid: string,
-    exitCode: number | null,
-    signal: string | null,
-    ownCrashResets?: OwnCrashResets,
-  ): Promise<void> {
-    logger.warn(
-      `Handling server crash for ${serverUuid} in namespace ${namespaceUuid}`,
-    );
-
-    // Record the crash in the error tracker
-    await serverErrorTracker.recordServerCrash(serverUuid, exitCode, signal);
-
-    // Clean up any existing sessions for this server
-    await this.cleanupServerSessions(serverUuid, ownCrashResets);
-  }
-
-  /**
-   * Handle server process crash without namespace context
-   * This is used when servers are created without a specific namespace
-   */
-  async handleServerCrashWithoutNamespace(
-    serverUuid: string,
-    exitCode: number | null,
-    signal: string | null,
-    ownCrashResets?: OwnCrashResets,
-  ): Promise<void> {
-    logger.warn(
-      `Handling server crash for ${serverUuid} (no namespace context)`,
-    );
-
-    // Record the crash in the error tracker
-    logger.info(`Recording crash for server ${serverUuid}`);
-    await serverErrorTracker.recordServerCrash(serverUuid, exitCode, signal);
-
-    // Clean up any existing sessions for this server
-    await this.cleanupServerSessions(serverUuid, ownCrashResets);
-  }
-
-  /**
-   * Clean up all sessions for a specific server
-   */
-  private async cleanupServerSessions(
-    serverUuid: string,
-    ownCrashResets?: OwnCrashResets,
-  ): Promise<void> {
-    const clients = this.detachServerClients(serverUuid);
-    // Credit the bump in the same synchronous step that made it, so the
-    // connect's guard sees both or neither. Crediting at crash time instead
-    // would also count a crash whose recording threw before any reset ran,
-    // and that credit would cancel a real invalidation's bump.
-    if (ownCrashResets) ownCrashResets.count++;
-    await Promise.all(
-      Array.from(clients, async (client) => {
-        try {
-          await this.retireClient(serverUuid, client);
-          logger.info(`Cleaned up connection for crashed server ${serverUuid}`);
-        } catch (error) {
-          logger.error(
-            `Error cleaning up connection for crashed server ${serverUuid}:`,
-            error,
-          );
-        }
-      }),
-    );
-  }
-
-  /**
-   * Check if a server is in error state
-   */
-  async isServerInErrorState(serverUuid: string): Promise<boolean> {
-    return await serverErrorTracker.isServerInErrorState(serverUuid);
-  }
-
-  /**
-   * Reset error state for a server (e.g., after manual recovery)
-   */
-  async resetServerErrorState(serverUuid: string): Promise<void> {
-    // Reset crash attempts and error status
-    await serverErrorTracker.resetServerErrorState(serverUuid);
-
-    logger.info(`Reset error state for server ${serverUuid}`);
-  }
-
-  /**
    * Start the automatic cleanup timer for expired sessions
    */
   private startCleanupTimer(): void {
@@ -2081,20 +1872,20 @@ export class McpServerPool {
 
   /**
    * Check health of idle sessions by pinging them.
-   * Dead sessions are cleaned up and recreated.
-   * Servers in ERROR state whose crash counters have been reset are retried.
+   * Dead sessions are cleaned up and recreated, and a server with no idle
+   * session is tried again.
    */
   private async checkIdleSessionHealth(): Promise<void> {
     if (this.retiringClients.size) await this.retryRetiredClients();
     // NOTE: no early return on an empty idle map. Zero idle sessions is
     // precisely the state a fully-zombied or fully-capped pool is in -
-    // bailing here would skip the ERROR-state recreation loop and the
+    // bailing here would skip the idle recreation loop and the
     // active-session sweep below, i.e. the health check would go blind
     // exactly when the pool is at its sickest.
 
     // PRUNE deleted servers FIRST. A server removed from the registry (rename,
     // UI delete, CI-sync prune, direct DB) leaves its serverParamsCache entry
-    // behind; the ERROR-gated recreation loop below then reconnects to a
+    // behind; the recreation loop below then reconnects to a
     // backend that no longer exists — a zombie reconnect every sweep, forever
     // (observed in production: a renamed server logged hundreds of failed
     // reconnects inside an hour, flooding the Live Logs view). The registry is the
@@ -2118,16 +1909,12 @@ export class McpServerPool {
           // Evicts idle session + params cache + creation guards and bumps the
           // generation so an in-flight create can't repopulate it.
           await this.cleanupIdleSession(serverUuid);
-          delete this.lastErrorProbeAt[serverUuid];
           delete this.activePingFailures[serverUuid];
           delete this.backendAuthRejections[serverUuid];
           // Same per-server-telemetry cleanup category as the two maps
           // above: a deregistered server's sweep baseline must not linger
           // and be compared against if the serverUuid is ever reused.
           delete this.toolsSweepLastHash[serverUuid];
-          await serverErrorTracker
-            .resetServerErrorState(serverUuid)
-            .catch(() => {});
         }
       } catch (error) {
         logger.warn(
@@ -2170,9 +1957,6 @@ export class McpServerPool {
           );
         }
 
-        // Reset error state so we can retry
-        await serverErrorTracker.resetServerErrorState(serverUuid);
-
         // Recreate if we have cached params
         const params = this.serverParamsCache[serverUuid];
         if (params) {
@@ -2181,41 +1965,14 @@ export class McpServerPool {
       }
     }
 
-    // Also check for servers in ERROR state that have cached params but no idle session.
-    // If they were reset (e.g., on startup), we should try to recreate them.
+    // Also try again every server that has cached params but no idle session
+    // (its last connect failed, or its idle session was just retired).
     for (const [serverUuid, params] of Object.entries(this.serverParamsCache)) {
       if (
         !this.idleSessions[serverUuid] &&
         !this.creatingIdleSessions.has(serverUuid)
       ) {
-        const isError =
-          await serverErrorTracker.isServerInErrorState(serverUuid);
-        if (!isError) {
-          // Not in error and no idle session - try to create one
-          this.createIdleSessionAsync(serverUuid, params);
-        } else if (this.errorProbeIntervalMs > 0) {
-          // Half-open probe. The ERROR gate (DB error_status) blocks
-          // every connectMetaMcpClient attempt and nothing on the
-          // request path resets it while other servers keep the pool
-          // non-empty — observed as the unkillable
-          // `No session for: autotask` loop (the zero-tool outage).
-          // Instead of staying open forever, let one reconnect attempt
-          // through per probe interval: reset the gate and warm an
-          // idle session. If the backend is genuinely back this heals
-          // the server; if it's still down, STDIO crash-counting
-          // re-trips the breaker after maxAttempts, and HTTP/SSE
-          // connect failures leave the server unconnected for the next
-          // probe — bounded retries either way.
-          const lastProbe = this.lastErrorProbeAt[serverUuid] ?? 0;
-          if (Date.now() - lastProbe >= this.errorProbeIntervalMs) {
-            this.lastErrorProbeAt[serverUuid] = Date.now();
-            logger.warn(
-              `Half-open probe for ERROR-gated server ${serverUuid}: resetting error state and attempting reconnect (probe interval ${this.errorProbeIntervalMs}ms)`,
-            );
-            await serverErrorTracker.resetServerErrorState(serverUuid);
-            this.createIdleSessionAsync(serverUuid, params);
-          }
-        }
+        this.createIdleSessionAsync(serverUuid, params);
       }
     }
 
@@ -2236,9 +1993,9 @@ export class McpServerPool {
    * shares one ConnectedClient across many sessionIds — ping each
    * object once, not once per session). A server whose connections fail
    * ping on TWO consecutive sweeps gets the full PR #16 cascade:
-   * invalidateServerConnection (fires PR #19 list_changed subscribers),
-   * error-state reset, and an async idle-session rebuild — the same
-   * treatment the idle health check has always given dead idle slots.
+   * invalidateServerConnection (fires PR #19 list_changed subscribers)
+   * and an async idle-session rebuild — the same treatment the idle health
+   * check has always given dead idle slots.
    */
   private async checkActiveSessionHealth(): Promise<void> {
     const clientsByServer: Record<string, Set<ConnectedClient>> = {};
@@ -2280,9 +2037,8 @@ export class McpServerPool {
 
       await this.invalidateServerConnection("<health-check>", serverUuid);
 
-      // Mirror the dead-idle path: clear the error gate so the rebuild
-      // isn't refused, then warm a fresh idle session in the background.
-      await serverErrorTracker.resetServerErrorState(serverUuid);
+      // Mirror the dead-idle path: warm a fresh idle session in the
+      // background.
       const params = this.serverParamsCache[serverUuid];
       if (params) {
         this.createIdleSessionAsync(serverUuid, params);

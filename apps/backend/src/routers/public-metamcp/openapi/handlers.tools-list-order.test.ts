@@ -43,11 +43,10 @@ vi.mock("../../../lib/config.service", () => ({
 }));
 vi.mock("../../../lib/metamcp/fetch-metamcp", () => ({
   getMcpServers: vi.fn(async () => mounted.current),
-  // An audit listing reads the routable and error-gated servers through this one
-  // (#239, fork PR #282); none of these fixtures is error-gated.
+  // A listing reads its servers through this one; every fixture is routable.
   getNamespaceListingServers: vi.fn(async () => ({
     routable: mounted.current,
-    errorGated: {},
+    unsupported: {},
   })),
 }));
 vi.mock("../../../lib/metamcp/mcp-server-pool", () => ({

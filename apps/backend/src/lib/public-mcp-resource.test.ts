@@ -69,7 +69,7 @@ describe("matchPublicMcpResourcePath refuses everything else", () => {
     ["its message leg", "/metamcp/claude-connector/message"],
     ["an OpenAPI tool call", "/metamcp/claude-connector/api/some_tool"],
     ["the OpenAPI schema", "/metamcp/claude-connector/api/openapi.json"],
-    ["an admin route", "/metamcp/claude-connector/admin/error-status"],
+    ["an unknown route", "/metamcp/claude-connector/unknown/route"],
     // Another mount, or one that only starts like ours.
     ["the internal proxy mount", "/mcp-proxy/claude-connector/mcp"],
     ["a lookalike mount", "/metamcpx/claude-connector/mcp"],

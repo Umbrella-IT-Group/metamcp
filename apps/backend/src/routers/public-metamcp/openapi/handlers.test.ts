@@ -61,15 +61,17 @@ const fakeServerParams: Record<string, { name?: string }> = {
   "server-autotask": { name: "autotask" },
 };
 
-// Servers mounted but error-gated: only an audit listing reads them
-// (getNamespaceListingServers), to say why each is absent (#239).
-const fakeErrorGatedParams: Record<string, { name?: string }> = {};
+// Servers mounted but stored as STDIO or SSE, which are never connected.
+const fakeUnsupported: Record<string, { uuid: string; name: string }> = {};
+const mountUnsupported = (uuid: string, name: string) => {
+  fakeUnsupported[uuid] = { uuid, name };
+};
 
 vi.mock("../../../lib/metamcp/fetch-metamcp", () => ({
   getMcpServers: vi.fn().mockImplementation(async () => fakeServerParams),
   getNamespaceListingServers: vi.fn().mockImplementation(async () => ({
     routable: fakeServerParams,
-    errorGated: fakeErrorGatedParams,
+    unsupported: fakeUnsupported,
   })),
 }));
 
@@ -133,9 +135,9 @@ vi.mock(
 import { configService } from "../../../lib/config.service";
 import {
   describeListingFailure,
-  ERROR_GATED_CAUSE,
-  SEPARATOR_CAUSE,
+  UNSUPPORTED_TYPE_CAUSE,
 } from "../../../lib/metamcp/audit-listing-log";
+import { getNamespaceListingServers } from "../../../lib/metamcp/fetch-metamcp";
 import { setAuditRecorderForTesting } from "../../../lib/metamcp/metamcp-middleware/auditing.functional";
 import {
   createMiddlewareEnabledHandlers,
@@ -162,8 +164,11 @@ function makeFakeSession(request: ReturnType<typeof vi.fn> = vi.fn()): {
   };
 }
 
-const sessionLostEnvelope =
-  'Error POSTing to endpoint (HTTP 404): {"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}';
+const sessionLostError = () =>
+  new StreamableHTTPError(
+    404,
+    'Error POSTing to endpoint: {"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}',
+  );
 
 describe("OpenAPI bridge — tools/call recovery cascade", () => {
   beforeEach(() => {
@@ -176,7 +181,7 @@ describe("OpenAPI bridge — tools/call recovery cascade", () => {
       content: [{ type: "text", text: "ok" }],
     };
     const staleClient = makeFakeSession(
-      vi.fn().mockRejectedValueOnce(new Error(sessionLostEnvelope)),
+      vi.fn().mockRejectedValueOnce(sessionLostError()),
     );
     const freshClient = makeFakeSession(
       vi.fn().mockResolvedValueOnce(successResult),
@@ -231,7 +236,7 @@ describe("OpenAPI bridge — tools/call recovery cascade", () => {
 
   it("propagates retry error when the fresh session also fails", async () => {
     const stale = makeFakeSession(
-      vi.fn().mockRejectedValueOnce(new Error(sessionLostEnvelope)),
+      vi.fn().mockRejectedValueOnce(sessionLostError()),
     );
     const fresh = makeFakeSession(
       vi.fn().mockRejectedValueOnce(new Error("upstream still broken")),
@@ -256,7 +261,7 @@ describe("OpenAPI bridge — tools/call recovery cascade", () => {
 
   it("throws when re-acquire returns null (server vanished mid-recovery)", async () => {
     const stale = makeFakeSession(
-      vi.fn().mockRejectedValueOnce(new Error(sessionLostEnvelope)),
+      vi.fn().mockRejectedValueOnce(sessionLostError()),
     );
     getSessionMock.mockResolvedValueOnce(stale).mockResolvedValueOnce(null);
 
@@ -325,7 +330,7 @@ describe("OpenAPI bridge: tools/call replay guard", () => {
       ),
     ],
     [
-      "an SSE HTTP 500 body quoting a downstream session error",
+      "relayed text quoting a session error, with no transport status",
       new Error(
         "Error POSTing to endpoint (HTTP 500): downstream (HTTP 404): Session not found",
       ),
@@ -689,7 +694,7 @@ describe("OpenAPI bridge: argument shape for callers that never list (n8n)", () 
   it("an audit listing's lost session cannot invalidate concurrent calls' connections", async () => {
     getSessionMock.mockResolvedValue(
       backend(async () => {
-        throw new Error(sessionLostEnvelope);
+        throw sessionLostError();
       }),
     );
 
@@ -737,7 +742,7 @@ describe("OpenAPI bridge: argument shape for callers that never list (n8n)", () 
     });
     expect(loggerErrorMock).not.toHaveBeenCalled();
     expect(auditCauses()).toEqual([
-      "OpenAPI bridge: audit listing for namespace ns-a did not list server autotask: the pool returned no session (server gated, at the connection cap, or backend unreachable)",
+      "OpenAPI bridge: audit listing for namespace ns-a did not list server autotask: the pool returned no session (at the connection cap, or backend unreachable)",
     ]);
     expect(auditCauses()[0]).not.toMatch(PANEL_WORDS);
   });
@@ -837,11 +842,10 @@ describe("OpenAPI bridge: argument shape for callers that never list (n8n)", () 
   });
 });
 
-describe("OpenAPI bridge: an audit listing explains an error-gated server (#239)", () => {
-  // A server whose mcp_servers.error_status is set is never connected to, so
-  // it is absent from the snapshot. The audit lines explain every other absent
-  // server; this one case read as unexplained. Transport-level fake: the pool
-  // session and the fetch-metamcp read are the only seams.
+describe("OpenAPI bridge: a mounted server of an unsupported type", () => {
+  // A server stored as STDIO or SSE is never connected to, so it is absent
+  // from the listing and reported like any unreachable server. Transport-level
+  // fake: the pool session and the fetch-metamcp read are the only seams.
   const healthy = () =>
     makeFakeSession(
       vi.fn().mockResolvedValue({
@@ -867,27 +871,27 @@ describe("OpenAPI bridge: an audit listing explains an error-gated server (#239)
     loggerInfoMock.mockReset();
   });
   afterEach(() => {
-    for (const key of Object.keys(fakeErrorGatedParams)) {
-      delete fakeErrorGatedParams[key];
+    for (const key of Object.keys(fakeUnsupported)) {
+      delete fakeUnsupported[key];
     }
   });
 
-  it("logs exactly one cause line for the gated server and none for the listed one", async () => {
-    fakeErrorGatedParams["server-ninja"] = { name: "ninja" };
+  it("logs exactly one audit cause line for it and none for the listed one", async () => {
+    mountUnsupported("server-ninja", "ninja");
 
     const result = await auditList();
 
     expect(result.tools.map((t) => t.name)).toEqual(["autotask__resolve_id"]);
     expect(causes()).toEqual([
-      `OpenAPI bridge: audit listing for namespace ns-1 did not list server ninja: ${ERROR_GATED_CAUSE}`,
+      `OpenAPI bridge: audit listing for namespace ns-1 did not list server ninja: ${UNSUPPORTED_TYPE_CAUSE}`,
     ]);
     // Never connected to: the pool is asked for the routable server only.
     expect(getSessionMock).toHaveBeenCalledTimes(1);
     expect(getSessionMock.mock.calls[0][1]).toBe("server-autotask");
   });
 
-  it("counts the gated server in the one WARN, so the count matches the cause lines", async () => {
-    fakeErrorGatedParams["server-ninja"] = { name: "ninja" };
+  it("counts it in the one audit WARN, so the count matches the cause lines", async () => {
+    mountUnsupported("server-ninja", "ninja");
 
     await auditList();
 
@@ -898,22 +902,22 @@ describe("OpenAPI bridge: an audit listing explains an error-gated server (#239)
   });
 
   it("keeps the cause line clear of the words the log panels count", () => {
-    expect(ERROR_GATED_CAUSE).not.toMatch(PANEL_WORDS);
+    expect(UNSUPPORTED_TYPE_CAUSE).not.toMatch(PANEL_WORDS);
   });
 
-  it("names the separator, not the gate, for a gated server whose name cannot round-trip", async () => {
-    fakeErrorGatedParams["server-bad"] = { name: "a__b" };
+  it("names the type for one whose name could not round-trip either", async () => {
+    mountUnsupported("server-bad", "a__b");
 
     await auditList();
 
     expect(causes()).toEqual([
-      `OpenAPI bridge: audit listing for namespace ns-1 did not list server a__b: ${SEPARATOR_CAUSE}`,
+      `OpenAPI bridge: audit listing for namespace ns-1 did not list server a__b: ${UNSUPPORTED_TYPE_CAUSE}`,
     ]);
   });
 
-  it("logs one line per gated server when several are gated", async () => {
-    fakeErrorGatedParams["server-ninja"] = { name: "ninja" };
-    fakeErrorGatedParams["server-axcient"] = { name: "axcient" };
+  it("logs one line per server when there are several", async () => {
+    mountUnsupported("server-ninja", "ninja");
+    mountUnsupported("server-axcient", "axcient");
 
     await auditList();
 
@@ -925,15 +929,36 @@ describe("OpenAPI bridge: an audit listing explains an error-gated server (#239)
     );
   });
 
-  it("says nothing about gating when no server is gated", async () => {
+  it("says nothing when every mounted server is supported", async () => {
     await auditList();
 
     expect(causes()).toEqual([]);
     expect(loggerWarnMock).not.toHaveBeenCalled();
   });
 
-  it("leaves the listing an openapi.json reader is served as it was", async () => {
-    fakeErrorGatedParams["server-ninja"] = { name: "ninja" };
+  it("refuses to publish an empty schema when the only mount is unsupported", async () => {
+    mountUnsupported("server-ninja", "ninja");
+    vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+      routable: {},
+      unsupported: fakeUnsupported,
+    });
+    const { handlerContext, listToolsWithMiddleware } =
+      createMiddlewareEnabledHandlers("openapi_ns-1", "ns-1");
+
+    await expect(
+      listToolsWithMiddleware(
+        { method: "tools/list", params: {} },
+        handlerContext,
+      ),
+    ).rejects.toMatchObject({
+      code: ErrorCode.InternalError,
+      data: { code: "backend_unavailable", servers: ["ninja"] },
+    });
+    expect(getSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("serves an openapi.json reader the other servers' tools and logs the listing as degraded", async () => {
+    mountUnsupported("server-ninja", "ninja");
 
     const result = await createOriginalListToolsHandler()(
       { method: "tools/list", params: {} },
@@ -941,8 +966,44 @@ describe("OpenAPI bridge: an audit listing explains an error-gated server (#239)
     );
 
     expect(result.tools.map((t) => t.name)).toEqual(["autotask__resolve_id"]);
+    expect(loggerErrorMock.mock.calls).toEqual([
+      [
+        "tools/list DEGRADED for namespace ns-1 (OpenAPI bridge): 1/2 backend server(s) failed (ninja); returning 1 tools",
+      ],
+    ]);
     expect(loggerInfoMock).not.toHaveBeenCalled();
-    expect(loggerErrorMock).not.toHaveBeenCalled();
     expect(loggerWarnMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("OpenAPI bridge: the namespace's servers cannot be read", () => {
+  const failRead = () =>
+    vi
+      .mocked(getNamespaceListingServers)
+      .mockRejectedValueOnce(new Error("connection terminated"));
+  const list = (audit: boolean) =>
+    createOriginalListToolsHandler(false, { audit })(
+      { method: "tools/list", params: {} },
+      { namespaceUuid: "ns-1", sessionId: "openapi_ns-1" },
+    );
+
+  beforeEach(() => {
+    getSessionMock.mockReset();
+    loggerErrorMock.mockReset();
+  });
+
+  it("throws for an audit listing, so no empty snapshot replaces the real one", async () => {
+    failRead();
+    await expect(list(true)).rejects.toThrow("connection terminated");
+  });
+
+  it("logs the failed read for a served listing", async () => {
+    failRead();
+    await expect(list(false)).resolves.toEqual({ tools: [] });
+    expect(loggerErrorMock).toHaveBeenCalledTimes(1);
+    expect(String(loggerErrorMock.mock.calls[0][0])).toContain(
+      "could not read the servers of namespace ns-1",
+    );
+    expect(getSessionMock).not.toHaveBeenCalled();
   });
 });

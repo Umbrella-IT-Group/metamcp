@@ -8,8 +8,6 @@ import {
   ListMcpServersResponseSchema,
   ReconnectMcpServerRequestSchema,
   ReconnectMcpServerResponseSchema,
-  ResetMcpServerErrorsRequestSchema,
-  ResetMcpServerErrorsResponseSchema,
   UpdateMcpServerAnyRequestSchema,
   UpdateMcpServerResponseSchema,
 } from "@repo/zod-types";
@@ -91,10 +89,6 @@ export const createMcpServersRouter = (
       userId: string,
       isAdmin: boolean,
     ) => Promise<z.infer<typeof ReconnectMcpServerResponseSchema>>;
-    resetErrors: (
-      input: z.infer<typeof ResetMcpServerErrorsRequestSchema>,
-      actor: AuditActor,
-    ) => Promise<z.infer<typeof ResetMcpServerErrorsResponseSchema>>;
   } & TopologyRemovalImplementations,
 ) => {
   return router({
@@ -182,11 +176,10 @@ export const createMcpServersRouter = (
       }),
 
     // Admin only: Update MCP server. Two request variants: the full one every
-    // caller has always used (type plus a URL or command, and the rest), and a
-    // strict metadata-only one (`metadata_only: true` with a name and/or a
-    // description) that carries no connection field at all. An operator-scope
-    // admin-plane key may send only the second; the implementation refuses the
-    // first from it.
+    // caller has always used (a URL and the rest), and a strict metadata-only
+    // one (`metadata_only: true` with a name and/or a description) that carries
+    // no connection field at all. An operator-scope admin-plane key may send
+    // only the second; the implementation refuses the first from it.
     update: adminProcedure
       .input(UpdateMcpServerAnyRequestSchema)
       .output(UpdateMcpServerResponseSchema)
@@ -196,21 +189,6 @@ export const createMcpServersRouter = (
           ctx.user.id,
           auditActor(ctx),
         );
-      }),
-
-    // Admin only, and on the operator scope's set: clear the ERROR status of
-    // one server (`serverUuid`) or of every server in ERROR. The tRPC twin of
-    // the cookie-only REST route `POST /metamcp/:endpoint_name/admin/reset-errors`,
-    // sharing its implementation (lib/metamcp/reset-server-errors): the status
-    // change and its audit row commit together, an unknown server is
-    // NOT_FOUND, and connection recovery starts only after the commit and is
-    // reported apart from it. The REST route stays session-only, so an
-    // admin-plane key reaches this action here and nowhere else.
-    resetErrors: adminProcedure
-      .input(ResetMcpServerErrorsRequestSchema)
-      .output(ResetMcpServerErrorsResponseSchema)
-      .mutation(async ({ input, ctx }) => {
-        return await implementations.resetErrors(input, auditActor(ctx));
       }),
 
     // Protected (deliberate): Reconnect MCP server (drop pooled upstream

@@ -1,7 +1,7 @@
 import { isMcpErrorShape } from "./session-error";
 
 /**
- * Names a backend's HTTP 401 or 403 answer by the SDK transports' own error
+ * Names a backend's HTTP 401 or 403 answer by the SDK transport's own error
  * shapes, so the gateway can say "the backend refused this" instead of a bare
  * status code, and so a connect that the backend rejected does not retry.
  *
@@ -16,11 +16,6 @@ import { isMcpErrorShape } from "./session-error";
  *     message "Streamable HTTP error: Error POSTing to endpoint: <body>".
  *   StreamableHTTPClientTransport stream open: the same class and prefix with
  *     "Failed to open SSE stream: ...".
- *   SSEClientTransport stream open: SseError, numeric `.code`, message
- *     "SSE error: ...". The event source is closed and no close event follows,
- *     so this one means the message channel is dead.
- *   SSEClientTransport POST: a plain Error with no `.code`, message
- *     "Error POSTing to endpoint (HTTP <status>): <body>".
  */
 
 export type BackendAuthRejection = {
@@ -37,35 +32,18 @@ const MAX_CAUSE_DEPTH = 8;
 const STREAMABLE_PREFIX = "Streamable HTTP error: ";
 const STREAMABLE_POST_PREFIX =
   "Streamable HTTP error: Error POSTing to endpoint";
-const SSE_ERROR_PREFIX = "SSE error: ";
-const SSE_POST_PATTERN = /^Error POSTing to endpoint \(HTTP (401|403)\): /;
 
 function classifyOne(error: Error): BackendAuthRejection | undefined {
   const code = (error as { code?: unknown }).code;
   const message = error.message;
 
-  if (code === 401 || code === 403) {
-    if (message.startsWith(STREAMABLE_POST_PREFIX)) {
-      return { status: code, via: "post" };
-    }
-    if (
-      message.startsWith(SSE_ERROR_PREFIX) ||
-      message.startsWith(STREAMABLE_PREFIX)
-    ) {
-      return { status: code, via: "stream" };
-    }
-    return undefined;
+  if (code !== 401 && code !== 403) return undefined;
+  if (message.startsWith(STREAMABLE_POST_PREFIX)) {
+    return { status: code, via: "post" };
   }
-
-  // The SSE transport's POST failure carries no `.code`; its message is the
-  // only evidence, matched as an exact prefix.
-  if (code === undefined) {
-    const match = SSE_POST_PATTERN.exec(message);
-    if (match) {
-      return { status: match[1] === "401" ? 401 : 403, via: "post" };
-    }
-  }
-  return undefined;
+  return message.startsWith(STREAMABLE_PREFIX)
+    ? { status: code, via: "stream" }
+    : undefined;
 }
 
 /**

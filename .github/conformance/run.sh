@@ -181,10 +181,10 @@ BOOTSTRAP_NAMESPACES='[{"name":"conformance","is_public":true}]'
 BOOTSTRAP_ENDPOINTS='[{"name":"conformance","namespace":"conformance","enable_auth":true,"enable_auth_oauth":false,"is_public":true}]'
 
 # `env -i` with an allowlist: nothing from the caller's shell (an unauthenticated
-# endpoint switch, stdio servers, the localhost rewrite, a fail-hard flag) can
-# leak into the gateway. Production defaults otherwise. The gateway runs in the
-# run directory so its app.log and error.log land inside the owned output, not
-# in the checkout.
+# endpoint switch, the localhost rewrite, a fail-hard flag) can leak into the
+# gateway. Production defaults otherwise. The gateway runs in the run directory
+# so its app.log and error.log land inside the owned output, not in the
+# checkout.
 (cd "$RUN_DIR/gateway-cwd" && exec env -i \
   PATH="$PATH" HOME="${HOME:-/tmp}" NODE_ENV=production LOG_LEVEL=info \
   DATABASE_URL="$DATABASE_URL" BETTER_AUTH_SECRET="$AUTH_SECRET" \

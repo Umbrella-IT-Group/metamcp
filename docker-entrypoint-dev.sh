@@ -34,10 +34,6 @@ cleanup_on_exit() {
     jobs -p | xargs -r kill 2>/dev/null || true
     echo "🛑 SHUTDOWN: Killed background processes"
     
-    # Clean up managed containers
-    echo "🛑 SHUTDOWN: Starting container cleanup..."
-    cleanup_managed_containers
-    
     echo "🛑 SHUTDOWN: Development services stopped"
     exit 0
 }

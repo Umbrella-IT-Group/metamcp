@@ -23,9 +23,9 @@
  *   - a server re-notified and then failing again waits longer next time;
  *   - a server excluded for a misconfigured name is neither an error nor
  *     probed: no retry fixes it;
- *   - an error-gated mounted server is unreachable, not absent: never
- *     connected to, part of the error, owed a re-notify that waits for its
- *     gate to be reset, and its watch kept across listings;
+ *   - a mounted server stored with an unsupported connection type is
+ *     unreachable, not absent: never connected to and part of the error, but
+ *     owed no re-notify, since only an edit makes it listable;
  *   - a failed read of the namespace's servers is a retryable error, never an
  *     empty list, and cancels nothing the session is owed.
  */
@@ -88,7 +88,7 @@ vi.mock("../config.service", () => ({
 
 // One source of truth for what the namespace mounts, related the way
 // fetch-metamcp.ts relates them: getMcpServers is the listing's routable set
-// (the error gate filtered out), and answers {} when the read fails.
+// (unsupported servers filtered out), and answers {} when the read fails.
 vi.mock("./fetch-metamcp", () => ({
   getNamespaceListingServers: listingMock,
   getMcpServers: async (namespaceUuid: string, includeInactive?: boolean) => {
@@ -100,23 +100,16 @@ vi.mock("./fetch-metamcp", () => ({
   },
 }));
 
-vi.mock("./mcp-server-pool", async () => {
-  const { serverErrorTracker } = await import("./server-error-tracker");
-  return {
-    mcpServerPool: {
-      getSession: getSessionMock,
-      probeServerTools: probeMock,
-      // Use the real tracker: its boolean API returns false on database errors,
-      // which must not permit the re-notify probe to use an existing client.
-      isServerInErrorState: (uuid: string) =>
-        serverErrorTracker.isServerInErrorState(uuid),
-      invalidateServerConnection: vi.fn(),
-      cleanupSession: vi.fn(),
-      // A warm pool, so tools/list does not try to warm one up.
-      getPoolStatus: () => ({ idle: 1, active: 1 }),
-    },
-  };
-});
+vi.mock("./mcp-server-pool", () => ({
+  mcpServerPool: {
+    getSession: getSessionMock,
+    probeServerTools: probeMock,
+    invalidateServerConnection: vi.fn(),
+    cleanupSession: vi.fn(),
+    // A warm pool, so tools/list does not try to warm one up.
+    getPoolStatus: () => ({ idle: 1, active: 1 }),
+  },
+}));
 
 vi.mock("./metamcp-middleware/filter-tools.functional", () => ({
   createFilterCallToolMiddleware: () => (next: unknown) => next,
@@ -211,12 +204,12 @@ const names = (result: { tools: Tool[] }) =>
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** What the namespace mounts: routable servers, and error-gated ones. */
+/** What the namespace mounts: routable servers, and unsupported ones. */
 function mount(
   routable: Record<string, { uuid: string; name: string }>,
-  errorGated: Record<string, { uuid: string; name: string }> = {},
+  unsupported: Record<string, { uuid: string; name: string }> = {},
 ) {
-  listingMock.mockResolvedValue({ routable, errorGated });
+  listingMock.mockResolvedValue({ routable, unsupported });
 }
 
 /** getSession answers per server: a session when up, undefined when down. */
@@ -233,7 +226,7 @@ beforeEach(() => {
   listingMock.mockReset();
   mount({ [NINJA]: { uuid: NINJA, name: "ninja" } });
   serverStateMock.mockReset();
-  serverStateMock.mockResolvedValue({ error_status: "NONE" });
+  serverStateMock.mockResolvedValue({ uuid: NINJA });
   delete process.env.MCP_TOOLS_LIST_RENOTIFY;
   delete process.env.MCP_TOOLS_LIST_RENOTIFY_MAX_ROUNDS;
   vi.mocked(logger.warn).mockClear();
@@ -494,58 +487,80 @@ describe("tools/list across a backend restart", () => {
 });
 
 // The read of what the namespace mounts used to come from getMcpServers,
-// which leaves error-gated servers out and answers {} on a database error.
+// which leaves unsupported servers out and answers {} on a database error.
 // Either way the listing saw "nothing mounted": a successful empty answer,
 // and every owed re-notify cancelled as if its server had left the namespace.
-describe("tools/list with an error-gated server or a failed namespace read", () => {
-  it("answers an error, not an empty list, when the only mounted server is error-gated, without connecting to it", async () => {
-    mount({}, { [NINJA]: { uuid: NINJA, name: "ninja" } });
-    serve({ [NINJA]: await backend("ninja", [tool("device_search")]) });
-    serverStateMock.mockResolvedValue({ error_status: "ERROR" });
-    probeMock.mockResolvedValue(true);
+describe("tools/list with a server of an unsupported type or a failed namespace read", () => {
+  it.each([
+    ["alone", {}],
+    ["beside a server with no tools", { [ITGLUE]: "itglue" }],
+  ])(
+    "answers an error, not an empty list, when an unsupported server is mounted %s, without connecting to it",
+    async (_label, others) => {
+      const routable = Object.fromEntries(
+        Object.entries(others).map(([uuid, name]) => [uuid, { uuid, name }]),
+      );
+      mount(routable, { [NINJA]: { uuid: NINJA, name: "ninja" } });
+      serve({ [ITGLUE]: await backend("itglue", []) });
+      probeMock.mockResolvedValue(true);
+      const consumer = await connectConsumer();
+
+      const failure = (await list(consumer).catch(
+        (e: unknown) => e,
+      )) as McpError;
+      expect(failure).toBeInstanceOf(McpError);
+      expect(failure.code).toBe(-32603);
+      expect(failure.data).toEqual({
+        code: "backend_unavailable",
+        servers: ["ninja"],
+        retryable: true,
+      });
+      expect(failure.message).toContain(
+        '"ninja" (its connection type is no longer supported)',
+      );
+      expect(getSessionMock).not.toHaveBeenCalledWith(
+        expect.anything(),
+        NINJA,
+        expect.anything(),
+        expect.anything(),
+      );
+
+      // Nothing is owed: no probe, no list_changed.
+      await sleep(100);
+      expect(toolsListRenotifyWatch.watchedServerCount()).toBe(0);
+      expect(probeMock).not.toHaveBeenCalled();
+      expect(consumer.listChanged).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns a partial listing when another server answered, and reports the unsupported one as DEGRADED", async () => {
+    mount(
+      { [ITGLUE]: { uuid: ITGLUE, name: "itglue" } },
+      { [NINJA]: { uuid: NINJA, name: "ninja" } },
+    );
+    serve({ [ITGLUE]: await backend("itglue", [tool("search")]) });
+    vi.mocked(logger.error).mockClear();
     const consumer = await connectConsumer();
 
-    const failure = (await list(consumer).catch((e: unknown) => e)) as McpError;
-    expect(failure).toBeInstanceOf(McpError);
-    expect(failure.code).toBe(-32603);
-    expect(failure.data).toEqual({
-      code: "backend_unavailable",
-      servers: ["ninja"],
-      retryable: true,
-    });
-    expect(failure.message).toContain("error-gated");
-    // The gate keeps the listing from connecting to it, as before.
-    expect(getSessionMock).not.toHaveBeenCalled();
-    expect(toolsListRenotifyWatch.watchedServerCount()).toBe(1);
-
-    // Still gated: the watch checks the gate and does not probe or tell.
-    await vi.waitFor(() => expect(serverStateMock).toHaveBeenCalledWith(NINJA));
-    await sleep(100);
-    expect(probeMock).not.toHaveBeenCalled();
-    expect(consumer.listChanged).not.toHaveBeenCalled();
-
-    // The gate is reset and the server answers: told once, tools back.
-    mount({ [NINJA]: { uuid: NINJA, name: "ninja" } });
-    serverStateMock.mockResolvedValue({ error_status: "NONE" });
-    await vi.waitFor(() =>
-      expect(consumer.listChanged).toHaveBeenCalledTimes(1),
-    );
-    expect(probeMock.mock.calls[0][0]).toMatchObject({ uuid: NINJA });
-    expect(names(await list(consumer))).toEqual(["ninja__device_search"]);
+    expect(names(await list(consumer))).toEqual(["itglue__search"]);
+    expect(
+      vi.mocked(logger.error).mock.calls.map(([line]) => String(line)),
+    ).toEqual([
+      "tools/list DEGRADED for namespace ns-1: 1/2 backend server(s) failed (ninja); returning 1 tools",
+    ]);
     expect(toolsListRenotifyWatch.watchedServerCount()).toBe(0);
   });
 
   it.each(["failed read", "deleted server"])(
-    "keeps an owed watch without probing when its gate cannot be cleared (%s)",
+    "keeps an owed watch without probing when the server's row cannot be read (%s)",
     async (condition) => {
-      mount({}, { [NINJA]: { uuid: NINJA, name: "ninja" } });
       if (condition === "failed read") {
         serverStateMock.mockRejectedValue(new Error("connection terminated"));
       } else {
         serverStateMock.mockResolvedValue(undefined);
       }
       probeMock.mockResolvedValue(true);
-      serve({ [NINJA]: await backend("ninja", [tool("device_search")]) });
+      serve({ [NINJA]: undefined });
       const consumer = await connectConsumer();
 
       await expect(list(consumer)).rejects.toBeInstanceOf(McpError);
@@ -557,86 +572,12 @@ describe("tools/list with an error-gated server or a failed namespace read", () 
       expect(consumer.listChanged).not.toHaveBeenCalled();
       expect(toolsListRenotifyWatch.watchedServerCount()).toBe(1);
 
-      serverStateMock.mockResolvedValue({ error_status: "NONE" });
-      mount({ [NINJA]: { uuid: NINJA, name: "ninja" } });
+      serverStateMock.mockResolvedValue({ uuid: NINJA });
+      serve({ [NINJA]: await backend("ninja", [tool("device_search")]) });
       await vi.waitFor(() =>
         expect(consumer.listChanged).toHaveBeenCalledTimes(1),
       );
       expect(names(await list(consumer))).toEqual(["ninja__device_search"]);
-      expect(toolsListRenotifyWatch.watchedServerCount()).toBe(0);
-    },
-  );
-
-  it("keeps the owed re-notify when an unreachable server becomes error-gated", async () => {
-    const watchSpy = vi.spyOn(toolsListRenotifyWatch, "watch");
-    probeMock.mockResolvedValue(false);
-    const consumer = await connectConsumer();
-    serve({ [NINJA]: undefined });
-    await expect(list(consumer)).rejects.toBeInstanceOf(McpError);
-    expect(toolsListRenotifyWatch.watchedServerCount()).toBe(1);
-
-    // The crash counter trips the gate; the session lists again meanwhile.
-    mount({}, { [NINJA]: { uuid: NINJA, name: "ninja" } });
-    serverStateMock.mockResolvedValue({ error_status: "ERROR" });
-    const failure = (await list(consumer).catch((e: unknown) => e)) as McpError;
-    expect(failure).toBeInstanceOf(McpError);
-    expect(failure.data).toMatchObject({
-      code: "backend_unavailable",
-      servers: ["ninja"],
-    });
-    // The same watch, kept: not cancelled as if the server had left and
-    // re-armed, which would restart its backoff on every listing.
-    expect(watchSpy).toHaveBeenCalledTimes(1);
-    expect(toolsListRenotifyWatch.watchedServerCount()).toBe(1);
-
-    mount({ [NINJA]: { uuid: NINJA, name: "ninja" } });
-    serverStateMock.mockResolvedValue({ error_status: "NONE" });
-    serve({ [NINJA]: await backend("ninja", [tool("device_search")]) });
-    probeMock.mockResolvedValue(true);
-    await vi.waitFor(() =>
-      expect(consumer.listChanged).toHaveBeenCalledTimes(1),
-    );
-    expect(names(await list(consumer))).toEqual(["ninja__device_search"]);
-  });
-
-  it("returns a partial listing when another server answered, and owes the error-gated one a re-notify", async () => {
-    mount(
-      { [ITGLUE]: { uuid: ITGLUE, name: "itglue" } },
-      { [NINJA]: { uuid: NINJA, name: "ninja" } },
-    );
-    serverStateMock.mockImplementation(async (uuid: string) => ({
-      error_status: uuid === NINJA ? "ERROR" : "NONE",
-    }));
-    serve({ [ITGLUE]: await backend("itglue", [tool("search")]) });
-    const consumer = await connectConsumer();
-
-    expect(names(await list(consumer))).toEqual(["itglue__search"]);
-    expect(toolsListRenotifyWatch.watchedServerCount()).toBe(1);
-    expect(getSessionMock).not.toHaveBeenCalledWith(
-      expect.anything(),
-      NINJA,
-      expect.anything(),
-      expect.anything(),
-    );
-  });
-
-  it.each([
-    ["alone", {}],
-    ["beside a server with no tools", { [ITGLUE]: "itglue" }],
-  ])(
-    "still answers an empty list for an error-gated misconfigured name (%s)",
-    async (_label, others) => {
-      const routable = Object.fromEntries(
-        Object.entries(others).map(([uuid, name]) => [uuid, { uuid, name }]),
-      );
-      mount(routable, { [NINJA]: { uuid: NINJA, name: "bad__name" } });
-      serve({ [ITGLUE]: await backend("itglue", []) });
-      probeMock.mockResolvedValue(true);
-      const consumer = await connectConsumer();
-
-      expect((await list(consumer)).tools).toEqual([]);
-      await sleep(100);
-      expect(probeMock).not.toHaveBeenCalled();
       expect(toolsListRenotifyWatch.watchedServerCount()).toBe(0);
     },
   );

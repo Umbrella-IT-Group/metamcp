@@ -590,7 +590,7 @@ describe("environment and repository failures never throw", () => {
  * matters: it must run before the server listens (no request of this process
  * mints against a half-converged table). `index.ts` starts the server at
  * import, so the wiring is pinned against its source (the technique of
- * `stdio-policy.test.ts`).
+ * `admin-converge.test.ts`).
  */
 describe("boot wiring", () => {
   const INDEX = readFileSync(

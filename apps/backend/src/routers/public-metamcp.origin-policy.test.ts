@@ -2,7 +2,7 @@
  * The Origin policy on `/metamcp/*`, driven end to end over a real loopback
  * socket: the real public router (so the guard's mount position is under test),
  * the real OAuth router (so the "other mounts are exempt" claim is), and stubs
- * only for the three sub-routers below the guard. A stub counts its
+ * only for the two sub-routers below the guard. A stub counts its
  * calls, so "the handler was not reached" is an assertion, and it can answer
  * with a chosen status, write a streaming head, or call `res.writeHead` with
  * custom arguments.
@@ -112,7 +112,7 @@ vi.mock("../lib/health-upstream", () => ({
   isAdminHealthRequest: vi.fn().mockResolvedValue(false),
 }));
 
-// The three sub-routers, as the real ones declare their routes: explicit
+// The two sub-routers, as the real ones declare their routes: explicit
 // methods per path (so Express answers an OPTIONS itself, with `Allow`), the
 // exact-path liveness route next to the data-plane ones.
 vi.mock("./public-metamcp/streamable-http", async () => {
@@ -129,12 +129,6 @@ vi.mock("./public-metamcp/openapi", async () => {
   router.post("/:endpoint_name/api/:tool_name", h.stub("api.call"));
   return { openApiRouter: router };
 });
-vi.mock("./public-metamcp/admin", async () => {
-  const router = (await import("express")).Router();
-  router.post("/:endpoint_name/admin/reset-errors", h.stub("admin.reset"));
-  return { default: router };
-});
-
 const APP_ORIGIN = "https://gateway.example.test";
 const EXTRA_ORIGIN = "https://partner.example.test";
 const ALLOWED_ORIGIN = "https://connector.example.test";
@@ -556,7 +550,6 @@ describe("enforce", () => {
     ["POST", "/metamcp/ep/message"],
     ["POST", "/metamcp/ep/api/some_tool"],
     ["GET", "/metamcp/ep/api/openapi.json"],
-    ["POST", "/metamcp/ep/admin/reset-errors"],
     ["GET", "/metamcp/health/mcp"],
     ["POST", "/metamcp/health"],
   ])(

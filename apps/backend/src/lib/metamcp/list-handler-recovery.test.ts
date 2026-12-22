@@ -169,10 +169,11 @@ describe("requestWithSessionRecovery does not recover a backend refusal", () => 
     },
     {
       status,
-      via: "a wrapped SSE POST",
+      via: "a wrapped Streamable HTTP error",
       error: new Error("request failed", {
-        cause: new Error(
-          `Error POSTing to endpoint (HTTP ${status}): HTTP 404 Session not found ${BODY_SECRET}`,
+        cause: new StreamableHTTPError(
+          status,
+          `Error POSTing to endpoint: HTTP 404 Session not found ${BODY_SECRET}`,
         ),
       }),
     },

@@ -204,12 +204,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
     invalidateOpenApiSessions: vi.fn().mockResolvedValue(undefined),
   },
 }));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: {
-    clearServerErrorStatus: vi.fn().mockResolvedValue(undefined),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-  },
-}));
 vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
   clearOverrideCache: vi.fn(),
 }));
@@ -970,12 +964,11 @@ describe("user.access.revoked / user.delete — the containment actions", () => 
 
 describe("mcpserver.create / .update — vendor credentials must never land", () => {
   // An MCP server row is where this gateway keeps the credentials it uses to
-  // reach a third party: `bearerToken`, `env`, and `headers` (where an API key
-  // lives for an HTTP backend). `audit_log` is append-only with no prune path,
-  // so one of these in a `detail` blob is permanent. The claim is made in a
-  // comment in the impl; this is the assertion behind it.
+  // reach a third party: `bearerToken` and `headers` (where an API key lives).
+  // `audit_log` is append-only with no prune path, so one of these in a
+  // `detail` blob is permanent. The claim is made in a comment in the impl;
+  // this is the assertion behind it.
   const VENDOR_BEARER = "vendor-bearer-do-not-log";
-  const VENDOR_ENV_SECRET = "vendor-env-api-key-do-not-log";
   const VENDOR_HEADER_SECRET = "vendor-header-secret-do-not-log";
 
   const serverRow = {
@@ -983,23 +976,15 @@ describe("mcpserver.create / .update — vendor credentials must never land", ()
     name: "vendor-backend",
     description: null,
     type: "STREAMABLE_HTTP",
-    command: null,
-    args: [],
-    env: { VENDOR_API_KEY: VENDOR_ENV_SECRET },
     url: "https://vendor.example.invalid/mcp",
     bearerToken: VENDOR_BEARER,
     headers: { "X-Api-Key": VENDOR_HEADER_SECRET },
-    error_status: null,
     created_at: new Date("2026-08-14T00:00:00.000Z"),
     user_id: "admin-1",
   };
 
   const assertNoVendorSecret = () => {
-    for (const secret of [
-      VENDOR_BEARER,
-      VENDOR_ENV_SECRET,
-      VENDOR_HEADER_SECRET,
-    ]) {
+    for (const secret of [VENDOR_BEARER, VENDOR_HEADER_SECRET]) {
       expect(serialized()).not.toContain(secret);
     }
   };
@@ -1013,7 +998,6 @@ describe("mcpserver.create / .update — vendor credentials must never land", ()
         type: "STREAMABLE_HTTP",
         url: serverRow.url,
         bearerToken: VENDOR_BEARER,
-        env: serverRow.env,
         headers: serverRow.headers,
       } as never,
       "admin-1",
@@ -1049,7 +1033,6 @@ describe("mcpserver.create / .update — vendor credentials must never land", ()
     // case proves the audit row carries neither the old nor the new value.
     const previousServerRow = {
       ...serverRow,
-      env: { VENDOR_API_KEY: "previous-env-secret-do-not-log" },
       bearerToken: "previous-vendor-bearer-do-not-log",
       headers: { "X-Api-Key": "previous-header-secret-do-not-log" },
     };
@@ -1070,7 +1053,6 @@ describe("mcpserver.create / .update — vendor credentials must never land", ()
         type: "STREAMABLE_HTTP",
         url: serverRow.url,
         bearerToken: "rotated-vendor-bearer-do-not-log",
-        env: serverRow.env,
         headers: serverRow.headers,
       } as never,
       "admin-1",
@@ -1099,7 +1081,7 @@ describe("mcpserver.create / .update — vendor credentials must never land", ()
     }
     // The fields that changed are named, never valued.
     expect(rows[0].detail).toMatchObject({
-      changed_fields: ["bearer_token", "env", "headers"],
+      changed_fields: ["bearer_token", "headers"],
     });
   });
 
@@ -1107,8 +1089,8 @@ describe("mcpserver.create / .update — vendor credentials must never land", ()
     // Guarded on the write having happened, like every other emit here: an
     // invalid server name never reaches `bulkCreate`, so a row would claim an
     // import that did not occur. A Streamable HTTP entry, so the rejection is
-    // the name check's: a stdio entry is refused before that by default
-    // (mcp-servers.stdio-policy.test.ts).
+    // the name check's: an entry of another type is refused before that
+    // (mcp-servers.unsupported-type.test.ts).
     await mcpServersImplementations.bulkImport(
       {
         mcpServers: {
@@ -1253,13 +1235,9 @@ describe("an admin-plane (CI) key's mutation is attributed to the key", () => {
     name: "synced-backend",
     description: null,
     type: "STREAMABLE_HTTP",
-    command: null,
-    args: [],
-    env: {},
     url: "http://backend.internal:8000/mcp",
     bearerToken: null,
     headers: {},
-    error_status: "NONE",
     created_at: new Date("2026-11-11T00:00:00.000Z"),
     user_id: "admin-1",
   };

@@ -1,25 +1,14 @@
 /**
- * Integration tests for the two gates on /mcp-proxy — the member-role RCE and
- * the disabled-account lockout.
+ * Integration tests for the two gates on /mcp-proxy: admin only, and never a
+ * disabled account.
  *
- * GET /mcp-proxy/server/stdio spawns a process with the backend's full
- * environment (`mcp-proxy/server.ts` `createTransport` ->
- * `ProcessManagedStdioTransport.start`), and used to take the `command`,
- * `args` and `env` for it straight off the QUERY STRING. Its only gate was
- * `betterAuthMcpMiddleware`, a session check with no role check, so any
- * member-role account could execute commands on the gateway host.
+ * `POST /mcp-proxy/server/mcp` opens a registered server with its stored
+ * credentials, so a session alone is not enough to reach it: these tests pin
+ * that a non-admin is refused BEFORE the request is looked at.
  *
- * The command is now sourced from the `mcp_servers` row (see
- * `mcp-proxy/server.spawn-source.test.ts`), but that is the OTHER half of the
- * defence and this suite deliberately does not depend on it: the query shape
- * below is kept verbatim because what these tests pin is that a non-admin is
- * refused BEFORE any of it is looked at.
- *
- * The second gate answers the other half of the same question. Being an admin
- * is not the same as being an ALLOWED admin: `users.disabled` (migration
- * 0027) locks an account out, nothing on this router re-read it, and sessions
- * live 30 days here — so a disabled admin kept the spawn route above for the
- * remaining life of a cookie they already held.
+ * Being an admin is not the same as being an ALLOWED admin: `users.disabled`
+ * (migration 0027) locks an account out, and a session lives 30 days, so the
+ * gate re-reads it on every request.
  *
  * These drive the REAL `mcpProxyRouter` composition (parent router, mount
  * order, both sub-router mounts) over a real socket, mirroring
@@ -31,7 +20,7 @@
  *    import graph,
  *  - the two sub-routers, replaced by stubs that record invocation and
  *    mirror the real route tables. Recording invocation is the point: for a
- *    member the spawn-capable handler must never run at all, and asserting
+ *    member the handler must never run at all, and asserting
  *    the stub stayed untouched proves the gate short-circuits before
  *    delegation rather than merely rewriting the response.
  *
@@ -73,12 +62,9 @@ const h = vi.hoisted(() => {
 
   /** Route tables copied from the real sub-routers: [method, path]. */
   const SERVER_ROUTES: [string, string][] = [
-    ["get", "/stdio"],
-    ["get", "/sse"],
     ["get", "/mcp"],
     ["post", "/mcp"],
     ["delete", "/mcp"],
-    ["post", "/message"],
     ["get", "/health"],
   ];
 
@@ -152,10 +138,12 @@ import mcpProxyRouter from "./mcp-proxy";
 let server: Server;
 let baseUrl: string;
 
-/** The exact RCE shape: command + args + env straight off the query string. */
-const RCE_PATH =
-  "/mcp-proxy/server/stdio?transportType=STDIO&command=%2Fbin%2Fsh" +
-  "&args=-c%20id&env=%7B%7D";
+/** Open a registered server, the request both gates exist for. */
+const connect = () =>
+  fetch(
+    `${baseUrl}/mcp-proxy/server/mcp?mcpServerUuid=aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa`,
+    { method: "POST" },
+  );
 
 beforeAll(async () => {
   const app = express();
@@ -185,25 +173,24 @@ const signInAs = (role: string | undefined, id = "user-1") => {
   h.state.sessionUser = role === undefined ? { id } : { id, role };
 };
 
-describe("/mcp-proxy — member-role RCE gate", () => {
-  it("rejects a member on the STDIO spawn route without reaching the handler", async () => {
+describe("/mcp-proxy — the admin gate", () => {
+  it("rejects a member opening a server without reaching the handler", async () => {
     signInAs("member");
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: "Forbidden" });
-    // The spawn-capable handler must never have run.
     expect(h.state.handlerCalls).toEqual([]);
   });
 
-  it("lets an admin through to the STDIO route", async () => {
+  it("lets an admin open a server", async () => {
     signInAs("admin");
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(200);
-    expect(h.state.handlerCalls).toEqual(["server:GET /stdio"]);
+    expect(h.state.handlerCalls).toEqual(["server:POST /mcp"]);
   });
 
   it("rejects a member on DELETE /server/mcp (was session-only, not admin-only)", async () => {
@@ -236,12 +223,9 @@ describe("/mcp-proxy — member-role RCE gate", () => {
 // one list means a new route cannot be added to one gate's coverage and
 // forgotten by the other's.
 const surface: [string, string][] = [
-  ["GET", "/mcp-proxy/server/stdio"],
-  ["GET", "/mcp-proxy/server/sse"],
   ["GET", "/mcp-proxy/server/mcp"],
   ["POST", "/mcp-proxy/server/mcp"],
   ["DELETE", "/mcp-proxy/server/mcp"],
-  ["POST", "/mcp-proxy/server/message"],
   ["GET", "/mcp-proxy/server/health"],
   ["GET", "/mcp-proxy/metamcp/ns-1/mcp"],
   ["POST", "/mcp-proxy/metamcp/ns-1/mcp"],
@@ -274,7 +258,7 @@ describe("/mcp-proxy — the gate is fail-closed", () => {
   it("denies a session whose user carries no role at all", async () => {
     signInAs(undefined);
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(h.state.handlerCalls).toEqual([]);
@@ -283,7 +267,7 @@ describe("/mcp-proxy — the gate is fail-closed", () => {
   it("denies an unrecognized role rather than defaulting to allow", async () => {
     signInAs("superuser");
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(h.state.handlerCalls).toEqual([]);
@@ -292,7 +276,7 @@ describe("/mcp-proxy — the gate is fail-closed", () => {
   it("denies a role that differs from admin only by case", async () => {
     signInAs("Admin");
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(h.state.handlerCalls).toEqual([]);
@@ -301,7 +285,7 @@ describe("/mcp-proxy — the gate is fail-closed", () => {
   it("still answers 401 (not 403) when there is no session at all", async () => {
     // Order proof: authentication runs before authorization, so an anonymous
     // caller is stopped by the session check and never reaches the role gate.
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(401);
     expect(h.state.handlerCalls).toEqual([]);
@@ -309,14 +293,12 @@ describe("/mcp-proxy — the gate is fail-closed", () => {
 });
 
 describe("/mcp-proxy — the disabled-account gate", () => {
-  it("refuses a DISABLED ADMIN on the STDIO spawn route", async () => {
-    // The whole point of the gate: role alone said yes. Disable is the
-    // containment button, and until this check it did not reach the one
-    // route on this gateway that runs commands.
+  it("refuses a DISABLED ADMIN opening a server", async () => {
+    // The whole point of the gate: role alone said yes.
     signInAs("admin");
     h.isDisabled.mockResolvedValue(true);
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(h.isDisabled).toHaveBeenCalledWith("user-1");
@@ -352,12 +334,12 @@ describe("/mcp-proxy — the disabled-account gate", () => {
     // must not be able to use this endpoint to learn that an account exists
     // and has been locked out. The reason goes to the log instead.
     signInAs("member");
-    const roleDenial = await fetch(`${baseUrl}${RCE_PATH}`);
+    const roleDenial = await connect();
     const roleBody = await roleDenial.text();
 
     signInAs("admin");
     h.isDisabled.mockResolvedValue(true);
-    const disabledDenial = await fetch(`${baseUrl}${RCE_PATH}`);
+    const disabledDenial = await connect();
 
     expect(disabledDenial.status).toBe(roleDenial.status);
     expect(await disabledDenial.text()).toBe(roleBody);
@@ -370,7 +352,7 @@ describe("/mcp-proxy — the disabled-account gate", () => {
     // lookup at all is what proves the order.
     signInAs("member");
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(h.isDisabled).toHaveBeenCalledWith("user-1");
@@ -379,12 +361,12 @@ describe("/mcp-proxy — the disabled-account gate", () => {
 
   it("denies when the disabled lookup throws, without hanging the request", async () => {
     // An async express middleware that rejects hands nothing to next(err), so
-    // a propagated database failure would leave a spawn-capable route waiting
-    // rather than refused. It is caught at the gate and answered 403.
+    // a propagated database failure would leave the request waiting rather
+    // than refused. It is caught at the gate and answered 403.
     signInAs("admin");
     h.isDisabled.mockRejectedValue(new Error("connection terminated"));
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(h.state.handlerCalls).toEqual([]);
@@ -395,7 +377,7 @@ describe("/mcp-proxy — the disabled-account gate", () => {
     // the id is what the gate is about — deny before the query, not after.
     h.state.sessionUser = { role: "admin" };
 
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(403);
     expect(h.isDisabled).not.toHaveBeenCalled();
@@ -405,7 +387,7 @@ describe("/mcp-proxy — the disabled-account gate", () => {
   it("still answers 401 when there is no session at all", async () => {
     // The disabled gate must not turn an anonymous caller's 401 into a 403:
     // authentication still runs first.
-    const response = await fetch(`${baseUrl}${RCE_PATH}`);
+    const response = await connect();
 
     expect(response.status).toBe(401);
     expect(h.isDisabled).not.toHaveBeenCalled();

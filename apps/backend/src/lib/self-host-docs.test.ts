@@ -148,7 +148,7 @@ describe("UPGRADING.md", () => {
     expect(byPr.has(153), "no row for #153 (encrypted bearer tokens)").toBe(
       true,
     );
-    expect(byPr.get(251)?.action).toContain("ALLOW_STDIO_SERVERS=true");
+    expect(byPr.get(251)?.action).toContain("Streamable HTTP");
     expect(byPr.get(153)?.action).toContain("M365_TOKEN_KEK");
   });
 

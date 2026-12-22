@@ -8,7 +8,6 @@ import { endpointsRepository } from "../db/repositories/endpoints.repo";
 import { credentialedCorsOrigin } from "../lib/cors-policy";
 import { isAdminHealthRequest } from "../lib/health-upstream";
 import { originPolicyMiddleware } from "../middleware/origin-policy.middleware";
-import adminRouter from "./public-metamcp/admin";
 import { openApiRouter } from "./public-metamcp/openapi";
 import streamableHttpRouter from "./public-metamcp/streamable-http";
 
@@ -80,10 +79,9 @@ publicEndpointsRouter.use(
 );
 
 // No body parser at this level. The MCP transports read the stream
-// themselves, and the routers that need a parsed body carry their own parser:
-// the OpenAPI bridge in front of its endpoint lookup (./public-metamcp/openapi/
-// routes.ts) and the admin router (./public-metamcp/admin.ts). A parser here
-// would run before every child and set the limit for all of them.
+// themselves, and the OpenAPI bridge carries its own parser in front of its
+// endpoint lookup (./public-metamcp/openapi/routes.ts). A parser here would run
+// before every child and set the limit for all of them.
 
 // Use StreamableHTTP router for /mcp routes
 publicEndpointsRouter.use(streamableHttpRouter);
@@ -91,8 +89,7 @@ publicEndpointsRouter.use(streamableHttpRouter);
 // Old SSE addresses. A client still configured with one is told where to go,
 // the same way for every name: no endpoint lookup, authentication or rate
 // limit, as for any other path this router does not serve, so the answer says
-// nothing about which endpoints exist. Ahead of the admin router, whose body
-// parser would otherwise answer a bad body first.
+// nothing about which endpoints exist.
 publicEndpointsRouter.all(
   ["/:endpoint_name/sse", "/:endpoint_name/message"],
   (_req, res) => {
@@ -106,9 +103,6 @@ publicEndpointsRouter.all(
 
 // Use OpenAPI router for /api and /openapi.json routes
 publicEndpointsRouter.use(openApiRouter);
-
-// Use Admin router for /admin endpoints (error reset, diagnostics)
-publicEndpointsRouter.use(adminRouter);
 
 // Health check endpoint
 publicEndpointsRouter.get("/health", (req, res) => {

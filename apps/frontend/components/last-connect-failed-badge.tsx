@@ -8,13 +8,11 @@ type Translate = (
 ) => string;
 
 /**
- * The servers page's "last connect failed" indicator. It shows next to the
- * Error Status badge and is NOT a status: it gates nothing and never changes
- * Error Status. The gateway keeps it in memory (cleared by the next successful
- * connect and by a restart), and the hint in the tooltip says so, so a blank
- * after a restart is not read as "healthy for sure". The reason is already
- * scrubbed by the gateway and is absent for a caller who is not shown
- * connection detail.
+ * The servers page's "last connect failed" indicator. It gates nothing. The
+ * gateway keeps it in memory (cleared by the next successful connect and by a
+ * restart), and the hint in the tooltip says so, so a blank after a restart is
+ * not read as "healthy for sure". The reason is already scrubbed by the gateway
+ * and is absent for a caller who is not shown connection detail.
  *
  * Strings are literals so the i18n check finds them; the keys are a new
  * top-level object of the English file, which the other locales fall back to

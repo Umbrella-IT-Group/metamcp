@@ -6,8 +6,8 @@
  * message "Session not found".
  *
  * The MCP TypeScript SDK's StreamableHTTPClientTransport carries the HTTP
- * status in `.code` and the response body in its message. The SSE transport
- * embeds both in a generic Error. Example:
+ * status in `.code` and the response body in its message. A nested gateway can
+ * relay both in one generic error text. Example:
  *
  *   Error POSTing to endpoint (HTTP 404):
  *   {"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}
@@ -273,15 +273,12 @@ function isHttpSessionNotFoundError(error: Error): boolean {
   // Match the transport's own POST error, never a status quoted in the body.
   // A 5xx can relay "HTTP 404: Session not found" from a downstream service
   // after performing a side effect; replaying that request executes it twice.
-  if (status !== undefined) {
-    return (
-      status === 404 &&
-      error.message.startsWith(
-        "Streamable HTTP error: Error POSTing to endpoint: ",
-      )
-    );
-  }
-  return error.message.startsWith("Error POSTing to endpoint (HTTP 404): ");
+  return (
+    status === 404 &&
+    error.message.startsWith(
+      "Streamable HTTP error: Error POSTing to endpoint: ",
+    )
+  );
 }
 
 /**
@@ -300,12 +297,10 @@ function isHttpSessionNotFoundError(error: Error): boolean {
  *   1. The backend answered our POST with HTTP 404 "Session not found". Its
  *      session layer refused the request before any handler ran, which is
  *      the MCP spec's signal to re-initialize. Evidence is the transport's
- *      own HTTP status: `StreamableHTTPError.code === 404`, or the SSE
- *      transport's "Error POSTing to endpoint (HTTP 404)" message.
+ *      own HTTP status: `StreamableHTTPError.code === 404`.
  *   2. Our transport was already closed before the request was sent: the
  *      SDK's pre-send `Error("Not connected")`, raised by `Protocol.request`
- *      when it has no transport and by the SSE / stdio `send` when there is
- *      no endpoint or process. Nothing left the gateway.
+ *      when it has no transport. Nothing left the gateway.
  *
  * Everything else surfaces to the caller with no replay, because the
  * request may have reached the backend: a timeout (McpError -32001 "Request

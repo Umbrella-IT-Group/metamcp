@@ -2,13 +2,13 @@
  * A throw while `POST /mcp-proxy/server/mcp` sets up a new session must close
  * the upstream transport it started (METAMCP-SETUP-ERROR-LEAKS).
  *
- * The route starts the upstream transport (a STDIO child, an SSE stream, a
- * StreamableHTTP client) before it wires the proxy and hands the transport its
- * first request. Two throws used to leave that transport open: the proxy
- * wiring (`mcpProxy`), whose catch called `cleanupSession` while the session
- * maps were still empty because `onsessioninitialized` had not run, and the
- * first `handleRequest`, whose catch closed nothing at all. Neither answer
- * carries a session id, so nothing could reach the session again.
+ * The route starts the upstream transport before it wires the proxy and hands
+ * the transport its first request. Two throws used to leave that transport
+ * open: the proxy wiring (`mcpProxy`), whose catch called `cleanupSession`
+ * while the session maps were still empty because `onsessioninitialized` had
+ * not run, and the first `handleRequest`, whose catch closed nothing at all.
+ * Neither answer carries a session id, so nothing could reach the session
+ * again.
  *
  * A session that DID initialize before the throw is left alone, as the success
  * path leaves it: its id went to the client, which can keep using it or DELETE
@@ -92,9 +92,6 @@ vi.mock("../../db/repositories", () => ({
   },
 }));
 vi.mock("../../db/index", () => ({ db: {}, pool: {} }));
-vi.mock("../../lib/metamcp/mcp-server-pool", () => ({
-  mcpServerPool: { handleServerCrashWithoutNamespace: vi.fn() },
-}));
 vi.mock("../../lib/metamcp/client", () => ({
   transformDockerUrl: (url: string) => url,
 }));

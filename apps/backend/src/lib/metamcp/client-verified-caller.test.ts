@@ -12,7 +12,7 @@
  *
  * Driven through the production wiring: undici is mocked as the network and
  * every URL is an IP literal, so no resolver is touched. The SDK client and
- * transports are real.
+ * transport are real.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,7 +124,6 @@ import { runWithCallerContext } from "./caller-context-store";
 import { createMetaMcpClient } from "./client";
 
 const INTERNAL_URL = "http://10.0.0.5:3000/mcp";
-const INTERNAL_SSE_URL = "http://10.0.0.5:3000/sse";
 const PUBLIC_URL = "http://93.184.216.34:3000/mcp";
 const SPOOF = { "X-Umbrella-User-Id": "user-victim" };
 
@@ -151,11 +150,6 @@ type InstalledFetch = (url: URL, init?: RequestInit) => Promise<Response>;
 /** The request fetch each transport was built with (an SDK private). */
 const installedFetch = (transport: unknown): InstalledFetch =>
   (transport as { _fetch: InstalledFetch })._fetch;
-
-/** The SSE transport's stream fetch (`eventSourceInit.fetch`). */
-const streamFetch = (transport: unknown): InstalledFetch =>
-  (transport as { _eventSourceInit: { fetch: InstalledFetch } })
-    ._eventSourceInit.fetch;
 
 const toolCallInit = (headers: Record<string, string> = {}): RequestInit => ({
   method: "POST",
@@ -275,26 +269,26 @@ describe("X-Umbrella-User-Id on a named backend", () => {
     }
   });
 
-  it("SSE: the back-channel tool call carries the verified caller and replaces a supplied value", async () => {
+  it("a tool call carries the verified caller and replaces a supplied value", async () => {
     const { transport } = createMetaMcpClient(
-      asParams({ type: "SSE", url: INTERNAL_SSE_URL }),
+      asParams({ type: "STREAMABLE_HTTP", url: INTERNAL_URL }),
     );
     await runWithCallerContext({ authMethod: "oauth", userId: "user-1" }, () =>
-      installedFetch(transport)(
-        new URL("http://10.0.0.5:3000/messages"),
-        toolCallInit(SPOOF),
-      ),
+      installedFetch(transport)(new URL(INTERNAL_URL), toolCallInit(SPOOF)),
     );
     expect(seen).toHaveLength(1);
     expect(seen[0].userId).toBe("user-1");
   });
 
-  it("SSE: the stream GET carries no identity and drops a stored value", async () => {
+  it("the stream GET carries no identity and drops a stored value", async () => {
     const { transport } = createMetaMcpClient(
-      asParams({ type: "SSE", url: INTERNAL_SSE_URL, headers: SPOOF }),
+      asParams({ type: "STREAMABLE_HTTP", url: INTERNAL_URL, headers: SPOOF }),
     );
     await runWithCallerContext({ authMethod: "oauth", userId: "user-1" }, () =>
-      streamFetch(transport)(new URL(INTERNAL_SSE_URL), {}),
+      installedFetch(transport)(new URL(INTERNAL_URL), {
+        method: "GET",
+        headers: SPOOF,
+      }),
     );
     expect(seen).toHaveLength(1);
     expect(seen[0].userId).toBeNull();
@@ -569,15 +563,15 @@ describe("X-Umbrella-Caller on a named backend", () => {
     }
   });
 
-  it("SSE: the back-channel tool call carries the caller header and replaces a supplied value", async () => {
+  it("a tool call carries the caller header and replaces a supplied value", async () => {
     const { transport } = createMetaMcpClient(
-      asParams({ type: "SSE", url: INTERNAL_SSE_URL }),
+      asParams({ type: "STREAMABLE_HTTP", url: INTERNAL_URL }),
     );
     await runWithCallerContext(
       { authMethod: "oauth", userId: "user-1", oauthClientId: CLIENT_ONE },
       () =>
         installedFetch(transport)(
-          new URL("http://10.0.0.5:3000/messages"),
+          new URL(INTERNAL_URL),
           toolCallInit(SUPPLIED_BOTH),
         ),
     );
@@ -585,13 +579,21 @@ describe("X-Umbrella-Caller on a named backend", () => {
     expect(pairSeen(seen[0])).toBe(`user-1 oauth:${CLIENT_ONE}`);
   });
 
-  it("SSE: the stream GET carries no caller header and drops a stored value", async () => {
+  it("the stream GET carries no caller header and drops a stored value", async () => {
     const { transport } = createMetaMcpClient(
-      asParams({ type: "SSE", url: INTERNAL_SSE_URL, headers: SUPPLIED_BOTH }),
+      asParams({
+        type: "STREAMABLE_HTTP",
+        url: INTERNAL_URL,
+        headers: SUPPLIED_BOTH,
+      }),
     );
     await runWithCallerContext(
       { authMethod: "oauth", userId: "user-1", oauthClientId: CLIENT_ONE },
-      () => streamFetch(transport)(new URL(INTERNAL_SSE_URL), {}),
+      () =>
+        installedFetch(transport)(new URL(INTERNAL_URL), {
+          method: "GET",
+          headers: SUPPLIED_BOTH,
+        }),
     );
     expect(seen).toHaveLength(1);
     expect(seen[0].caller).toBeNull();
@@ -715,28 +717,6 @@ const TOOL_CALL = {
   params: { name: "ask", arguments: {} },
 } as const;
 
-/**
- * Answer the next request (the SSE stream GET) with an open event stream that
- * names the message endpoint, recording it like any other request.
- */
-function answerNextWithSseEndpoint(): void {
-  const record = undiciFetch.getMockImplementation();
-  if (!record) throw new Error("no recording fetch installed");
-  undiciFetch.mockImplementationOnce(async (url, init) => {
-    await record(url, init);
-    return new Response(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(
-            new TextEncoder().encode("event: endpoint\ndata: /messages\n\n"),
-          );
-        },
-      }),
-      { status: 200, headers: { "content-type": "text/event-stream" } },
-    );
-  });
-}
-
 interface ExpectedToolCall {
   userId: string | null;
   pair: string | null;
@@ -744,33 +724,15 @@ interface ExpectedToolCall {
 }
 
 describe("a stored X-Umbrella-User-Id or X-Umbrella-Caller never reaches a backend, whatever the row's name", () => {
-  it.each<[string, string, "STREAMABLE_HTTP" | "SSE", ExpectedToolCall]>([
+  it.each<[string, string, ExpectedToolCall]>([
     [
       "an unnamed server",
       "other",
-      "STREAMABLE_HTTP",
-      { userId: null, pair: null, authorization: null },
-    ],
-    [
-      "an unnamed server",
-      "other",
-      "SSE",
       { userId: null, pair: null, authorization: null },
     ],
     [
       "a named server",
       "team",
-      "STREAMABLE_HTTP",
-      {
-        userId: "user-1",
-        pair: `user-1 oauth:${CLIENT_ONE}`,
-        authorization: null,
-      },
-    ],
-    [
-      "a named server",
-      "team",
-      "SSE",
       {
         userId: "user-1",
         pair: `user-1 oauth:${CLIENT_ONE}`,
@@ -780,7 +742,6 @@ describe("a stored X-Umbrella-User-Id or X-Umbrella-Caller never reaches a backe
     [
       "the m365 server",
       "m365",
-      "STREAMABLE_HTTP",
       {
         userId: "m365-user",
         pair: null,
@@ -788,22 +749,20 @@ describe("a stored X-Umbrella-User-Id or X-Umbrella-Caller never reaches a backe
       },
     ],
   ])(
-    "%s (%s) over %s sends only what the gateway sets, and the row's other headers",
-    async (_label, name, type, expected) => {
-      if (type === "SSE") answerNextWithSseEndpoint();
+    "%s (%s) sends only what the gateway sets, and the row's other headers",
+    async (_label, name, expected) => {
       const { transport } = createMetaMcpClient(
         asParams({
           name,
-          type,
-          url: type === "SSE" ? INTERNAL_SSE_URL : INTERNAL_URL,
+          type: "STREAMABLE_HTTP",
+          url: INTERNAL_URL,
           headers: STORED_WITH_IDENTITY,
         }),
       );
       if (!transport) throw new Error("no transport built");
 
-      // The real SDK transport builds every request from the row: the SSE
-      // stream GET, then the tool call, with the stored headers merged in by
-      // the SDK itself rather than by this test.
+      // The real SDK transport builds the request from the row, with the
+      // stored headers merged in by the SDK itself rather than by this test.
       await transport.start();
       try {
         await runWithCallerContext(
@@ -817,17 +776,11 @@ describe("a stored X-Umbrella-User-Id or X-Umbrella-Caller never reaches a backe
         await transport.close();
       }
 
-      expect(seen.map((r) => r.httpMethod)).toEqual(
-        type === "SSE" ? ["GET", "POST"] : ["POST"],
-      );
+      expect(seen.map((r) => r.httpMethod)).toEqual(["POST"]);
       for (const r of seen) {
         expect(r.custom).toBe("tenant-a");
         expect(r.userId).not.toBe("user-stored");
         expect(r.caller).not.toBe("v1.c3RvcmVk");
-      }
-      const streamGet = seen.find((r) => r.httpMethod === "GET");
-      if (streamGet) {
-        expect([streamGet.userId, streamGet.caller]).toEqual([null, null]);
       }
       const toolCall = seen.find((r) => r.rpcMethod === "tools/call");
       if (!toolCall) throw new Error("the tool call was not sent");
@@ -839,23 +792,17 @@ describe("a stored X-Umbrella-User-Id or X-Umbrella-Caller never reaches a backe
     },
   );
 
-  it.each([
-    ["STREAMABLE_HTTP", 307],
-    ["STREAMABLE_HTTP", 308],
-    ["SSE", 307],
-    ["SSE", 308],
-  ] as const)(
-    "%s: no stored identity reaches either hop of a %i with no named servers",
-    async (type, status) => {
+  it.each([307, 308])(
+    "no stored identity reaches either hop of a %i with no named servers",
+    async (status) => {
       process.env.VERIFIED_CALLER_SERVER_NAMES = "";
       const gatewaySecret = "g".repeat(32);
       process.env.GATEWAY_BACKEND_SECRET = gatewaySecret;
-      if (type === "SSE") answerNextWithSseEndpoint();
       const { transport } = createMetaMcpClient(
         asParams({
           name: "other",
-          type,
-          url: type === "SSE" ? INTERNAL_SSE_URL : INTERNAL_URL,
+          type: "STREAMABLE_HTTP",
+          url: INTERNAL_URL,
           headers: STORED_WITH_IDENTITY,
         }),
       );
@@ -863,8 +810,6 @@ describe("a stored X-Umbrella-User-Id or X-Umbrella-Caller never reaches a backe
 
       await transport.start();
       try {
-        // Queue after start so the SSE GET advertises the real message
-        // endpoint first. Its POST, like Streamable HTTP's, then redirects.
         const record = undiciFetch.getMockImplementation();
         if (!record) throw new Error("no recording fetch installed");
         undiciFetch.mockImplementationOnce(async (url, init) => {
@@ -882,18 +827,10 @@ describe("a stored X-Umbrella-User-Id or X-Umbrella-Caller never reaches a backe
         await transport.close();
       }
 
-      expect(seen.map((r) => [r.httpMethod, new URL(r.url).pathname])).toEqual(
-        type === "SSE"
-          ? [
-              ["GET", "/sse"],
-              ["POST", "/messages"],
-              ["POST", "/redirected"],
-            ]
-          : [
-              ["POST", "/mcp"],
-              ["POST", "/redirected"],
-            ],
-      );
+      expect(seen.map((r) => [r.httpMethod, new URL(r.url).pathname])).toEqual([
+        ["POST", "/mcp"],
+        ["POST", "/redirected"],
+      ]);
       for (const r of seen) {
         expect([r.userId, r.caller]).toEqual([null, null]);
         expect(r.custom).toBe("tenant-a");

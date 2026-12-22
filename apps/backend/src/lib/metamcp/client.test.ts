@@ -20,7 +20,7 @@ import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/typ
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Importing `computeReconnectBackoffMs` (a value, not just a type) pulls
-// in `client.ts`'s full module-load chain — including server-error-tracker
+// in `client.ts`'s full module-load chain — including config.service
 // → db/repositories → db/index, which throws on missing DATABASE_URL.
 // Stub the db side to keep this a pure unit test.
 vi.mock("../../db/repositories/index", () => ({

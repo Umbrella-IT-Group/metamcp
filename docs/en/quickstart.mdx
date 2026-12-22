@@ -74,12 +74,11 @@ Once the containers are running:
     **Basic Information:**
     - **Name**: `hackernews-server` (must be URL-compatible: letters, numbers, underscores, hyphens only)
     - **Description**: `HackerNews MCP server for fetching stories and comments`
-    - **Type**: Select `STDIO` from dropdown
     
     **Server Configuration:**
-    - **Command**: `uvx`
-    - **Arguments**: `mcp-hn` (space-separated arguments)
-    - **Environment Variables**: Leave empty (format: `KEY=value`, one per line)
+    - **URL**: The Streamable HTTP address of the server, for example `https://hackernews.example.com/mcp`
+    - **Bearer Token**: Leave empty unless the server needs one
+    - **Custom Headers**: Leave empty (format: `KEY=value`, one per line)
     
     **Ownership:**
     - Choose **"For myself (Private)"** or **"Everyone (Public)"**
@@ -112,7 +111,7 @@ Once the containers are running:
     - You'll see a list of available MCP servers with checkboxes
     - Check the box next to your **"hackernews-server"**
     - You can select multiple servers for one namespace
-    - Each server shows its type (STDIO, SSE, etc.) and description
+    - Each server shows its type and description
     
     4. Click **"Create Namespace"**
     5. Success message: "Namespace Created"
@@ -241,8 +240,7 @@ Once the containers are running:
     
     **Edit Servers:**
     - Use the actions menu (⋯) next to each server
-    - Modify configuration, add environment variables
-    - Update commands and arguments
+    - Change the URL, bearer token or custom headers
     
     **Server States:**
     - **Active**: Server is running and available
@@ -290,7 +288,7 @@ Once the containers are running:
 
 <CardGroup cols={2}>
   <Card title="Add More Servers" icon="plus" href="/en/concepts/mcp-servers">
-    Learn how to configure different types of MCP servers (STDIO, HTTP, etc.)
+    Learn how to configure and manage MCP servers
   </Card>
   
   <Card title="Configure Middleware" icon="filter" href="/en/concepts/middleware">
