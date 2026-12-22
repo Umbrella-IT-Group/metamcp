@@ -23,7 +23,7 @@ export type Translations = {
 };
 
 // Utility functions for working with localized paths
-export function getPathnameWithoutLocale(pathname: string): string {
+function getPathnameWithoutLocale(pathname: string): string {
   const segments = pathname.split("/").filter(Boolean);
   const firstSegment = segments[0];
 

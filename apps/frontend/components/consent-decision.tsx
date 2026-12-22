@@ -52,7 +52,7 @@ const REGISTERED_KEYS = {
   unknown: "auth:consentRegistered",
 } as const;
 
-export interface ConsentDecisionProps {
+interface ConsentDecisionProps {
   info: ConsentInfo;
   /** The signed authorization request the decision posts back. */
   areq: string;

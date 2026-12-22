@@ -1,6 +1,5 @@
 import {
   DEFAULT_DESCRIPTION,
-  DEFAULT_LOGO_PATH,
   DEFAULT_ORG_NAME,
   DEFAULT_PRODUCT_NAME,
   resolveBrandText,
@@ -24,16 +23,6 @@ import { env } from "@/lib/runtime-config";
  * `docker-entrypoint.sh` promotes the friendlier unprefixed `BRANDING_*`
  * aliases into them before the gateway starts.
  */
-
-// The defaults and the rules for the settings are shared with the server.
-export {
-  DEFAULT_DESCRIPTION,
-  DEFAULT_LOGO_PATH,
-  DEFAULT_ORG_NAME,
-  DEFAULT_PRODUCT_NAME,
-  resolveBrandText,
-  resolveLogoPath,
-};
 
 export interface Branding {
   /** Browser-tab title. */

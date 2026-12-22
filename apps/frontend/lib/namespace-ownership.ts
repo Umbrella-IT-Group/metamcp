@@ -21,7 +21,7 @@
  * an owner picks "Everyone" the form holds null, and deciding from that would
  * collapse the control before they can change their mind.
  */
-export type NamespaceOwnershipChoice = "forMyself" | "everyone";
+type NamespaceOwnershipChoice = "forMyself" | "everyone";
 
 export function namespaceOwnershipChoices(
   storedOwner: string | null | undefined,

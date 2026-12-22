@@ -7,7 +7,7 @@
  * which buttons to offer. The server re-checks every decision.
  */
 
-export type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
+type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
 
 /**
  * Translation key for a stored approval status; anything unexpected is
@@ -86,7 +86,7 @@ export function isDecidableClient(client: {
  * Whether a failed decision means the list was out of date (the row is gone
  * or was already decided), as opposed to a fault worth reporting as such.
  */
-export function isStaleDecisionError(error: unknown): boolean {
+function isStaleDecisionError(error: unknown): boolean {
   const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
   return code === "CONFLICT" || code === "NOT_FOUND";
 }

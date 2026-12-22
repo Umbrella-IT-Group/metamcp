@@ -1,15 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import {
-  Branding,
   DEFAULT_DESCRIPTION,
   DEFAULT_LOGO_PATH,
   DEFAULT_ORG_NAME,
   DEFAULT_PRODUCT_NAME,
-  getBranding,
   resolveBrandText,
   resolveLogoPath,
-} from "./branding";
+} from "@repo/zod-types/branding";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { Branding, getBranding } from "./branding";
 
 // getBranding() reads through `env()`. Mocking that one accessor exercises the
 // real composition against a controlled settings source.
