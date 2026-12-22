@@ -19,6 +19,20 @@ and a row to the patch table in `UMBRELLA_FORK.md`. A test fails if a row here
 has no dated fork PR in that table, or tells you to set a variable that
 `example.env` does not document.
 
+## Staying on the last full build
+
+From 2026-12-21 this line drops features its maintainers do not run, one row
+below for each. Every merge that changes the image is also published under its
+commit id, so an install that needs one of those features can stay on the last
+build that had all of them (#341) instead of following `latest`:
+
+```bash
+docker pull ghcr.io/umbrella-it-group/metamcp:e0a9fad48912e23e5c896b6c12dcc4012fb2aebf
+```
+
+That build receives no further fixes, security fixes included. To carry on from
+its source, branch from the same commit.
+
 ## Settings to have in place
 
 Always: `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET` and `APP_URL`, and an
