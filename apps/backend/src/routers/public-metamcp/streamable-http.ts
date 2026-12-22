@@ -79,6 +79,7 @@ import {
   SessionBinding,
   SessionLifetimeManagerImpl,
 } from "../../lib/session-lifetime-manager";
+import { announceOpenStream } from "../../lib/stream-opening";
 import { PublicSessionSweeper } from "./public-session-sweeper";
 
 /**
@@ -1448,6 +1449,7 @@ streamableHttpRouter.get(
       // carries the verified caller (which would otherwise lack only its
       // descriptive email and label). The identity half of the binding still
       // rides the store via dispatchTracked, which costs no lookup.
+      announceOpenStream(res);
       await dispatchTracked(authReq, transport, req, res, sessionId);
     } catch (error) {
       logger.error("Error in public endpoint /mcp route:", error);
