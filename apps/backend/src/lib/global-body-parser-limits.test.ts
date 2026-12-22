@@ -421,7 +421,7 @@ describe("the default JSON lane", () => {
   it.each(
     paths.flatMap((path) => declared.map((bytes) => [path, bytes] as const)),
   )(
-    "answers %s declaring %i JSON bytes with 413 and closes, from the headers alone",
+    "answers %s declaring %i JSON bytes with 413, from the headers alone",
     async (path, bytes) => {
       const response = await rawRequest(fixed.port, {
         path,
@@ -429,13 +429,13 @@ describe("the default JSON lane", () => {
           "Content-Type": "application/json",
           "Content-Length": bytes,
         },
+        waitForClose: false,
       });
 
       expect(response.timedOut).toBe(false);
       expect(response.status).toBe(413);
       expect(response.body).toBe(NEUTRAL_413_BODY);
-      expect(response.headers["connection"]).toBe("close");
-      expect(response.closed).toBe(true);
+      expect(response.headers["connection"]).not.toBe("close");
       expect(response.elapsedMs).toBeLessThan(DEADLINE_MS);
     },
   );
@@ -447,10 +447,11 @@ describe("the default JSON lane", () => {
         "Content-Type": "application/json; charset=utf-8",
         "Content-Length": DEFAULT_LANE_BYTES + 1,
       },
+      waitForClose: false,
     });
 
+    expect(response.timedOut).toBe(false);
     expect(response.status).toBe(413);
-    expect(response.closed).toBe(true);
   });
 
   it("parses valid JSON of exactly 64 KiB", async () => {
@@ -708,7 +709,7 @@ describe("declaredLengthGuard", () => {
     ["GET", "/health/upstream", "application/json"],
     ["PUT", "/no-such-route", "application/octet-stream"],
   ])(
-    "answers %s %s (%s) declaring 10 MiB + 1 with 413 and closes, from the headers alone",
+    "answers %s %s (%s) declaring 10 MiB + 1 with 413, from the headers alone",
     async (method, path, contentType) => {
       const response = await rawRequest(guarded.port, {
         method,
@@ -717,14 +718,14 @@ describe("declaredLengthGuard", () => {
           "Content-Type": contentType,
           "Content-Length": OVER_FORWARDED_BYTES,
         },
+        waitForClose: false,
       });
 
       expect(response.timedOut).toBe(false);
       expect(response.status).toBe(413);
       expect(response.headers["content-type"]).toMatch(/^application\/json/);
       expect(response.body).toBe(NEUTRAL_413_BODY);
-      expect(response.headers["connection"]).toBe("close");
-      expect(response.closed).toBe(true);
+      expect(response.headers["connection"]).not.toBe("close");
       expect(response.elapsedMs).toBeLessThan(DEADLINE_MS);
     },
   );
@@ -750,13 +751,42 @@ describe("declaredLengthGuard", () => {
     const response = await rawRequest(guarded.port, {
       path: "/metamcp/x/probe",
       headers: { "Content-Length": length },
+      waitForClose: false,
     });
 
     expect(response.timedOut).toBe(false);
     expect(response.status).toBe(413);
     expect(response.body).toBe(NEUTRAL_413_BODY);
-    expect(response.headers["connection"]).toBe("close");
-    expect(response.closed).toBe(true);
+  });
+
+  it("answers a client that is still sending, and takes none of that body for a next request", async () => {
+    // Closing the connection here gave such a client a write error and no
+    // status. The refused body is itself a run of well-formed requests: only
+    // the one sent after the declared length may be answered.
+    const hidden = Buffer.from(
+      "POST /metamcp/x/probe HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n",
+    );
+    const refused = Buffer.alloc(OVER_FORWARDED_BYTES, hidden);
+    const answers = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect({ host: "127.0.0.1", port: guarded.port });
+      let received = "";
+      socket.setEncoding("latin1");
+      socket.on("data", (chunk: string) => (received += chunk));
+      socket.on("end", () => resolve(received));
+      socket.on("error", reject);
+      socket.write(
+        `POST /metamcp/x/mcp HTTP/1.1\r\nHost: a\r\nContent-Length: ${refused.length}\r\n\r\n`,
+      );
+      socket.write(refused);
+      socket.write(
+        "GET /last HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+      );
+    });
+
+    expect(answers.match(/HTTP\/1\.1 \d{3}/g)).toEqual([
+      "HTTP/1.1 413",
+      "HTTP/1.1 404",
+    ]);
   });
 
   it.each([["leading zeros", "00010485760"]])(
@@ -785,13 +815,13 @@ describe("declaredLengthGuard", () => {
     const response = await rawRequest(guarded.port, {
       path: "/metamcp/x/probe",
       headers: { "Content-Length": "\t10485761 \t" },
+      waitForClose: false,
     });
 
     expect(response.timedOut).toBe(false);
     expect([400, 413]).toContain(response.status);
     if (response.status === 413) {
       expect(response.body).toBe(NEUTRAL_413_BODY);
-      expect(response.headers["connection"]).toBe("close");
     }
   });
 

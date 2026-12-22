@@ -152,7 +152,10 @@
       "dependsOn": ["^build", "^test"],
       "env": ["TEST_DATABASE_URL"]
     },
+    // The Vite config imports @repo/zod-types through its gitignored `dist/`,
+    // so a fresh checkout cannot start without this.
     "dev": {
+      "dependsOn": ["^build"],
       "cache": false,
       "persistent": true
     }

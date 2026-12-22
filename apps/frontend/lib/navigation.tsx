@@ -39,7 +39,11 @@ export function navigate(href: string, { replace = false } = {}): void {
   }
 
   const target = path + url.search + url.hash;
-  if (replace) window.history.replaceState(null, "", target);
+  const { pathname, search, hash } = window.location;
+  // Going to the current address adds no history entry, as with a plain link;
+  // otherwise the next Back would seem to do nothing.
+  if (replace || target === pathname + search + hash)
+    window.history.replaceState(null, "", target);
   else window.history.pushState(null, "", target);
   listeners.forEach((listener) => listener());
   window.scrollTo(0, 0);

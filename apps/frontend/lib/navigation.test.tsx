@@ -12,6 +12,9 @@ const browser = {
   location: {
     href: `${ORIGIN}/en/mcp-servers`,
     origin: ORIGIN,
+    pathname: "/en/mcp-servers",
+    search: "",
+    hash: "",
     assign: vi.fn(),
     replace: vi.fn(),
     reload: vi.fn(),
@@ -61,6 +64,29 @@ describe("navigate", () => {
     );
     expect(browser.history.pushState).not.toHaveBeenCalled();
   });
+
+  it.each(["/mcp-servers", "/en/mcp-servers"])(
+    "adds no history entry for %s, the page already shown",
+    (href) => {
+      navigate(href);
+
+      expect(browser.history.replaceState).toHaveBeenCalledWith(
+        null,
+        "",
+        "/en/mcp-servers",
+      );
+      expect(browser.history.pushState).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["/mcp-servers?page=2", "/mcp-servers#top"])(
+    "adds a history entry for %s, another place on the page already shown",
+    (href) => {
+      navigate(href);
+
+      expect(pushed()).toEqual([`/en${href}`]);
+    },
+  );
 
   it.each([
     // The gateway's own routes, not pages of the app.

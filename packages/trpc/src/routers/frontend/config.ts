@@ -105,8 +105,8 @@ export const createConfigRouter = (implementations: {
 
     // Authenticated read. Grouped with the pre-auth cluster above until
     // 2026-08-14, when a call-site sweep of `apps/frontend` found its only
-    // reader is the settings page (`settings/page.tsx:62`), inside the app
-    // shell `middleware.ts` admits only with a session — the sign-in pages
+    // reader is the settings page (`settings/page.tsx`), inside the app shell
+    // the page routes admit only with a session — the sign-in pages
     // read `getSignupDisabled` and never this. Public by association is not
     // a reason, so it moved to `protectedProcedure` with the operational
     // getters below. The paired WRITE stays `adminProcedure`.
@@ -159,9 +159,8 @@ export const createConfigRouter = (implementations: {
     // rather than merely attempting one.
     //
     // Safe to gate because nothing pre-auth reads them. Every frontend call
-    // site is inside the authenticated app shell, which `middleware.ts`
-    // admits only with a session (its `publicRoutes` are /login, /register,
-    // /cors-error and /, and / is a client-side redirect to /mcp-servers):
+    // site is inside the authenticated app shell, which the page routes admit
+    // only with a session (`PUBLIC_PAGES` in @repo/zod-types):
     //   getMcpResetTimeoutOnProgress : settings/page.tsx:74, useConnection.ts
     //   getMcpTimeout                : settings/page.tsx:80, useConnection.ts
     //   getMcpMaxTotalTimeout        : settings/page.tsx:86, useConnection.ts
