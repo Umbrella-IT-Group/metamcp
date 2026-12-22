@@ -651,10 +651,15 @@ describe("an oversized request on a live session", () => {
     expect(read.status).toBe(413);
     expect(await read.json()).toEqual(TOO_LARGE);
 
+    h.logger.info.mockClear();
     const ping = await post(pingBody(1024), sessionId);
     expect(ping.status).toBe(200);
     expect(await resultOf(ping)).toEqual({});
     await settle();
+    // A normal request on a live session writes one info line, no more.
+    expect(h.logger.info.mock.calls).toEqual([
+      ["POST /mcp request for endpoint: ep-1"],
+    ]);
     expect(closesOf(sessionId)).toBe(0);
     expect(h.poolCleanup).not.toHaveBeenCalled();
     expect(h.delete).not.toHaveBeenCalled();
