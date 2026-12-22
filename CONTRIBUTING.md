@@ -113,7 +113,7 @@ Enable debug logging by setting the auth logger level in `apps/backend/src/auth.
 ## How to contribute
 
 1. Fork the repository and branch off `umbrella`.
-2. Make the change. Tests and documentation land in the same change as the code.
+2. Make the change. Tests and documentation land in the same change as the code. What a caller or a tool server sees over HTTP (error codes and texts, cancels, sessions) is pinned in `apps/backend/src/lib/metamcp/wire/`; a change there on purpose changes the test with it.
 3. Run what CI runs before you push:
    ```bash
    pnpm install --frozen-lockfile
