@@ -48,7 +48,6 @@
   "hasSecret": "Yes",
   "noSecret": "PKCE",
 
-  "delete": "Delete",
   "deleteConfirmTitle": "Delete OAuth client?",
   "deleteConfirmDescription": "This permanently deletes \"{{name}}\" and revokes every authorization code and access token already issued to it. Applications using it will stop working immediately. This cannot be undone.",
   "deleteConfirmAction": "Delete client",

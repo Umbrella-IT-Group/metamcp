@@ -13,7 +13,7 @@ import type { ConnectionStatus } from "@/lib/constants";
  * A failed connect used to fall through to the loading placeholder, so a
  * server the proxy refused looked like one still loading, with no end.
  */
-export type ToolsPanelView =
+type ToolsPanelView =
   | "unsupported"
   | "tools"
   | "connecting"

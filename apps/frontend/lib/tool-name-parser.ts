@@ -6,7 +6,7 @@
  * The first __ is always the separator between the top-level server prefix and the forwarded tool name
  */
 
-export interface ParsedToolName {
+interface ParsedToolName {
   serverName: string;
   originalToolName: string;
 }
@@ -41,19 +41,4 @@ export function parseToolName(toolName: string): ParsedToolName | null {
     serverName,
     originalToolName,
   };
-}
-
-/**
- * Create a tool name from server prefix and tool name
- *
- * @param serverName - Server prefix (can be nested like "Parent__Child")
- * @param toolName - Tool name
- * @returns Full tool name
- *
- * @example
- * createToolName("Hacker-News", "get_stories")
- * // → "Hacker-News__get_stories"
- */
-export function createToolName(serverName: string, toolName: string): string {
-  return `${serverName}__${toolName}`;
 }

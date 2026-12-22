@@ -42,10 +42,7 @@ const messageToTranslationKey: Record<string, string> = {
 /**
  * Translates a single Zod issue to a localized error message
  */
-export function translateZodIssue(
-  issue: ZodIssue,
-  t: TranslationFunction,
-): string {
+function translateZodIssue(issue: ZodIssue, t: TranslationFunction): string {
   // First, check if the message is already a translation key
   if (issue.message && issue.message.startsWith("validation:")) {
     return t(issue.message);
@@ -119,23 +116,4 @@ export function translateZodError(
   }
 
   return translatedErrors;
-}
-
-/**
- * Utility to get a translated error message for a specific field from a ZodError
- */
-export function getTranslatedFieldError(
-  error: ZodError | null,
-  fieldName: string,
-  t: TranslationFunction,
-): string | undefined {
-  if (!error) return undefined;
-
-  const issue = error.issues.find(
-    (issue) => issue.path.join(".") === fieldName,
-  );
-
-  if (!issue) return undefined;
-
-  return translateZodIssue(issue, t);
 }

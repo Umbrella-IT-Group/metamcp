@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 
-export type Theme = "light" | "dark" | "system";
+type Theme = "light" | "dark" | "system";
 
 /** Kept as it was, so a choice already made is still honoured. */
 const STORAGE_KEY = "theme";

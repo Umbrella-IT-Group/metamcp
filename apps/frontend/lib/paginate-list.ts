@@ -14,14 +14,14 @@
 
 export const MAX_LIST_PAGES = 50;
 
-export type Truncation = "repeated_cursor" | "page_cap";
+type Truncation = "repeated_cursor" | "page_cap";
 
 export interface Page<T> {
   items: T[];
   nextCursor?: string | null;
 }
 
-export interface CollectedPages<T> {
+interface CollectedPages<T> {
   items: T[];
   pages: number;
   /**

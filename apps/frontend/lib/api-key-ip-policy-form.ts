@@ -11,7 +11,7 @@ export type IpPolicyMode = "off" | "audit" | "enforce";
 /** The per-key selector: "global" means allowed_cidrs NULL. */
 export type KeyPolicySelection = "global" | IpPolicyMode;
 
-export const ANY_IP_EXEMPTION = ["0.0.0.0/0", "::/0"] as const;
+const ANY_IP_EXEMPTION = ["0.0.0.0/0", "::/0"] as const;
 
 /**
  * Split a textarea into entries: one per line, commas and spaces also
@@ -30,7 +30,7 @@ export function cidrsToText(cidrs: readonly string[] | null): string {
   return (cidrs ?? []).join("\n");
 }
 
-export function isAnyIpExemption(cidrs: readonly string[] | null): boolean {
+function isAnyIpExemption(cidrs: readonly string[] | null): boolean {
   return (
     cidrs !== null &&
     cidrs.includes(ANY_IP_EXEMPTION[0]) &&
