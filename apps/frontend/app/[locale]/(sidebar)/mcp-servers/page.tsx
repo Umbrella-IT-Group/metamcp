@@ -42,7 +42,6 @@ import { usePrivateOwner } from "@/lib/server-ownership";
 import { trpc } from "@/lib/trpc";
 import { createTranslatedZodResolver } from "@/lib/zod-resolver";
 
-import { ExportImportButtons } from "./export-import-buttons";
 import { McpServersList } from "./mcp-servers-list";
 
 export default function McpServersPage() {
@@ -122,7 +121,6 @@ export default function McpServersPage() {
         description={t("mcp-servers:description")}
         actions={
           <>
-            <ExportImportButtons />
             <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
               <DialogTrigger asChild>
                 <Button>

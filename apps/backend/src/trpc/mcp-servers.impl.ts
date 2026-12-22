@@ -1,7 +1,5 @@
 import type { AuditActor, ServerDetailLevel } from "@repo/trpc";
 import {
-  BulkImportMcpServersRequestSchema,
-  BulkImportMcpServersResponseSchema,
   CreateMcpServerRequestSchema,
   CreateMcpServerResponseSchema,
   type DatabaseMcpServer,
@@ -11,7 +9,6 @@ import {
   ListMcpServersResponseSchema,
   ReconnectMcpServerRequestSchema,
   ReconnectMcpServerResponseSchema,
-  SUPPORTED_MCP_SERVER_TYPE,
   UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE,
   UpdateMcpServerAnyRequestSchema,
   UpdateMcpServerMetadataRequestSchema,
@@ -44,7 +41,6 @@ import {
   recordDenialAfterRollback,
   withAdminAudit,
 } from "../lib/audit/admin-write";
-import { clampAuditTextList } from "../lib/audit/audit-emitter";
 import {
   describeUpdate,
   MCP_SERVER_UPDATE_FIELDS,
@@ -68,46 +64,6 @@ function refuseUnsupportedServerType(type: string): void {
   throw new TRPCError({
     code: "BAD_REQUEST",
     message: UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE,
-  });
-}
-
-/** How many refused bulk-import names the BAD_REQUEST message lists. */
-const BULK_IMPORT_REFUSED_NAMES_SHOWN = 10;
-
-/**
- * The same gate for `bulkImport`: the WHOLE request is refused, before any row
- * is written, when any entry has another type (an entry with a command and no
- * type is stdio, which the request schema has already worked out). Refusing
- * everything rather than importing the rest keeps an import atomic: an
- * administrator never has to work out which half of a config landed. Called
- * before the `try` for the same reason as the gate above.
- */
-function refuseUnsupportedTypesInBulkImport(
-  servers: z.infer<typeof BulkImportMcpServersRequestSchema>["mcpServers"],
-): void {
-  const refused = Object.entries(servers).filter(
-    ([, config]) => !isSupportedMcpServerType(config.type),
-  );
-  if (refused.length === 0) return;
-
-  // Names and types are caller-supplied with no length bound, so the list is
-  // capped in count and length before it goes back in the message.
-  const shown = refused
-    .slice(0, BULK_IMPORT_REFUSED_NAMES_SHOWN)
-    .map(
-      ([name, config]) =>
-        `${JSON.stringify(name.slice(0, 64))} (${config.type.slice(0, 32)})`,
-    )
-    .join(", ");
-  const more =
-    refused.length > BULK_IMPORT_REFUSED_NAMES_SHOWN
-      ? ` and ${refused.length - BULK_IMPORT_REFUSED_NAMES_SHOWN} more`
-      : "";
-  throw new TRPCError({
-    code: "BAD_REQUEST",
-    message:
-      `${UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE} Nothing was imported. ` +
-      `Entries with another type: ${shown}${more}.`,
   });
 }
 
@@ -147,24 +103,6 @@ function refuseStoredIdentityHeaders(
   throw new TRPCError({
     code: "BAD_REQUEST",
     message: STORED_IDENTITY_HEADER_REFUSED,
-  });
-}
-
-/**
- * The same refusal for `bulkImport`: the WHOLE request is refused, before any
- * row is written, when any entry stores either header, so an import is never
- * half applied (as with the type gate).
- */
-function refuseStoredIdentityHeadersInBulkImport(
-  servers: z.infer<typeof BulkImportMcpServersRequestSchema>["mcpServers"],
-): void {
-  const named = Object.values(servers).some((config) =>
-    namesIdentityHeader(config.headers),
-  );
-  if (!named) return;
-  throw new TRPCError({
-    code: "BAD_REQUEST",
-    message: `${STORED_IDENTITY_HEADER_REFUSED} Nothing was imported.`,
   });
 }
 
@@ -476,127 +414,6 @@ export const mcpServersImplementations = {
         success: false as const,
         data: [],
         message: "Failed to fetch MCP servers",
-      };
-    }
-  },
-
-  bulkImport: async (
-    input: z.infer<typeof BulkImportMcpServersRequestSchema>,
-    userId: string,
-    actor?: AuditActor,
-  ): Promise<z.infer<typeof BulkImportMcpServersResponseSchema>> => {
-    refuseUnsupportedTypesInBulkImport(input.mcpServers);
-    refuseStoredIdentityHeadersInBulkImport(input.mcpServers);
-    try {
-      const serversToInsert = [];
-      const errors: string[] = [];
-      let imported = 0;
-
-      for (const [serverName, serverConfig] of Object.entries(
-        input.mcpServers,
-      )) {
-        try {
-          // Validate server name format
-          if (!/^[a-zA-Z0-9_-]+$/.test(serverName)) {
-            throw new Error(
-              `Server name "${serverName}" is invalid. Server names must only contain letters, numbers, underscores, and hyphens.`,
-            );
-          }
-
-          const serverWithDefaults = {
-            name: serverName,
-            type: SUPPORTED_MCP_SERVER_TYPE,
-            description: serverConfig.description || null,
-            url: serverConfig.url || null,
-            bearerToken: undefined,
-            headers: serverConfig.headers || {},
-            user_id: userId, // Default bulk imported servers to current user
-          };
-
-          serversToInsert.push(serverWithDefaults);
-        } catch (error) {
-          errors.push(
-            `Failed to process server "${serverName}": ${clientSafeMessage(error, "Unknown error")}`,
-          );
-        }
-      }
-
-      if (serversToInsert.length > 0) {
-        const createdServers =
-          await mcpServersRepository.bulkCreate(serversToInsert);
-        imported = serversToInsert.length;
-
-        // Ensure idle sessions for all imported servers (async)
-        if (createdServers && createdServers.length > 0) {
-          createdServers.forEach(async (server) => {
-            try {
-              const params = await convertDbServerToParams(server);
-              if (params) {
-                mcpServerPool
-                  .ensureIdleSessionForNewServer(server.uuid, params)
-                  .then(() => {
-                    logger.info(
-                      `Ensured idle session for bulk imported server: ${server.name} (${server.uuid})`,
-                    );
-                  })
-                  .catch((error) => {
-                    logger.error(
-                      `Error ensuring idle session for bulk imported server ${server.name} (${server.uuid}):`,
-                      error,
-                    );
-                  });
-              }
-            } catch (error) {
-              logger.error(
-                `Error processing idle session for bulk imported server ${server.name} (${server.uuid}):`,
-                describeDbError(error),
-              );
-            }
-          });
-        }
-      }
-
-      // Guarded on a write having happened, like every other emit in this
-      // change: if every entry fails the server-name check, `serversToInsert`
-      // is empty, `bulkCreate` is never called, and a row here would claim an
-      // import that did not occur.
-      //
-      // Server NAMES only, never the configs — a bulk import body is a JSON
-      // blob of `headers`, i.e. the densest concentration of vendor
-      // credentials this API accepts. Names answer "what appeared" without
-      // copying any of it into an un-deletable table, and are clamped because
-      // they are caller-supplied object keys with no length bound.
-      if (imported > 0) {
-        emitAdminEvent(actor, {
-          action: "mcpserver.bulk_import",
-          target_type: "mcp_server",
-          detail: {
-            imported,
-            server_names: clampAuditTextList(
-              serversToInsert.map((server) => server.name),
-              50,
-              128,
-            ),
-            error_count: errors.length,
-          },
-        });
-      }
-
-      return {
-        success: true as const,
-        imported,
-        errors: errors.length > 0 ? errors : undefined,
-        message: `Successfully imported ${imported} MCP servers${errors.length > 0 ? ` with ${errors.length} errors` : ""}`,
-      };
-    } catch (error) {
-      logger.error("Error bulk importing MCP servers:", describeDbError(error));
-      return {
-        success: false as const,
-        imported: 0,
-        message: clientSafeMessage(
-          error,
-          "Internal server error during bulk import",
-        ),
       };
     }
   },

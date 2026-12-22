@@ -319,8 +319,8 @@ const createPoolGuardedFetch = (): FetchLike =>
  * guard (`InternalOnlyCredentials`).
  *
  * Rows that already store either header are not rewritten; this drop covers
- * them on every connection, and `mcpServers.create`, `.update` and
- * `.bulkImport` refuse the names, so a new value cannot be saved.
+ * them on every connection, and `mcpServers.create` and `.update` refuse the
+ * names, so a new value cannot be saved.
  */
 const storedHeadersForPool = (
   serverParams: ServerParameters,

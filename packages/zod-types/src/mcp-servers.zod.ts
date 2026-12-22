@@ -27,22 +27,6 @@ export const isSupportedMcpServerType = (
 export const UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE =
   "This gateway connects to tool servers over Streamable HTTP only; STDIO and SSE servers are no longer supported.";
 
-// The type an import entry stands for: case-insensitive, with the spellings
-// client config files use. An unknown one is returned as written, so the
-// refusal can name it.
-const importedServerType = (
-  type: string | undefined,
-  command: string | undefined,
-): string => {
-  const upper = type?.toUpperCase();
-  if (!upper) return command ? "STDIO" : SUPPORTED_MCP_SERVER_TYPE;
-  if (upper === "STD") return "STDIO";
-  if (upper === "STREAMABLEHTTP" || upper === "HTTP") {
-    return SUPPORTED_MCP_SERVER_TYPE;
-  }
-  return upper;
-};
-
 const isValidUrl = (url: string | undefined): boolean => {
   if (!url || url.trim() === "") {
     return false;
@@ -170,37 +154,6 @@ export const GetMcpServerResponseSchema = z.object({
   message: z.string().optional(),
 });
 
-// Bulk import schemas
-export const BulkImportMcpServerSchema = z
-  .object({
-    // Read only to recognise a stdio entry that names no type, the usual shape
-    // in an MCP client's config file, so the import can refuse it by name.
-    command: z.string().optional(),
-    url: z.string().optional(),
-    headers: z.record(z.string(), z.string()).optional(),
-    description: z.string().optional(),
-    type: z.string().optional(),
-  })
-  .transform(({ command, type, ...entry }) => ({
-    ...entry,
-    type: importedServerType(type, command),
-  }))
-  .refine(
-    (data) => !isSupportedMcpServerType(data.type) || isValidUrl(data.url),
-    { message: "URL is required and must be valid", path: ["url"] },
-  );
-
-export const BulkImportMcpServersRequestSchema = z.object({
-  mcpServers: z.record(z.string(), BulkImportMcpServerSchema),
-});
-
-export const BulkImportMcpServersResponseSchema = z.object({
-  success: z.boolean(),
-  imported: z.number(),
-  errors: z.array(z.string()).optional(),
-  message: z.string().optional(),
-});
-
 // MCP Server types
 export type CreateMcpServerRequest = z.infer<
   typeof CreateMcpServerRequestSchema
@@ -213,13 +166,6 @@ export type ListMcpServersResponse = z.infer<
   typeof ListMcpServersResponseSchema
 >;
 export type GetMcpServerResponse = z.infer<typeof GetMcpServerResponseSchema>;
-export type BulkImportMcpServer = z.infer<typeof BulkImportMcpServerSchema>;
-export type BulkImportMcpServersRequest = z.infer<
-  typeof BulkImportMcpServersRequestSchema
->;
-export type BulkImportMcpServersResponse = z.infer<
-  typeof BulkImportMcpServersResponseSchema
->;
 
 export const DeleteMcpServerRequestSchema = z.object({
   uuid: z.string().uuid(),

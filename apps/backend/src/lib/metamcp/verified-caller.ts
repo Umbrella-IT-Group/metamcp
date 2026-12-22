@@ -83,8 +83,8 @@ import { getCallerContext } from "./caller-context-store";
  * The pool drops a stored copy of either from every remote row before its
  * transport is built, whatever the row's name (`storedHeadersForPool` in
  * `client.ts`), the admin Inspector drops them from every row it matches
- * (`storedHeadersFor` in `routers/mcp-proxy/server.ts`), and server create,
- * update and bulk import refuse either name as a stored header key
+ * (`storedHeadersFor` in `routers/mcp-proxy/server.ts`), and server create
+ * and update refuse either name as a stored header key
  * (`mcp-servers.impl.ts`).
  *
  * `X-Umbrella-Caller`: WHICH CREDENTIAL, AS WELL AS WHO. The user id names a
