@@ -173,4 +173,19 @@ describe("the upgrade doc is reachable and kept current", () => {
   it("is named in the AGENTS.md rule for behavior changes", () => {
     expect(read("AGENTS.md")).toContain("UPGRADING.md");
   });
+
+  it("keeps every build it says to stay on out of the image sweep", () => {
+    const pinned = [
+      ...upgrading.matchAll(
+        /ghcr\.io\/umbrella-it-group\/metamcp:([0-9a-f]{40})\b/g,
+      ),
+    ].map((m) => m[1]);
+    expect(pinned.length).toBeGreaterThan(0);
+    const excluded =
+      /^\s*exclude-tags:\s*(\S+)$/m
+        .exec(read(".github/workflows/ghcr-cleanup.yml"))?.[1]
+        .split(",") ?? [];
+    expect(excluded).toContain("latest");
+    expect(pinned.filter((tag) => !excluded.includes(tag))).toEqual([]);
+  });
 });
