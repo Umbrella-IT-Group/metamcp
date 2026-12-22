@@ -197,52 +197,6 @@ describe("ToolsSyncCache", () => {
     });
   });
 
-  describe("shouldSync", () => {
-    it("should return true and update cache on first call", () => {
-      const t = tools("tool1", "tool2");
-      const serverUuid = "server-uuid-1";
-
-      const shouldSync = cache.shouldSync(serverUuid, t);
-
-      expect(shouldSync).toBe(true);
-      expect(cache.hasChanged(serverUuid, t)).toBe(false);
-    });
-
-    it("should return false on second call with same tools", () => {
-      const t = tools("tool1", "tool2");
-      const serverUuid = "server-uuid-1";
-
-      cache.shouldSync(serverUuid, t);
-      const shouldSync = cache.shouldSync(serverUuid, t);
-
-      expect(shouldSync).toBe(false);
-    });
-
-    it("should return true when tools change", () => {
-      const serverUuid = "server-uuid-1";
-
-      cache.shouldSync(serverUuid, tools("tool1", "tool2"));
-      const shouldSync = cache.shouldSync(
-        serverUuid,
-        tools("tool1", "tool2", "tool3"),
-      );
-
-      expect(shouldSync).toBe(true);
-    });
-
-    it("should handle multiple servers independently", () => {
-      const t1 = tools("tool1", "tool2");
-      const t2 = tools("tool3", "tool4");
-
-      expect(cache.shouldSync("server-1", t1)).toBe(true);
-      expect(cache.shouldSync("server-2", t2)).toBe(true);
-
-      // Second calls should not need sync
-      expect(cache.shouldSync("server-1", t1)).toBe(false);
-      expect(cache.shouldSync("server-2", t2)).toBe(false);
-    });
-  });
-
   describe("clear", () => {
     it("should clear specific server cache", () => {
       const t = tools("tool1", "tool2");
@@ -267,55 +221,42 @@ describe("ToolsSyncCache", () => {
     });
   });
 
-  describe("getStats", () => {
-    it("should return empty stats initially", () => {
-      const stats = cache.getStats();
-
-      expect(stats.size).toBe(0);
-      expect(stats.servers).toEqual([]);
-    });
-
-    it("should return correct stats after updates", () => {
-      cache.update("server-1", tools("tool1"));
-      cache.update("server-2", tools("tool2"));
-
-      const stats = cache.getStats();
-
-      expect(stats.size).toBe(2);
-      expect(stats.servers).toContain("server-1");
-      expect(stats.servers).toContain("server-2");
-    });
-  });
-
   describe("real-world scenarios", () => {
+    // What the sync path does with the cache: ask, and remember a changed list.
+    const shouldSync = (serverUuid: string, list: ToolDefinition[]) => {
+      const changed = cache.hasChanged(serverUuid, list);
+      if (changed) cache.update(serverUuid, list);
+      return changed;
+    };
+
     it("should handle tool removal correctly", () => {
       const serverUuid = "server-uuid-1";
 
-      expect(
-        cache.shouldSync(serverUuid, tools("tool1", "tool2", "tool3")),
-      ).toBe(true);
-      expect(cache.shouldSync(serverUuid, tools("tool1", "tool2"))).toBe(true);
-      expect(cache.shouldSync(serverUuid, tools("tool1", "tool2"))).toBe(false);
+      expect(shouldSync(serverUuid, tools("tool1", "tool2", "tool3"))).toBe(
+        true,
+      );
+      expect(shouldSync(serverUuid, tools("tool1", "tool2"))).toBe(true);
+      expect(shouldSync(serverUuid, tools("tool1", "tool2"))).toBe(false);
     });
 
     it("should handle all tools removed (empty array)", () => {
       const serverUuid = "server-uuid-1";
 
-      expect(cache.shouldSync(serverUuid, tools("tool1", "tool2"))).toBe(true);
-      expect(cache.shouldSync(serverUuid, [])).toBe(true);
-      expect(cache.shouldSync(serverUuid, [])).toBe(false);
+      expect(shouldSync(serverUuid, tools("tool1", "tool2"))).toBe(true);
+      expect(shouldSync(serverUuid, [])).toBe(true);
+      expect(shouldSync(serverUuid, [])).toBe(false);
     });
 
     it("should handle tool addition correctly", () => {
       const serverUuid = "server-uuid-1";
 
-      expect(cache.shouldSync(serverUuid, tools("tool1"))).toBe(true);
-      expect(
-        cache.shouldSync(serverUuid, tools("tool1", "tool2", "tool3")),
-      ).toBe(true);
-      expect(
-        cache.shouldSync(serverUuid, tools("tool1", "tool2", "tool3")),
-      ).toBe(false);
+      expect(shouldSync(serverUuid, tools("tool1"))).toBe(true);
+      expect(shouldSync(serverUuid, tools("tool1", "tool2", "tool3"))).toBe(
+        true,
+      );
+      expect(shouldSync(serverUuid, tools("tool1", "tool2", "tool3"))).toBe(
+        false,
+      );
     });
 
     it("should resync when a backend reworks a tool's schema in place", () => {
@@ -347,9 +288,9 @@ describe("ToolsSyncCache", () => {
         },
       ];
 
-      expect(cache.shouldSync(serverUuid, v1)).toBe(true);
-      expect(cache.shouldSync(serverUuid, v2)).toBe(true);
-      expect(cache.shouldSync(serverUuid, v2)).toBe(false);
+      expect(shouldSync(serverUuid, v1)).toBe(true);
+      expect(shouldSync(serverUuid, v2)).toBe(true);
+      expect(shouldSync(serverUuid, v2)).toBe(false);
     });
 
     it("should handle rapid reconnections efficiently", () => {
@@ -358,7 +299,7 @@ describe("ToolsSyncCache", () => {
 
       let syncCount = 0;
       for (let i = 0; i < 100; i++) {
-        if (cache.shouldSync(serverUuid, t)) {
+        if (shouldSync(serverUuid, t)) {
           syncCount++;
         }
       }

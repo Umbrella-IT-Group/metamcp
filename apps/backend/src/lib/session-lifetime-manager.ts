@@ -136,9 +136,6 @@ interface SessionLifetimeManager<T> {
   getSessionBinding(sessionId: string): SessionBinding | undefined;
   countSessionsForIdentity(identity: SessionIdentity): number;
   listSessionsForIdentity(identity: SessionIdentity): SessionListing[];
-  getAllSessions(): Map<string, T>;
-  getSessionAge(sessionId: string): number | undefined;
-  isSessionExpired(sessionId: string): Promise<boolean>;
   cleanupExpiredSessions(
     cleanupCallback: (sessionId: string, session: T) => Promise<void>,
   ): Promise<void>;
@@ -146,7 +143,6 @@ interface SessionLifetimeManager<T> {
     cleanupCallback: (sessionId: string, session: T) => Promise<void>,
     intervalMs?: number,
   ): void;
-  stopCleanupTimer(): void;
 }
 
 export class SessionLifetimeManagerImpl<T>
@@ -155,7 +151,6 @@ export class SessionLifetimeManagerImpl<T>
   private sessions: Map<string, T> = new Map();
   private sessionTimestamps: Map<string, number> = new Map();
   private sessionBindings: Map<string, SessionBinding> = new Map();
-  private cleanupTimer: NodeJS.Timeout | null = null;
   private readonly name: string;
 
   constructor(name: string) {
@@ -218,26 +213,6 @@ export class SessionLifetimeManagerImpl<T>
     return listing;
   }
 
-  getAllSessions(): Map<string, T> {
-    return new Map(this.sessions);
-  }
-
-  getSessionAge(sessionId: string): number | undefined {
-    const timestamp = this.sessionTimestamps.get(sessionId);
-    return timestamp ? Date.now() - timestamp : undefined;
-  }
-
-  async isSessionExpired(sessionId: string): Promise<boolean> {
-    const age = this.getSessionAge(sessionId);
-    if (age === undefined) return false;
-
-    const sessionLifetime = await configService.getSessionLifetime();
-    // If session lifetime is null, sessions are infinite and never expire
-    if (sessionLifetime === null) return false;
-
-    return age > sessionLifetime;
-  }
-
   async cleanupExpiredSessions(
     cleanupCallback: (sessionId: string, session: T) => Promise<void>,
   ): Promise<void> {
@@ -293,28 +268,13 @@ export class SessionLifetimeManagerImpl<T>
     cleanupCallback: (sessionId: string, session: T) => Promise<void>,
     intervalMs: number = 5 * 60 * 1000, // Default: 5 minutes
   ): void {
-    this.cleanupTimer = setInterval(async () => {
+    setInterval(async () => {
       await this.cleanupExpiredSessions(cleanupCallback);
     }, intervalMs);
   }
 
-  stopCleanupTimer(): void {
-    if (this.cleanupTimer) {
-      clearInterval(this.cleanupTimer);
-      this.cleanupTimer = null;
-    }
-  }
-
-  // Utility methods for getting session counts and IDs
+  // Utility method for getting the session count
   getSessionCount(): number {
     return this.sessions.size;
-  }
-
-  getSessionIds(): string[] {
-    return Array.from(this.sessions.keys());
-  }
-
-  getSessionTimestamps(): Map<string, number> {
-    return new Map(this.sessionTimestamps);
   }
 }

@@ -33,7 +33,6 @@ import {
   __resetServerBearerConvergeForTests,
   BEARER_ENVELOPE_PREFIX,
   encryptServerBearerToken,
-  isEncryptedBearerToken,
   markServerBearerConvergeComplete,
   resolveServerBearerToken,
 } from "./server-bearer-crypto";
@@ -55,7 +54,6 @@ describe("encryptServerBearerToken / resolveServerBearerToken round trip", () =>
 
     expect(stored.startsWith(BEARER_ENVELOPE_PREFIX)).toBe(true);
     expect(stored).not.toContain(plaintext);
-    expect(isEncryptedBearerToken(stored)).toBe(true);
     expect(resolveServerBearerToken(stored)).toBe(plaintext);
   });
 
@@ -68,7 +66,9 @@ describe("encryptServerBearerToken / resolveServerBearerToken round trip", () =>
   });
 
   it("does not treat a plaintext value as an envelope", () => {
-    expect(isEncryptedBearerToken("mcp_endpoint_key_abc123")).toBe(false);
+    expect("mcp_endpoint_key_abc123".startsWith(BEARER_ENVELOPE_PREFIX)).toBe(
+      false,
+    );
   });
 });
 

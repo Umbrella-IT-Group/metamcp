@@ -1290,13 +1290,6 @@ export function startMcpSessionPruner(): void {
   );
 }
 
-export function stopMcpSessionPruner(): void {
-  if (mcpSessionPrunerTimer) {
-    clearInterval(mcpSessionPrunerTimer);
-    mcpSessionPrunerTimer = null;
-  }
-}
-
 startMcpSessionPruner();
 
 /**

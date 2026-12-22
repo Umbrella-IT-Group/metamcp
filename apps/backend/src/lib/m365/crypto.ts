@@ -35,12 +35,7 @@
  * the primitive behind `mcp_servers.bearer_token` (`server-bearer-crypto`),
  * which keeps calling it without a context and so stays on v1.
  */
-import {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-  timingSafeEqual,
-} from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 export type EnvelopeVersion = "v1" | "v2";
 
@@ -171,20 +166,7 @@ export function decryptRefreshToken(
   ]).toString("utf8");
 }
 
-/** kek_id embedded in an envelope (for rotation-aware key lookup). */
-export function envelopeKekId(envelope: string): string {
-  return parseEnvelope(envelope).kekId;
-}
-
 /** Envelope version from its header; throws on an unrecognised envelope. */
 export function envelopeVersion(envelope: string): EnvelopeVersion {
   return parseEnvelope(envelope).version;
-}
-
-/** Constant-time string comparison for state/nonce values. */
-export function constantTimeEquals(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
 }

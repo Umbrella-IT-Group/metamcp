@@ -57,21 +57,6 @@ export function serverPrefixDefect(prefix: string): string | undefined {
   return undefined;
 }
 
-/**
- * Create a tool name from server prefix and tool name
- *
- * @param serverName - Server prefix (can be nested like "Parent__Child")
- * @param toolName - Tool name
- * @returns Full tool name
- *
- * @example
- * createToolName("Hacker-News", "get_stories")
- * // → "Hacker-News__get_stories"
- */
-export function createToolName(serverName: string, toolName: string): string {
-  return `${serverName}__${toolName}`;
-}
-
 /** The server that first claimed a fully-qualified tool name. */
 export interface ToolRouteOwner {
   uuid: string;

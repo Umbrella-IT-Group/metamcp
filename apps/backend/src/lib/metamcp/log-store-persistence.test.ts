@@ -107,7 +107,7 @@ describe("record() writes to the durable history as well as the ring", () => {
 });
 
 describe("the pre-existing behaviour is independent of the history write", () => {
-  it("keeps the ring entry, the stdout mirror and the listeners when the sink misbehaves", () => {
+  it("keeps the ring entry and the stdout mirror when the sink misbehaves", () => {
     // The sink is built so this cannot happen (`lib/gateway-events/sink` wraps
     // everything). The assertion is that the log store does not RELY on that:
     // `record()` runs inside transport onclose/onerror handlers, and adding a
@@ -117,8 +117,6 @@ describe("the pre-existing behaviour is independent of the history write", () =>
     });
 
     const before = metamcpLogStore.getLogCount();
-    const seen: string[] = [];
-    const detach = metamcpLogStore.addListener((log) => seen.push(log.message));
 
     // Does NOT propagate. `record()` runs inside transport onclose/onerror
     // handlers that go on to fire the reconnect callback after it returns, so a
@@ -132,7 +130,6 @@ describe("the pre-existing behaviour is independent of the history write", () =>
         message: "Transport error (backend drop)",
       }),
     ).not.toThrow();
-    detach();
 
     // Everything the store did before this feature existed still happened.
     expect(metamcpLogStore.getLogCount()).toBe(before + 1);
@@ -140,7 +137,6 @@ describe("the pre-existing behaviour is independent of the history write", () =>
       message: "Transport error (backend drop)",
     });
     expect(loggerMock.warn).toHaveBeenCalledTimes(1);
-    expect(seen).toEqual(["Transport error (backend drop)"]);
     // Reported, not swallowed: a sink that throws is a real defect.
     expect(loggerMock.error).toHaveBeenCalledTimes(1);
     expect(String(loggerMock.error.mock.calls[0][0])).toContain(

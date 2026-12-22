@@ -31,7 +31,6 @@ const {
   ACCESS_DECISION_MAX_ENTRIES,
   ACCESS_DENIAL_REPORT_INTERVAL_MS,
   ENDPOINT_ACCESS_DENIED_MESSAGE,
-  isOAuthUserAllowedOnEndpoint,
   isUserAllowedOnEndpoint,
   invalidateEndpointAccessCache,
   recordAccessDenial,
@@ -69,9 +68,9 @@ describe("the refusal copy", () => {
 
 describe("an endpoint that has not opted in", () => {
   it("is allowed without a query and without a cache entry", async () => {
-    await expect(
-      isOAuthUserAllowedOnEndpoint(USER, OPEN_ENDPOINT),
-    ).resolves.toBe(true);
+    await expect(isUserAllowedOnEndpoint(USER, OPEN_ENDPOINT)).resolves.toBe(
+      true,
+    );
 
     expect(findRoleByIdMock).not.toHaveBeenCalled();
     expect(hasEndpointGrantMock).not.toHaveBeenCalled();
@@ -82,30 +81,22 @@ describe("an endpoint that has not opted in", () => {
 describe("the decision", () => {
   it("admits a member", async () => {
     hasEndpointGrantMock.mockResolvedValue(true);
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(
-      true,
-    );
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(true);
   });
 
   it("admits an administrator with no grant", async () => {
     findRoleByIdMock.mockResolvedValue("admin");
     hasEndpointGrantMock.mockResolvedValue(false);
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(
-      true,
-    );
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(true);
   });
 
   it("refuses a member with no grant", async () => {
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(
-      false,
-    );
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(false);
   });
 
   it("refuses an unknown account — an absent role is not an admin role", async () => {
     findRoleByIdMock.mockResolvedValue(undefined);
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(
-      false,
-    );
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(false);
   });
 
   it("FAILS CLOSED: a database error propagates rather than admitting", async () => {
@@ -113,7 +104,7 @@ describe("the decision", () => {
     // because a query failed would be the one unacceptable outcome on an
     // endpoint an operator explicitly switched on.
     hasEndpointGrantMock.mockRejectedValue(new Error("connection terminated"));
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).rejects.toThrow(
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).rejects.toThrow(
       "connection terminated",
     );
     expect(__endpointAccessCacheSizeForTesting()).toBe(0);
@@ -124,8 +115,8 @@ describe("the decision cache", () => {
   it("answers a repeat from memory", async () => {
     hasEndpointGrantMock.mockResolvedValue(true);
 
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
 
     expect(hasEndpointGrantMock).toHaveBeenCalledTimes(1);
   });
@@ -134,36 +125,32 @@ describe("the decision cache", () => {
     vi.useFakeTimers();
     hasEndpointGrantMock.mockResolvedValue(true);
 
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
     expect(hasEndpointGrantMock).toHaveBeenCalledTimes(1);
 
     // One millisecond short of the ceiling: still cached.
     vi.advanceTimersByTime(ACCESS_DECISION_TTL_MS - 1);
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
     expect(hasEndpointGrantMock).toHaveBeenCalledTimes(1);
 
     // At the ceiling: gone. This is the bound that still holds when the
     // mutation happened in ANOTHER process and no invalidation reached here.
     vi.advanceTimersByTime(1);
     hasEndpointGrantMock.mockResolvedValue(false);
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(
-      false,
-    );
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(false);
     expect(hasEndpointGrantMock).toHaveBeenCalledTimes(2);
   });
 
   it("invalidation drops an entry immediately, without waiting out the TTL", async () => {
     hasEndpointGrantMock.mockResolvedValue(true);
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
     expect(__endpointAccessCacheSizeForTesting()).toBe(1);
 
     invalidateEndpointAccessCache();
 
     expect(__endpointAccessCacheSizeForTesting()).toBe(0);
     hasEndpointGrantMock.mockResolvedValue(false);
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(
-      false,
-    );
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(false);
   });
 
   it("an invalidation landing MID-FLIGHT discards the result instead of caching it", async () => {
@@ -179,7 +166,7 @@ describe("the decision cache", () => {
       }),
     );
 
-    const inFlight = isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    const inFlight = isUserAllowedOnEndpoint(USER, ENDPOINT);
 
     // The admin revokes while the queries are still outstanding.
     invalidateEndpointAccessCache();
@@ -194,9 +181,7 @@ describe("the decision cache", () => {
     expect(__endpointAccessCacheSizeForTesting()).toBe(0);
 
     hasEndpointGrantMock.mockResolvedValue(false);
-    await expect(isOAuthUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(
-      false,
-    );
+    await expect(isUserAllowedOnEndpoint(USER, ENDPOINT)).resolves.toBe(false);
     expect(hasEndpointGrantMock).toHaveBeenCalledTimes(2);
   });
 
@@ -206,20 +191,20 @@ describe("the decision cache", () => {
     // the test above.
     hasEndpointGrantMock.mockResolvedValue(true);
 
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
 
     expect(__endpointAccessCacheSizeForTesting()).toBe(1);
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
     expect(hasEndpointGrantMock).toHaveBeenCalledTimes(1);
   });
 
   it("keys on the pair — a shared user id does not leak across endpoints", async () => {
     hasEndpointGrantMock.mockResolvedValue(true);
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
+    await isUserAllowedOnEndpoint(USER, ENDPOINT);
 
     hasEndpointGrantMock.mockResolvedValue(false);
     await expect(
-      isOAuthUserAllowedOnEndpoint(USER, {
+      isUserAllowedOnEndpoint(USER, {
         uuid: "endpoint-2",
         restricted: true,
       }),
@@ -233,11 +218,11 @@ describe("the decision cache", () => {
     // key — the classic confused-deputy shape for a cache, and here that would
     // be one user's admission answering another user's request.
     hasEndpointGrantMock.mockResolvedValue(true);
-    await isOAuthUserAllowedOnEndpoint("a:b", { uuid: "c", restricted: true });
+    await isUserAllowedOnEndpoint("a:b", { uuid: "c", restricted: true });
 
     hasEndpointGrantMock.mockResolvedValue(false);
     await expect(
-      isOAuthUserAllowedOnEndpoint("a", { uuid: "b:c", restricted: true }),
+      isUserAllowedOnEndpoint("a", { uuid: "b:c", restricted: true }),
     ).resolves.toBe(false);
   });
 
@@ -245,13 +230,13 @@ describe("the decision cache", () => {
     hasEndpointGrantMock.mockResolvedValue(true);
 
     for (let i = 0; i < ACCESS_DECISION_MAX_ENTRIES; i += 1) {
-      await isOAuthUserAllowedOnEndpoint(`user-${i}`, ENDPOINT);
+      await isUserAllowedOnEndpoint(`user-${i}`, ENDPOINT);
     }
     expect(__endpointAccessCacheSizeForTesting()).toBe(
       ACCESS_DECISION_MAX_ENTRIES,
     );
 
-    await isOAuthUserAllowedOnEndpoint("one-too-many", ENDPOINT);
+    await isUserAllowedOnEndpoint("one-too-many", ENDPOINT);
 
     // Cleared, then the new decision written — so the map never exceeds the
     // ceiling and never has to be swept.
@@ -303,18 +288,6 @@ describe("the denial throttle", () => {
     // endpoint, both still get their first row.
     expect(recordAccessDenial("user-2", ENDPOINT.uuid).emit).toBe(true);
     expect(recordAccessDenial(USER, "endpoint-2").emit).toBe(true);
-  });
-});
-
-describe("the decision is one function for OAuth sign-ins and key owners", () => {
-  it("keeps the OAuth name as the same function, so one cache serves both callers", async () => {
-    expect(isOAuthUserAllowedOnEndpoint).toBe(isUserAllowedOnEndpoint);
-
-    hasEndpointGrantMock.mockResolvedValue(true);
-    await isUserAllowedOnEndpoint(USER, ENDPOINT);
-    await isOAuthUserAllowedOnEndpoint(USER, ENDPOINT);
-
-    expect(hasEndpointGrantMock).toHaveBeenCalledTimes(1);
   });
 });
 
