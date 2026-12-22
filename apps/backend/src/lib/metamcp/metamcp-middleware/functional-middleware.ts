@@ -61,58 +61,6 @@ export type ListToolsMiddleware = (
 
 export type CallToolMiddleware = (handler: CallToolHandler) => CallToolHandler;
 
-// Request transformer type (for future use)
-export type RequestTransformer<T> = (
-  request: T,
-  context: MetaMCPHandlerContext,
-) => Promise<T> | T;
-
-// Response transformer type
-export type ResponseTransformer<T> = (
-  response: T,
-  context: MetaMCPHandlerContext,
-) => Promise<T> | T;
-
-/**
- * Creates a functional middleware that can transform requests and responses
- */
-export function createFunctionalMiddleware<TRequest, TResponse>(options: {
-  transformRequest?: RequestTransformer<TRequest>;
-  transformResponse?: ResponseTransformer<TResponse>;
-}) {
-  return (
-    handler: (
-      request: TRequest,
-      context: MetaMCPHandlerContext,
-    ) => Promise<TResponse>,
-  ) => {
-    return async (
-      request: TRequest,
-      context: MetaMCPHandlerContext,
-    ): Promise<TResponse> => {
-      // Transform request if transformer provided
-      let transformedRequest = request;
-      if (options.transformRequest) {
-        transformedRequest = await Promise.resolve(
-          options.transformRequest(request, context),
-        );
-      }
-
-      // Call the original handler
-      let response = await handler(transformedRequest, context);
-
-      // Transform response if transformer provided
-      if (options.transformResponse) {
-        response = await Promise.resolve(
-          options.transformResponse(response, context),
-        );
-      }
-
-      return response;
-    };
-  };
-}
-
 /**
  * Compose multiple middleware functions together
  */

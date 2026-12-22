@@ -4,7 +4,7 @@ import {
   EndpointCreateInput,
   EndpointUpdateInput,
 } from "@repo/zod-types";
-import { and, count, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { count, desc, eq, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../index";
 import { endpointsTable, namespacesTable } from "../schema";
@@ -64,32 +64,6 @@ export class EndpointsRepository {
       .orderBy(desc(endpointsTable.created_at));
   }
 
-  // Find endpoints accessible to a specific user (public + user's own endpoints)
-  async findAllAccessibleToUser(userId: string): Promise<DatabaseEndpoint[]> {
-    return await db
-      .select({
-        uuid: endpointsTable.uuid,
-        name: endpointsTable.name,
-        description: endpointsTable.description,
-        namespace_uuid: endpointsTable.namespace_uuid,
-        enable_api_key_auth: endpointsTable.enable_api_key_auth,
-        require_scoped_api_key: endpointsTable.require_scoped_api_key,
-        enable_oauth: endpointsTable.enable_oauth,
-        restricted: endpointsTable.restricted,
-        created_at: endpointsTable.created_at,
-        updated_at: endpointsTable.updated_at,
-        user_id: endpointsTable.user_id,
-      })
-      .from(endpointsTable)
-      .where(
-        or(
-          isNull(endpointsTable.user_id), // Public endpoints
-          eq(endpointsTable.user_id, userId), // User's own endpoints
-        ),
-      )
-      .orderBy(desc(endpointsTable.created_at));
-  }
-
   // Find endpoints accessible to a specific user with namespace data (public + user's own endpoints)
   async findAllAccessibleToUserWithNamespaces(
     userId: string,
@@ -133,48 +107,6 @@ export class EndpointsRepository {
       .orderBy(desc(endpointsTable.created_at));
 
     return endpointsData;
-  }
-
-  // Find only public endpoints (no user ownership)
-  async findPublicEndpoints(): Promise<DatabaseEndpoint[]> {
-    return await db
-      .select({
-        uuid: endpointsTable.uuid,
-        name: endpointsTable.name,
-        description: endpointsTable.description,
-        namespace_uuid: endpointsTable.namespace_uuid,
-        enable_api_key_auth: endpointsTable.enable_api_key_auth,
-        require_scoped_api_key: endpointsTable.require_scoped_api_key,
-        enable_oauth: endpointsTable.enable_oauth,
-        restricted: endpointsTable.restricted,
-        created_at: endpointsTable.created_at,
-        updated_at: endpointsTable.updated_at,
-        user_id: endpointsTable.user_id,
-      })
-      .from(endpointsTable)
-      .where(isNull(endpointsTable.user_id))
-      .orderBy(desc(endpointsTable.created_at));
-  }
-
-  // Find endpoints owned by a specific user
-  async findByUserId(userId: string): Promise<DatabaseEndpoint[]> {
-    return await db
-      .select({
-        uuid: endpointsTable.uuid,
-        name: endpointsTable.name,
-        description: endpointsTable.description,
-        namespace_uuid: endpointsTable.namespace_uuid,
-        enable_api_key_auth: endpointsTable.enable_api_key_auth,
-        require_scoped_api_key: endpointsTable.require_scoped_api_key,
-        enable_oauth: endpointsTable.enable_oauth,
-        restricted: endpointsTable.restricted,
-        created_at: endpointsTable.created_at,
-        updated_at: endpointsTable.updated_at,
-        user_id: endpointsTable.user_id,
-      })
-      .from(endpointsTable)
-      .where(eq(endpointsTable.user_id, userId))
-      .orderBy(desc(endpointsTable.created_at));
   }
 
   async findAllWithNamespaces(): Promise<DatabaseEndpointWithNamespace[]> {
@@ -334,39 +266,6 @@ export class EndpointsRepository {
       );
 
     return row?.endpoints ?? 0;
-  }
-
-  // Find endpoint by name within user scope (for uniqueness checks)
-  async findByNameAndUserId(
-    name: string,
-    userId: string | null,
-  ): Promise<DatabaseEndpoint | undefined> {
-    const [endpoint] = await db
-      .select({
-        uuid: endpointsTable.uuid,
-        name: endpointsTable.name,
-        description: endpointsTable.description,
-        namespace_uuid: endpointsTable.namespace_uuid,
-        enable_api_key_auth: endpointsTable.enable_api_key_auth,
-        require_scoped_api_key: endpointsTable.require_scoped_api_key,
-        enable_oauth: endpointsTable.enable_oauth,
-        restricted: endpointsTable.restricted,
-        created_at: endpointsTable.created_at,
-        updated_at: endpointsTable.updated_at,
-        user_id: endpointsTable.user_id,
-      })
-      .from(endpointsTable)
-      .where(
-        and(
-          eq(endpointsTable.name, name),
-          userId
-            ? eq(endpointsTable.user_id, userId)
-            : isNull(endpointsTable.user_id),
-        ),
-      )
-      .limit(1);
-
-    return endpoint;
   }
 
   async deleteByUuid(uuid: string): Promise<DatabaseEndpoint | undefined> {

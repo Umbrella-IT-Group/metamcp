@@ -16,8 +16,6 @@ import {
   GATEWAY_BOOT_ID,
   GATEWAY_CAPABILITY_HASH,
   shouldRefuseRecovery,
-  shouldRefuseRecoveryForBootIdMismatch,
-  shouldRefuseRecoveryForCapabilityMismatch,
 } from "./gateway-boot-id";
 import { GATEWAY_CAPABILITIES } from "./gateway-capabilities";
 
@@ -78,44 +76,6 @@ describe("GATEWAY_CAPABILITY_HASH", () => {
       .digest("hex");
     expect(alternate).not.toBe(GATEWAY_CAPABILITY_HASH);
     expect(alternate).toMatch(SHA256_HEX_RE);
-  });
-});
-
-describe("shouldRefuseRecoveryForBootIdMismatch", () => {
-  const A = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
-  const B = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb";
-
-  it("returns true when stored boot id differs from current (cross-restart row)", () => {
-    expect(shouldRefuseRecoveryForBootIdMismatch(A, B)).toBe(true);
-  });
-
-  it("returns false when stored boot id matches current (same-process row)", () => {
-    expect(shouldRefuseRecoveryForBootIdMismatch(A, A)).toBe(false);
-  });
-
-  it("returns false when stored boot id is null (pre-PR-22 row)", () => {
-    expect(shouldRefuseRecoveryForBootIdMismatch(null, A)).toBe(false);
-  });
-});
-
-describe("shouldRefuseRecoveryForCapabilityMismatch", () => {
-  const HASH_A = "a".repeat(64);
-  const HASH_B = "b".repeat(64);
-
-  it("returns true when stored hash differs from current", () => {
-    expect(shouldRefuseRecoveryForCapabilityMismatch(HASH_A, HASH_B)).toBe(
-      true,
-    );
-  });
-
-  it("returns false when stored hash matches current", () => {
-    expect(shouldRefuseRecoveryForCapabilityMismatch(HASH_A, HASH_A)).toBe(
-      false,
-    );
-  });
-
-  it("returns false when stored hash is null (pre-PR-23 row)", () => {
-    expect(shouldRefuseRecoveryForCapabilityMismatch(null, HASH_A)).toBe(false);
   });
 });
 

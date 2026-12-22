@@ -75,11 +75,6 @@ type EndpointConfig = {
 };
 
 type EnvConfig = {
-  // Single user (legacy support)
-  defaultUserEmail?: string;
-  defaultUserPassword?: string;
-  defaultUserName: string;
-
   // Multiple users (new)
   users: UserConfig[];
 
@@ -239,12 +234,6 @@ function parseEnvConfig(): EnvConfig {
   }
 
   return {
-    // Single user (legacy - for backwards compatibility in some contexts)
-    defaultUserEmail: singleUserEmail,
-    defaultUserPassword: singleUserPassword,
-    defaultUserName:
-      nonEmpty(process.env.BOOTSTRAP_USER_NAME) ?? "Administrator",
-
     // Multiple users
     users: usersArray,
 

@@ -2,7 +2,6 @@ import { z } from "zod";
 
 // Define tool-specific status enum
 export const ToolStatusEnum = z.enum(["ACTIVE", "INACTIVE"]);
-export type ToolStatus = z.infer<typeof ToolStatusEnum>;
 
 // Tool schema
 export const ToolSchema = z.object({
@@ -56,29 +55,6 @@ export const CreateToolResponseSchema = z.object({
   error: z.string().optional(),
 });
 
-// Export types
-export type GetToolsByMcpServerUuidRequest = z.infer<
-  typeof GetToolsByMcpServerUuidRequestSchema
->;
-export type GetToolsByMcpServerUuidResponse = z.infer<
-  typeof GetToolsByMcpServerUuidResponseSchema
->;
-
-export type CreateToolRequest = z.infer<typeof CreateToolRequestSchema>;
-export type CreateToolResponse = z.infer<typeof CreateToolResponseSchema>;
-
-// Repository-specific schemas
-export const ToolCreateInputSchema = z.object({
-  name: z.string(),
-  description: z.string().nullable().optional(),
-  toolSchema: z.object({
-    type: z.literal("object"),
-    properties: z.record(z.string(), z.any()).optional(),
-    required: z.array(z.string()).optional(),
-  }),
-  mcp_server_uuid: z.string(),
-});
-
 export const ToolUpsertInputSchema = z.object({
   tools: z.array(
     z.object({
@@ -95,7 +71,6 @@ export const ToolUpsertInputSchema = z.object({
   mcpServerUuid: z.string(),
 });
 
-export type ToolCreateInput = z.infer<typeof ToolCreateInputSchema>;
 export type ToolUpsertInput = z.infer<typeof ToolUpsertInputSchema>;
 
 // Database-specific schemas (raw database results with Date objects)

@@ -38,7 +38,6 @@ type Db = Awaited<typeof import("../index")>["db"];
 
 let db: Db;
 let auditStorageRepository: (typeof import("./audit-storage.repo"))["auditStorageRepository"];
-let AUDIT_STORAGE_TABLES: (typeof import("./audit-storage.repo"))["AUDIT_STORAGE_TABLES"];
 
 describeIfDb("audit storage stats against a REAL postgres", () => {
   beforeAll(async () => {
@@ -49,9 +48,7 @@ describeIfDb("audit storage stats against a REAL postgres", () => {
     process.env.DATABASE_URL = TEST_DATABASE_URL;
 
     ({ db } = await import("../index"));
-    ({ auditStorageRepository, AUDIT_STORAGE_TABLES } = await import(
-      "./audit-storage.repo"
-    ));
+    ({ auditStorageRepository } = await import("./audit-storage.repo"));
   });
 
   afterAll(async () => {
@@ -87,7 +84,12 @@ describeIfDb("audit storage stats against a REAL postgres", () => {
   it("returns exactly one row per watched table, in a stable order", async () => {
     const rows = await auditStorageRepository.tableStats();
 
-    expect(rows.map((row) => row.table)).toEqual([...AUDIT_STORAGE_TABLES]);
+    // The tables the tripwire watches, in the order the query returns them.
+    expect(rows.map((row) => row.table)).toEqual([
+      "audit_log",
+      "gateway_events",
+      "tool_call_audit",
+    ]);
   });
 
   it("resolves every table name to a real relation with a real size", async () => {

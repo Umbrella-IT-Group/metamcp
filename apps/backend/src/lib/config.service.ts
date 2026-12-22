@@ -155,14 +155,6 @@ export const configService = {
     return config?.value ? parseInt(config.value, 10) : 5000;
   },
 
-  async setMcpToolCallReconnectWarmupTimeout(timeout: number): Promise<void> {
-    await configRepo.setConfig(
-      ConfigKeyEnum.enum.MCP_TOOL_CALL_RECONNECT_WARMUP_TIMEOUT,
-      timeout.toString(),
-      "Per-attempt hard cap (ms) for the tools/call reconnect-window warmup",
-    );
-  },
-
   async getSessionLifetime(): Promise<number | null> {
     const config = await configRepo.getConfig(
       ConfigKeyEnum.enum.SESSION_LIFETIME,

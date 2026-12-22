@@ -184,7 +184,7 @@ describeIfDb("server update and stored credentials (Postgres)", () => {
     const before = await read(seeded.uuid);
     expect(
       await refusalOf(() =>
-        repo.update({
+        repo.updateReportingChange({
           uuid: seeded.uuid,
           url: NEW_URL,
           bearerToken: "bearer-for-the-new-address",
@@ -216,7 +216,7 @@ describeIfDb("server update and stored credentials (Postgres)", () => {
 
   it("a URL change with clearBearerToken removes the bearer", async () => {
     const seeded = await seed();
-    await repo.update({
+    await repo.updateReportingChange({
       uuid: seeded.uuid,
       url: NEW_URL,
       clearBearerToken: true,

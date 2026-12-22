@@ -4,10 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   boundEnvelopeAad,
-  constantTimeEquals,
   decryptRefreshToken,
   encryptRefreshToken,
-  envelopeKekId,
   envelopeVersion,
 } from "./crypto";
 
@@ -59,18 +57,6 @@ describe("m365 refresh-token envelope crypto", () => {
   it("requires a 32-byte KEK and a dot-free kek_id", () => {
     expect(() => encryptRefreshToken("x", randomBytes(16), "k1")).toThrow();
     expect(() => encryptRefreshToken("x", KEK, "k.1")).toThrow();
-  });
-
-  it("exposes the envelope kek_id for rotation-aware lookup", () => {
-    const envelope = encryptRefreshToken("x", KEK, "rotation-2027");
-    expect(envelopeKekId(envelope)).toBe("rotation-2027");
-  });
-
-  it("compares strings in constant time semantics (equality + length)", () => {
-    expect(constantTimeEquals("abc", "abc")).toBe(true);
-    expect(constantTimeEquals("abc", "abd")).toBe(false);
-    expect(constantTimeEquals("abc", "abcd")).toBe(false);
-    expect(constantTimeEquals("", "")).toBe(true);
   });
 });
 
@@ -191,15 +177,14 @@ describe("m365 refresh-token envelope crypto, v2 (bound context)", () => {
     );
   });
 
-  it("reads the version and kek_id from both envelope versions and rejects others", () => {
+  it("reads the version from both envelope versions and rejects others", () => {
     const v1 = encryptRefreshToken("x", KEK, "ka");
     const v2 = encryptRefreshToken("x", KEK, "kb", CTX_A);
     expect(envelopeVersion(v1)).toBe("v1");
     expect(envelopeVersion(v2)).toBe("v2");
-    expect(envelopeKekId(v1)).toBe("ka");
-    expect(envelopeKekId(v2)).toBe("kb");
+    expect(v1.startsWith("v1.ka.")).toBe(true);
+    expect(v2.startsWith("v2.kb.")).toBe(true);
     expect(() => envelopeVersion("v3.k1.a.b.c")).toThrow();
-    expect(() => envelopeKekId("v3.k1.a.b.c")).toThrow();
     expect(() => envelopeVersion("v1.k1.a.b")).toThrow();
   });
 

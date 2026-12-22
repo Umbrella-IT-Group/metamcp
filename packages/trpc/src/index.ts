@@ -5,8 +5,6 @@ export {
   requireAdmin,
   publicProcedure,
   router,
-  baseProcedure,
-  createTRPCRouter,
   auditActor,
   setTrpcAuditSink,
   ADMIN_PLANE_FORBIDDEN_MESSAGE,
@@ -19,11 +17,9 @@ export {
   ADMIN_PLANE_SYNC_PROCEDURES,
   adminPlaneOrigin,
   adminPlaneScopeOf,
-  assertAdminPlaneProcedureAllowed,
   CHANGE_CONTEXT_REFUSALS,
   CHANGE_REASON_MAX_LENGTH,
   CHANGE_RUN_ID_MAX_LENGTH,
-  changeContextForCall,
   changeContextOf,
   serverDetailLevelOf,
 } from "./trpc";
@@ -40,7 +36,7 @@ export type {
 } from "./trpc";
 
 // Export router creators
-export { createAppRouter, createFrontendRouter } from "./router";
+export { createAppRouter } from "./router";
 export { createMcpServersRouter } from "./routers/frontend";
 // Additional router-creator exports so backend RBAC tests can drive the real
 // routers (with a mocked implementations stub) through a real tRPC caller —
@@ -60,6 +56,3 @@ export {
   createOAuthTokensRouter,
   createUsersRouter,
 } from "./routers/frontend";
-
-// Export all zod types for convenience
-export * from "@repo/zod-types";

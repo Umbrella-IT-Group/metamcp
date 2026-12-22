@@ -27,7 +27,6 @@ import {
  */
 export interface FilterToolsConfig {
   cacheEnabled?: boolean;
-  cacheTTL?: number; // milliseconds
   customErrorMessage?: (toolName: string, reason: string) => string;
   /**
    * Judge tools against INACTIVE mounts as well as ACTIVE ones. Only the admin

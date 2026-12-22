@@ -57,6 +57,11 @@ let endpoints: Endpoints;
 let gate: Gate;
 let invariant: Invariant;
 
+/** The namespace write, returning the row it wrote. */
+const updateNamespace = async (
+  ...args: Parameters<Namespaces["updateReportingPrevious"]>
+) => (await namespaces.updateReportingPrevious(...args)).namespace;
+
 const OWNER_A = "itest-own-a";
 const OWNER_B = "itest-own-b";
 
@@ -322,7 +327,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     const ns = await namespace(OWNER_A, [s.uuid]);
 
     const refusal = await refusalOf(() =>
-      namespaces.update(
+      updateNamespace(
         { uuid: ns.uuid, name: ns.name, user_id: null },
         "person",
       ),
@@ -338,7 +343,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     const ns = await namespace(OWNER_A);
 
     const refusal = await refusalOf(() =>
-      namespaces.update(
+      updateNamespace(
         {
           uuid: ns.uuid,
           name: ns.name,
@@ -357,7 +362,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     const s = await server();
     const ns = await namespace(OWNER_A, [s.uuid]);
 
-    const updated = await namespaces.update(
+    const updated = await updateNamespace(
       { uuid: ns.uuid, name: ns.name, user_id: null },
       "person",
     );
@@ -370,7 +375,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     await endpoint(ns.uuid, null);
 
     const refusal = await refusalOf(() =>
-      namespaces.update(
+      updateNamespace(
         { uuid: ns.uuid, name: ns.name, user_id: OWNER_A },
         "person",
       ),
@@ -384,7 +389,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     const ns = await namespace(null);
     await endpoint(ns.uuid, OWNER_A);
 
-    const updated = await namespaces.update(
+    const updated = await updateNamespace(
       { uuid: ns.uuid, name: ns.name, user_id: OWNER_A },
       "person",
     );
@@ -397,7 +402,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     const ns = await namespace(null);
     await mountUnjudged(ns.uuid, s.uuid);
 
-    const renamed = await namespaces.update(
+    const renamed = await updateNamespace(
       { uuid: ns.uuid, name: "renamed-ns" },
       "person",
     );
@@ -408,7 +413,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
   it("an owner the request does not carry stays the locked row's owner", async () => {
     const ns = await namespace(OWNER_A);
 
-    const updated = await namespaces.update(
+    const updated = await updateNamespace(
       { uuid: ns.uuid, name: "renamed-ns", callerUserId: OWNER_A },
       "person",
     );
@@ -421,7 +426,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     const shared = await namespace(null);
 
     const refusal = await refusalOf(() =>
-      namespaces.update(
+      updateNamespace(
         { uuid: theirs.uuid, name: "mine-now", callerUserId: OWNER_B },
         "person",
       ),
@@ -431,7 +436,7 @@ describeIfDb("a namespace's owner change (Postgres)", () => {
     );
     expect((await namespaceRow(theirs.uuid)).name).toBe(theirs.name);
 
-    const updated = await namespaces.update(
+    const updated = await updateNamespace(
       { uuid: shared.uuid, name: "shared-renamed", callerUserId: OWNER_B },
       "person",
     );
@@ -487,7 +492,7 @@ describeIfDb(
       const ns = await namespace(null, [keep.uuid]);
 
       const forPublic = await refusalOf(() =>
-        namespaces.update(
+        updateNamespace(
           {
             uuid: ns.uuid,
             name: ns.name,
@@ -499,7 +504,7 @@ describeIfDb(
       );
       const privateNs = await namespace(OWNER_A);
       const notYours = await refusalOf(() =>
-        namespaces.update(
+        updateNamespace(
           {
             uuid: privateNs.uuid,
             name: privateNs.name,
@@ -522,7 +527,7 @@ describeIfDb(
       const publicNs = await namespace(null);
       const privateNs = await namespace(OWNER_A);
 
-      await namespaces.update(
+      await updateNamespace(
         {
           uuid: publicNs.uuid,
           name: publicNs.name,
@@ -531,7 +536,7 @@ describeIfDb(
         },
         "person",
       );
-      await namespaces.update(
+      await updateNamespace(
         {
           uuid: privateNs.uuid,
           name: privateNs.name,
@@ -617,7 +622,7 @@ describeIfDb(
         (tx) =>
           servers.updateReportingChange({ uuid: s.uuid, user_id: OWNER_A }, tx),
         () =>
-          namespaces.update(
+          updateNamespace(
             { uuid: ns.uuid, name: ns.name, user_id: null },
             "person",
           ),
@@ -635,7 +640,7 @@ describeIfDb(
 
       await secondIsRefusedAfterFirstCommits(
         (tx) =>
-          namespaces.update(
+          updateNamespace(
             { uuid: ns.uuid, name: ns.name, user_id: null },
             "person",
             tx,
@@ -656,7 +661,7 @@ describeIfDb(
         (tx) =>
           servers.updateReportingChange({ uuid: s.uuid, user_id: OWNER_A }, tx),
         () =>
-          namespaces.update(
+          updateNamespace(
             { uuid: ns.uuid, name: ns.name, mcpServerUuids: [s.uuid] },
             "person",
           ),
@@ -673,7 +678,7 @@ describeIfDb(
 
       await secondIsRefusedAfterFirstCommits(
         (tx) =>
-          namespaces.update(
+          updateNamespace(
             { uuid: ns.uuid, name: ns.name, mcpServerUuids: [s.uuid] },
             "person",
             tx,
@@ -699,7 +704,7 @@ describeIfDb(
           await endpoints.create(endpointInput(ns.uuid, null), tx);
         },
         () =>
-          namespaces.update(
+          updateNamespace(
             { uuid: ns.uuid, name: ns.name, user_id: OWNER_A },
             "person",
           ),
@@ -714,7 +719,7 @@ describeIfDb(
 
       await secondIsRefusedAfterFirstCommits(
         (tx) =>
-          namespaces.update(
+          updateNamespace(
             { uuid: ns.uuid, name: ns.name, user_id: OWNER_A },
             "person",
             tx,
@@ -755,7 +760,7 @@ describeIfDb(
             .where(eq(schema.endpointsTable.uuid, ep.uuid));
         },
         () =>
-          namespaces.update(
+          updateNamespace(
             { uuid: to.uuid, name: to.name, user_id: OWNER_A },
             "person",
           ),

@@ -687,10 +687,6 @@ class RateLimiter {
     return false;
   }
 
-  reset(identifier: string): void {
-    this.attempts.delete(identifier);
-  }
-
   clear(): void {
     this.attempts.clear();
   }

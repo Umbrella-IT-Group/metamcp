@@ -155,17 +155,6 @@ export const GetGatewayEventsResponseSchema = z.object({
   serverNames: z.array(z.string()),
 });
 
-export type MetaMcpLogCategory = z.infer<typeof MetaMcpLogCategorySchema>;
 export type MetaMcpLogEntry = z.infer<typeof MetaMcpLogEntrySchema>;
-export type GetLogsRequest = z.infer<typeof GetLogsRequestSchema>;
-export type GetLogsResponse = z.infer<typeof GetLogsResponseSchema>;
-export type GatewayEventCategory = z.infer<typeof GatewayEventCategorySchema>;
-export type GatewayEventLevel = z.infer<typeof GatewayEventLevelSchema>;
 export type GatewayEvent = z.infer<typeof GatewayEventSchema>;
 export type GatewayEventCursor = z.infer<typeof GatewayEventCursorSchema>;
-export type GetGatewayEventsRequest = z.infer<
-  typeof GetGatewayEventsRequestSchema
->;
-export type GetGatewayEventsResponse = z.infer<
-  typeof GetGatewayEventsResponseSchema
->;

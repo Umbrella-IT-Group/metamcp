@@ -50,12 +50,6 @@ export interface M365BrokerConfig {
   scopes: string;
   /** Public gateway base URL (existing `APP_URL`), no trailing slash. */
   appUrl: string;
-  /**
-   * MCP server names whose backend requests get per-user Graph token
-   * injection. Comma-separated via `M365_INJECTED_SERVER_NAMES`;
-   * defaults to `m365` (the delegated destination server registration).
-   */
-  injectedServerNames: Set<string>;
 }
 
 /** Read env fresh each call — config.service-style caching is overkill
@@ -125,7 +119,6 @@ export function getM365BrokerConfig(): M365BrokerConfig {
     kekId: process.env.M365_KEK_ID || "k1",
     scopes: process.env.M365_SCOPES || DEFAULT_M365_SCOPES,
     appUrl,
-    injectedServerNames: getInjectedServerNames(),
   };
 }
 

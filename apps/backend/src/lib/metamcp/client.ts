@@ -210,13 +210,6 @@ export interface ConnectedClient {
   client: Client;
   cleanup: () => Promise<void>;
   /**
-   * Fired when the SDK transport reports an async drop (`onclose` or
-   * `onerror`) that we did NOT initiate via `cleanup()`. The pool layer
-   * wires this to `invalidateServerConnection` to detect watchtower-driven
-   * container restarts BEFORE the next request hits the dead pool entry.
-   */
-  onTransportDrop?: TransportDropCallback;
-  /**
    * Take no new request on this connection, and resolve when the last call
    * running on it has ended. Undefined when none is running. The pool calls
    * it once, when it gives the connection up; `cleanup` is still what closes.
@@ -807,15 +800,6 @@ export const connectMetaMcpClient = async (
           await terminateBackendSession(capturedTransport, serverParams);
           await capturedTransport.close();
           await capturedClient.close();
-        },
-        onTransportDrop: (reason, dropError) => {
-          logger.warn(
-            `Transport drop detected for server ${serverParams.name} (${serverParams.uuid}): reason=${reason}`,
-            dropError,
-          );
-          if (onTransportDrop) {
-            onTransportDrop(reason, dropError);
-          }
         },
         listChangedSubscribers,
       };

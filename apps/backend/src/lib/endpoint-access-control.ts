@@ -276,12 +276,6 @@ export async function isUserAllowedOnEndpoint(
 }
 
 /**
- * The name this decision had while it governed OAuth sign-ins only. Kept as an
- * alias so the OAuth call sites and their tests keep reading as they did.
- */
-export const isOAuthUserAllowedOnEndpoint = isUserAllowedOnEndpoint;
-
-/**
  * How long one reported denial suppresses the next report for the same
  * (principal, endpoint) pair. The principal is a user id for an OAuth caller
  * and `key:<key uuid>` for an API key, so a key is throttled on its own and a
