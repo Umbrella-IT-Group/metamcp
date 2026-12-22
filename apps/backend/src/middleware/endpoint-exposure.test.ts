@@ -638,33 +638,55 @@ afterAll(async () => {
   await new Promise<void>((resolve) => gateway.close(() => resolve()));
 });
 
+const KEYS: Record<string, Record<string, unknown>> = {
+  [API_KEY]: { valid: true, user_id: "user-1", key_uuid: "key-1" },
+  sk_mt_scoped_elsewhere: {
+    valid: true,
+    user_id: "user-1",
+    key_uuid: "key-2",
+    endpoint_uuid: "99999999-9999-4999-8999-999999999999",
+  },
+  sk_mt_locked_out: { valid: true, user_id: "user-locked", key_uuid: "key-3" },
+  sk_mt_admin_plane: { valid: false, admin_plane: true, key_uuid: "key-4" },
+  sk_mt_wrong_address: { valid: false, ip_denied: true, key_uuid: "key-5" },
+};
+
+const TOKEN_USERS: Record<string, string> = {
+  [LIVE_TOKEN]: "user-1",
+  [EXPIRED_TOKEN]: "user-1",
+  mcp_token_locked_out: "user-locked",
+  mcp_token_no_group: "user-no-group",
+};
+
 /** The healthy database the HTTP suites start from. */
 function seedDatabase(): void {
   __resetEndpointAccessCacheForTesting();
   findByNameMock.mockImplementation(
     async (name: string) => REAL_ENDPOINTS[name],
   );
-  validateApiKeyMock.mockImplementation(async (key: string) =>
-    key === API_KEY
-      ? { valid: true, user_id: "user-1", key_uuid: "key-1" }
-      : { valid: false },
+  validateApiKeyMock.mockImplementation(
+    async (key: string) => KEYS[key] ?? { valid: false },
   );
   getAccessTokenMock.mockImplementation(async (token: string) =>
-    token === LIVE_TOKEN || token === EXPIRED_TOKEN
+    TOKEN_USERS[token]
       ? {
-          user_id: "user-1",
+          user_id: TOKEN_USERS[token],
           client_id: "client-1",
           family_id: "family-1",
           scope: "mcp",
           expires_at: new Date(
-            Date.now() + (token === LIVE_TOKEN ? HOUR_MS : -HOUR_MS),
+            Date.now() + (token === EXPIRED_TOKEN ? -HOUR_MS : HOUR_MS),
           ),
         }
       : null,
   );
-  isDisabledMock.mockResolvedValue(false);
+  isDisabledMock.mockImplementation(
+    async (userId: string) => userId === "user-locked",
+  );
   findRoleByIdMock.mockResolvedValue("member");
-  hasEndpointGrantMock.mockResolvedValue(true);
+  hasEndpointGrantMock.mockImplementation(
+    async (userId: string) => userId !== "user-no-group",
+  );
 }
 
 describe("over HTTP: a fault of ours is never answered as a bad credential", () => {
@@ -779,6 +801,179 @@ describe("over HTTP: a fault of ours is never answered as a bad credential", () 
       expect(
         (await call(endpoint, bearer("mcp_token_made_up"), address)).status,
       ).toBe(401);
+    },
+  );
+});
+
+describe("over HTTP: one address, many callers", () => {
+  beforeEach(seedDatabase);
+
+  const MADE_UP_KEY = { "x-api-key": "sk_mt_made_up" };
+  const REAL_NAMES = Object.keys(REAL_ENDPOINTS);
+
+  /** An answer as a caller can compare it, without its clock readings. */
+  const asSeen = (answer: Awaited<ReturnType<typeof call>>) => {
+    const { timestamp: _timestamp, ...body } = answer.body;
+    // `etag` is a hash of the body, so it follows the timestamp.
+    const { date: _date, etag: _etag, ...headers } = answer.headers;
+    return { status: answer.status, headers, body };
+  };
+
+  /** An address that has just walked 20 names, each answered as below the limit. */
+  async function addressOverLimit(): Promise<string> {
+    const address = `198.51.100.${(ipCounter += 1)}`;
+    for (let i = 0; i < 20; i += 1) {
+      const answer = await call(`guess-${i}`, MADE_UP_KEY, address);
+      expect(answer.status).toBe(401);
+    }
+    findByNameMock.mockClear();
+    return address;
+  }
+
+  it("a client retrying one dead address costs its neighbours nothing", async () => {
+    const address = `198.51.100.${(ipCounter += 1)}`;
+    for (let i = 0; i < 60; i += 1) {
+      const retry = await call("removed", { "x-api-key": API_KEY }, address);
+      expect(retry.status).toBe(401);
+      expect(retry.headers).toHaveProperty("www-authenticate");
+    }
+
+    // A neighbour with a credential, and one about to sign in.
+    const signedIn = await call("real-oauth", bearer(LIVE_TOKEN), address);
+    expect(signedIn.status).toBe(200);
+    const newcomer = await call("real-oauth", {}, address);
+    expect(newcomer.status).toBe(401);
+    expect(newcomer.headers).toHaveProperty("www-authenticate");
+  });
+
+  it("a walk over different names is still refused after the twentieth", async () => {
+    const address = await addressOverLimit();
+
+    const refused = await call("guess-20", MADE_UP_KEY, address);
+    expect(refused.status).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("300");
+    expect(refused.body).toEqual({
+      error: "too_many_requests",
+      error_description:
+        "Too many failed authentication attempts. Please try again later.",
+      timestamp: expect.any(String),
+    });
+    // Another address is not affected.
+    expect((await call("guess-20", MADE_UP_KEY)).status).toBe(401);
+  });
+
+  it.each([
+    [
+      "live token",
+      bearer(LIVE_TOKEN),
+      ["real-oauth", "real-both", "real-restricted"],
+    ],
+    [
+      "live key",
+      { "x-api-key": API_KEY },
+      ["real-key", "real-both", "real-restricted"],
+    ],
+    ["live key as a bearer", bearer(API_KEY), ["real-key", "real-both"]],
+  ])(
+    "past the limit a %s is served as always",
+    async (_name, headers, names) => {
+      const address = await addressOverLimit();
+      for (const name of names) {
+        const answer = await call(name, headers, address);
+        expect(answer.status).toBe(200);
+        expect(answer.body).toEqual({ served: true });
+      }
+    },
+  );
+
+  it("past the limit an expired token gets its renewing 401, on any name", async () => {
+    const belowLimit = asSeen(await call("real-oauth", bearer(EXPIRED_TOKEN)));
+    expect(belowLimit.status).toBe(401);
+    const address = await addressOverLimit();
+
+    for (const name of [...REAL_NAMES, "invented"]) {
+      const answer = await call(name, bearer(EXPIRED_TOKEN), address);
+      expect(asSeen(answer)).toEqual(belowLimit);
+    }
+    expect(findByNameMock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["no credential", {}],
+    ["a made-up key", MADE_UP_KEY],
+    ["a made-up key as a bearer", bearer("sk_mt_made_up")],
+    ["a made-up token", bearer("mcp_token_made_up")],
+    ["an admin-plane key", bearer("sk_mt_admin_plane")],
+    ["a key refused for its address", bearer("sk_mt_wrong_address")],
+  ])(
+    "past the limit %s never gets the name looked at",
+    async (_name, headers) => {
+      const address = await addressOverLimit();
+      const invented = asSeen(await call("invented", headers, address));
+      expect(invented.status).toBe(429);
+
+      for (const name of REAL_NAMES) {
+        expect(asSeen(await call(name, headers, address))).toEqual(invented);
+      }
+      expect(findByNameMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<[string, Record<string, string>, string[]]>([
+    [
+      "key of another endpoint",
+      bearer("sk_mt_scoped_elsewhere"),
+      ["real-key", "real-both"],
+    ],
+    [
+      "locked-out owner's key",
+      bearer("sk_mt_locked_out"),
+      ["real-key", "real-both"],
+    ],
+    [
+      "locked-out user's token",
+      bearer("mcp_token_locked_out"),
+      ["real-oauth", "real-both"],
+    ],
+    [
+      "user outside the group",
+      bearer("mcp_token_no_group"),
+      ["real-restricted"],
+    ],
+    ["key where only sign-in works", bearer(API_KEY), ["real-oauth"]],
+    ["token where only keys work", bearer(LIVE_TOKEN), ["real-key"]],
+  ])(
+    "past the limit a %s is refused like an unknown name",
+    async (_name, headers, names) => {
+      const address = await addressOverLimit();
+      const invented = asSeen(await call("invented", headers, address));
+      expect(invented.status).toBe(429);
+
+      for (const name of names) {
+        // Below the limit the refusal is the specific one, so the case is real.
+        expect([401, 403]).toContain((await call(name, headers)).status);
+        expect(asSeen(await call(name, headers, address))).toEqual(invented);
+      }
+    },
+  );
+
+  it.each([
+    ["token", getAccessTokenMock, "Failed to lookup endpoint"],
+    ["account", isDisabledMock, "Failed to validate authentication"],
+  ])(
+    "past the limit a failed %s read is a 500, logged once",
+    async (_name, failingRead, message) => {
+      const address = await addressOverLimit();
+      failingRead.mockRejectedValue(new Error("timeout expired"));
+
+      const answer = await call("real-oauth", bearer(LIVE_TOKEN), address);
+
+      expect(answer.status).toBe(500);
+      expect(answer.body).toMatchObject({
+        error: "Internal server error",
+        message,
+      });
+      expect(loggerMock.error).toHaveBeenCalledTimes(1);
     },
   );
 });

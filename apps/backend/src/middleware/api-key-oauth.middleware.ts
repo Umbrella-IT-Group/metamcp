@@ -128,6 +128,8 @@ async function validateOAuthToken(token: string): Promise<{
   client_id?: string;
   family_id?: string;
   scopes?: string[];
+  /** The row exists and only its time is up: the client can renew it. */
+  expired?: boolean;
   error?: string;
 }> {
   // Check if this is our MCP OAuth token format
@@ -139,7 +141,7 @@ async function validateOAuthToken(token: string): Promise<{
     }
 
     if (Date.now() > tokenData.expires_at.getTime()) {
-      return { valid: false, error: "Token is not active" };
+      return { valid: false, expired: true, error: "Token is not active" };
     }
 
     return {
@@ -206,6 +208,37 @@ function extractAuthToken(req: express.Request): {
   }
 
   return { source: "none", isOAuthLikeToken: false };
+}
+
+/**
+ * What the presented credential is on its own, with no endpoint in the
+ * question: `live`, `expired` (a token whose client only has to renew it) or
+ * `none` (nothing presented, or nothing this gateway accepts).
+ *
+ * For `lookup-endpoint-middleware`, which has to know this before it may look
+ * at the endpoint name. It admits nobody: `live` says nothing about which
+ * endpoints the credential opens, and `authenticateApiKey` still decides.
+ *
+ * The key's IP policy is evaluated, so a key refused for its address counts as
+ * `none` and is not stamped as used. No endpoint is known yet, so an audit row
+ * the policy writes from here names none.
+ */
+export async function identifyCredential(
+  req: express.Request,
+): Promise<"live" | "expired" | "none"> {
+  const { token } = extractAuthToken(req);
+  if (!token) return "none";
+
+  const oauthResult = await validateOAuthToken(token);
+  if (oauthResult.valid) return "live";
+  if (oauthResult.expired) return "expired";
+
+  const apiKeyResult = await apiKeysRepository.validateApiKey(token, {
+    clientIp: resolveClientIp(req.headers),
+    surface: "data_plane",
+    audit: auditRequestContext(req),
+  });
+  return apiKeyResult?.valid ? "live" : "none";
 }
 
 /**
