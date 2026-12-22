@@ -68,10 +68,17 @@ vi.mock("./tool-execution", () => ({
   },
 }));
 
-vi.mock("./handlers", () => ({ createMiddlewareEnabledHandlers: vi.fn() }));
-vi.mock("./schema-generator", () => ({ generateOpenApiSchema: vi.fn() }));
+vi.mock("./handlers", () => ({
+  createMiddlewareEnabledHandlers: () => ({
+    handlerContext: {},
+    listToolsWithMiddleware: async () => ({ tools: [] }),
+  }),
+}));
+vi.mock("./schema-generator", () => ({
+  generateOpenApiSchema: async () => ({ openapi: "3.1.0" }),
+}));
 vi.mock("../../../lib/metamcp/metamcp-server-pool", () => ({
-  metaMcpServerPool: {},
+  metaMcpServerPool: { getOpenApiServer: async () => ({}) },
 }));
 
 import openApiRouter from "./routes";
@@ -88,6 +95,9 @@ const post = (headers: Record<string, string> = {}) =>
 
 const get = (headers: Record<string, string> = {}) =>
   fetch(toolUrl, { headers });
+
+const head = (url: string, headers: Record<string, string> = {}) =>
+  fetch(url, { method: "HEAD", headers });
 
 beforeAll(async () => {
   const app = express();
@@ -117,6 +127,24 @@ describe("OpenAPI bridge tool execution routes", () => {
   it("GET reaches tool execution with no arguments", async () => {
     expect((await get()).status).toBe(200);
     expect(executed).toEqual([{ endpointName: "bridge", args: {} }]);
+  });
+
+  it("HEAD is refused with the methods allowed and runs nothing", async () => {
+    const response = await head(toolUrl);
+    expect(response.status).toBe(405);
+    expect(response.headers.get("allow")).toBe("GET, POST");
+    expect(executed).toEqual([]);
+  });
+
+  it("HEAD without credentials gets the authentication answer", async () => {
+    expect((await head(toolUrl, { "x-test-refuse": "1" })).status).toBe(401);
+    expect(executed).toEqual([]);
+  });
+
+  it("HEAD on the schema answers as its GET does", async () => {
+    const url = toolUrl.replace("writer__write", "openapi.json");
+    expect((await fetch(url)).status).toBe(200);
+    expect((await head(url)).status).toBe(200);
   });
 
   it("a request authentication refuses never reaches tool execution", async () => {

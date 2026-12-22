@@ -82,6 +82,18 @@ openApiRouter.post(
   },
 );
 
+// Express answers HEAD with the GET handler, which would run the tool: a link
+// checker or an uptime probe must not be able to change data. Declared before
+// the GET route, and after openapi.json so HEAD there still answers.
+openApiRouter.head(
+  "/:endpoint_name/api/:tool_name",
+  lookupEndpoint,
+  authenticateApiKey,
+  (_req, res) => {
+    res.status(405).set("Allow", "GET, POST").end();
+  },
+);
+
 // Tool execution endpoint for GET requests (for tools with no parameters)
 openApiRouter.get(
   "/:endpoint_name/api/:tool_name",
