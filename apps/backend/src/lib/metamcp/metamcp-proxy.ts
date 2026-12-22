@@ -1412,7 +1412,7 @@ export const createServer = async (
         // it, and no invalidation when that client was already retired by
         // another recovery (session-recovery.ts). Parallel calls on a stale
         // client used to each invalidate the server, retiring the replacement a
-        // sibling had just built and cutting calls already running on it.
+        // sibling had just built.
         const failedClient = clientForTool;
         const routedServerUuid = serverUuid;
         let freshSession: ConnectedClient | undefined;

@@ -40,9 +40,8 @@ run_migrations() {
     # Check if migrations need to be run
     if [ -d "drizzle" ] && [ "$(ls -A drizzle/*.sql 2>/dev/null)" ]; then
         echo "Found migration files, running migrations..."
-        # The config is drizzle.config.ts, compiled when the image was built
-        # (the Dockerfile says why). It reads DATABASE_URL from the environment.
-        if node_modules/.bin/drizzle-kit migrate --config=dist/drizzle.config.cjs; then
+        # Reads DATABASE_URL and prints why when it fails (src/db/migrate.ts).
+        if node dist/migrate.js; then
             echo "Migrations completed successfully!"
         else
             echo "❌ Migration failed! Exiting..."

@@ -1,6 +1,6 @@
 /**
- * Which connection string the RUNNING gateway dials, as opposed to the one
- * `drizzle-kit migrate` dials.
+ * Which connection string the RUNNING gateway dials, as opposed to the one the
+ * migrations (./migrate.ts) dial.
  *
  * WHY THE TWO ARE DIFFERENT AT ALL. On the stock compose stack they are the
  * same string, and it belongs to the `postgres:16-alpine` bootstrap role — a

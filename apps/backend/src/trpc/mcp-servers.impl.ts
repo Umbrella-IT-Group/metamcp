@@ -719,7 +719,8 @@ export const mcpServersImplementations = {
 
       // A changed URL, type, bearer or headers: retire every pooled
       // connection still built from the old values (active and idle, all
-      // sessions), as `reconnect` does, before this returns. Without it a
+      // sessions), as `reconnect` does, before this returns. One with calls
+      // running on it takes no new call and closes after the last one ends. Without it a
       // live connection keeps presenting a cleared or replaced credential, or
       // keeps talking to the old address, until it happens to be recycled.
       // An edit that changes none of these (the sync's routine re-save)

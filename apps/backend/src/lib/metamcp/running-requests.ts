@@ -22,6 +22,14 @@ const sending = new AsyncLocalStorage<RunningRequest>();
 const housekeeping = new WeakSet<object>();
 
 /**
+ * How long a connection that was given up stays open after a call on it was
+ * stopped by its caller or timed out. The SDK sends the tool server a cancel
+ * at that same moment. If the session ended first,
+ * the tool would run on although its caller was told it had stopped.
+ */
+export const CANCEL_GRACE_MS = 1000;
+
+/**
  * Options for a request the gateway makes for itself (a health ping, the tool
  * sweep). It never keeps a connection open: no caller waits for its answer.
  */
@@ -45,6 +53,8 @@ export class RunningRequests {
   /** Each running request, with what tells its caller that it is lost. */
   private readonly running = new Map<RunningRequest, () => void>();
   private givenUp = false;
+  /** Until when a cancel may still be on its way. */
+  private cancelsUntil = 0;
   private lastEnded = () => {};
 
   /** Whether the connection was given up and only ends its calls. */
@@ -87,7 +97,17 @@ export class RunningRequests {
         });
         void sending
           .run(entry, () => send(...args))
-          .then(resolve, reject)
+          .then(resolve, (error) => {
+            const options = args[2] as RequestOptions | undefined;
+            if (
+              options?.signal?.aborted ||
+              (error instanceof McpError &&
+                error.code === (ErrorCode.RequestTimeout as number))
+            ) {
+              this.cancelsUntil = Date.now() + CANCEL_GRACE_MS;
+            }
+            reject(error);
+          })
           .finally(() => this.settle(entry));
       });
     };
@@ -120,9 +140,10 @@ export class RunningRequests {
   }
 
   private settle(request: RunningRequest): void {
-    if (this.running.delete(request) && this.running.size === 0) {
-      this.lastEnded();
-    }
+    if (!this.running.delete(request) || this.running.size > 0) return;
+    const wait = this.cancelsUntil - Date.now();
+    if (wait > 0) setTimeout(() => this.lastEnded(), wait).unref();
+    else this.lastEnded();
   }
 }
 

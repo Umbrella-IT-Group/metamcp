@@ -15,14 +15,14 @@
     "lint:fix": "eslint . --fix",
     "check-types": "tsc --noEmit",
     "test": "vitest run",
-    "test:integration": "vitest run --no-file-parallelism --testTimeout=90000 --hookTimeout=180000 src/db/repositories/api-key-admin-plane-scope.integration.test.ts src/db/repositories/api-key-admin-plane.integration.test.ts src/db/repositories/api-key-ip-allowlist.integration.test.ts src/trpc/admin-plane-scope.integration.test.ts src/trpc/admin-write.integration.test.ts src/trpc/api-key-mint.integration.test.ts src/db/repositories/endpoint-presentation-migration.integration.test.ts src/db/repositories/oauth-user-lock.integration.test.ts src/db/repositories/oauth-refresh-token-family.integration.test.ts src/db/repositories/client-retention.integration.test.ts src/db/repositories/dcr-pending-count.integration.test.ts src/db/repositories/oauth-client-approval-migration.integration.test.ts src/routers/oauth/dcr-approval.integration.test.ts src/db/repositories/oauth-code-replay.integration.test.ts src/db/repositories/oauth-cimd.integration.test.ts src/routers/oauth/cimd.integration.test.ts src/db/repositories/m365-tokens.cas.integration.test.ts src/routers/m365.enrollment.integration.test.ts src/auth.disabled-session.integration.test.ts src/trpc/key-owner-groups.integration.test.ts src/db/repositories/access-groups.integration.test.ts src/db/repositories/access-queries.integration.test.ts src/db/repositories/namespace-tool-policy.integration.test.ts src/db/repositories/mcp-servers.credential-retention.integration.test.ts src/db/repositories/ownership-invariant.integration.test.ts src/trpc/admin-plane-rails.integration.test.ts src/trpc/admin-plane-key-powers.integration.test.ts src/trpc/admin-plane-reply-shape.integration.test.ts src/trpc/topology-removal.integration.test.ts src/db/repositories/oauth-consent-single-use.integration.test.ts src/db/repositories/users.repo.admin-converge.integration.test.ts src/lib/bootstrap.accounts.integration.test.ts src/trpc/advisory-regressions.integration.test.ts",
+    "test:integration": "vitest run --no-file-parallelism --testTimeout=90000 --hookTimeout=180000 src/db/migrate.integration.test.ts src/db/repositories/api-key-admin-plane-scope.integration.test.ts src/db/repositories/api-key-admin-plane.integration.test.ts src/db/repositories/api-key-ip-allowlist.integration.test.ts src/trpc/admin-plane-scope.integration.test.ts src/trpc/admin-write.integration.test.ts src/trpc/api-key-mint.integration.test.ts src/db/repositories/endpoint-presentation-migration.integration.test.ts src/db/repositories/oauth-user-lock.integration.test.ts src/db/repositories/oauth-refresh-token-family.integration.test.ts src/db/repositories/client-retention.integration.test.ts src/db/repositories/dcr-pending-count.integration.test.ts src/db/repositories/oauth-client-approval-migration.integration.test.ts src/routers/oauth/dcr-approval.integration.test.ts src/db/repositories/oauth-code-replay.integration.test.ts src/db/repositories/oauth-cimd.integration.test.ts src/routers/oauth/cimd.integration.test.ts src/db/repositories/m365-tokens.cas.integration.test.ts src/routers/m365.enrollment.integration.test.ts src/auth.disabled-session.integration.test.ts src/trpc/key-owner-groups.integration.test.ts src/db/repositories/access-groups.integration.test.ts src/db/repositories/access-queries.integration.test.ts src/db/repositories/namespace-tool-policy.integration.test.ts src/db/repositories/mcp-servers.credential-retention.integration.test.ts src/db/repositories/ownership-invariant.integration.test.ts src/trpc/admin-plane-rails.integration.test.ts src/trpc/admin-plane-key-powers.integration.test.ts src/trpc/admin-plane-reply-shape.integration.test.ts src/trpc/topology-removal.integration.test.ts src/db/repositories/oauth-consent-single-use.integration.test.ts src/db/repositories/users.repo.admin-converge.integration.test.ts src/lib/bootstrap.accounts.integration.test.ts src/trpc/advisory-regressions.integration.test.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:conformance": "vitest run --config vitest.conformance.config.ts",
     "db:generate": "dotenv -e ../../.env -- drizzle-kit generate",
     "db:generate:dev": "dotenv -e ../../.env.local -- drizzle-kit generate",
-    "db:migrate": "dotenv -e ../../.env -- drizzle-kit migrate",
-    "db:migrate:dev": "dotenv -e ../../.env.local -- drizzle-kit migrate"
+    "db:migrate": "dotenv -e ../../.env -- tsx src/db/migrate.ts",
+    "db:migrate:dev": "dotenv -e ../../.env.local -- tsx src/db/migrate.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.0",
@@ -31,7 +31,6 @@
     "@trpc/server": "^11.18.0",
     "better-auth": "1.7.17",
     "cors": "^2.8.5",
-    "drizzle-kit": "^0.31.4",
     "drizzle-orm": "^0.45.2",
     "express": "^5.2.1",
     "helmet": "^8.1.0",
@@ -48,6 +47,7 @@
     "@types/pg": "^8.15.4",
     "@vitest/coverage-v8": "^4.1.12",
     "dotenv-cli": "^8.0.0",
+    "drizzle-kit": "^0.31.4",
     "eslint": "^9.28.0",
     "tsup": "^8.5.0",
     "tsx": "^4.20.3",
