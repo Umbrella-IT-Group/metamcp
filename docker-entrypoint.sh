@@ -10,12 +10,11 @@ BACKEND_PID=
 FRONTEND_PID=
 cleanup() {
     echo "Shutting down services..."
+    # One at a time, the backend first: the web server passes clients through
+    # to it, so it keeps answering until the backend has gone.
     for pid in "$BACKEND_PID" "$FRONTEND_PID"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
-    done
-    for pid in "$BACKEND_PID" "$FRONTEND_PID"; do
-        [ -n "$pid" ] || continue
         wait "$pid" 2>/dev/null || true
     done
     echo "Services stopped"
@@ -153,7 +152,16 @@ echo "✅ Backend server started successfully (PID: $BACKEND_PID)"
 # Start frontend
 echo "Starting frontend server..."
 cd /app/apps/frontend
-PORT=12008 pnpm start &
+# Next is started without `pnpm start`, which stayed resident for the life of
+# the container, as two processes with nothing to do. node_modules/.bin/next is
+# the launcher pnpm ran underneath: it sets NODE_PATH, which some requires in
+# the built server resolve through, and then replaces itself with node.
+#
+# NEXT_MANUAL_SIG_HANDLE lets the stop signal end the web server at once.
+# Next's own handler first waits for every open request, and a client's stream
+# passed through to the backend stays open after the backend has exited, so
+# the stop would run until Docker killed the container.
+PORT=12008 NEXT_MANUAL_SIG_HANDLE=true node_modules/.bin/next start &
 FRONTEND_PID=$!
 
 # Wait a moment for frontend to start
