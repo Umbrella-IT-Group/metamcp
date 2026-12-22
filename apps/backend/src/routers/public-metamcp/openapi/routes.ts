@@ -12,7 +12,7 @@ import { lookupEndpoint } from "../../../middleware/lookup-endpoint-middleware";
 import { createMiddlewareEnabledHandlers } from "./handlers";
 import { generateOpenApiSchema } from "./schema-generator";
 import { executeToolWithMiddleware } from "./tool-execution";
-import { ToolExecutionRequest } from "./types";
+import { ListingUnavailableError, ToolExecutionRequest } from "./types";
 
 const openApiRouter = express.Router();
 
@@ -58,6 +58,17 @@ openApiRouter.get(
       res.json(openApiSchema);
     } catch (error) {
       logger.error("Error generating OpenAPI schema:", error);
+      // Nothing could be listed: the answer a tool call gets for an
+      // unavailable backend (tool-execution.ts), so a reader keeps what it had.
+      if (error instanceof ListingUnavailableError) {
+        res.status(404).json({
+          error: "Backend unavailable",
+          message: error.message,
+          retryable: true,
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
       res.status(500).json({
         error: "Internal server error",
         message: "Failed to generate OpenAPI schema",

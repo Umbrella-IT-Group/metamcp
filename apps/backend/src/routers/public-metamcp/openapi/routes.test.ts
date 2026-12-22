@@ -21,8 +21,9 @@ import {
   vi,
 } from "vitest";
 
-const { executed } = vi.hoisted(() => ({
+const { executed, listTools } = vi.hoisted(() => ({
   executed: [] as Array<{ endpointName: string; args: unknown }>,
+  listTools: vi.fn(async () => ({ tools: [] as unknown[] })),
 }));
 
 vi.mock("@/utils/logger", () => ({
@@ -71,7 +72,7 @@ vi.mock("./tool-execution", () => ({
 vi.mock("./handlers", () => ({
   createMiddlewareEnabledHandlers: () => ({
     handlerContext: {},
-    listToolsWithMiddleware: async () => ({ tools: [] }),
+    listToolsWithMiddleware: listTools,
   }),
 }));
 vi.mock("./schema-generator", () => ({
@@ -82,6 +83,7 @@ vi.mock("../../../lib/metamcp/metamcp-server-pool", () => ({
 }));
 
 import openApiRouter from "./routes";
+import { ListingUnavailableError } from "./types";
 
 let toolUrl: string;
 let server: ReturnType<express.Express["listen"]>;
@@ -151,5 +153,35 @@ describe("OpenAPI bridge tool execution routes", () => {
     expect((await post({ "x-test-refuse": "1" })).status).toBe(401);
     expect((await get({ "x-test-refuse": "1" })).status).toBe(401);
     expect(executed).toEqual([]);
+  });
+});
+
+describe("OpenAPI bridge: openapi.json when nothing could be listed", () => {
+  const schema = () => fetch(toolUrl.replace("writer__write", "openapi.json"));
+
+  it("answers as the bridge does for an unavailable backend", async () => {
+    listTools.mockImplementationOnce(async () => {
+      throw new ListingUnavailableError('Could not list "writer".', ["writer"]);
+    });
+    const response = await schema();
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      error: "Backend unavailable",
+      message: 'Could not list "writer".',
+      retryable: true,
+      timestamp: expect.any(String),
+    });
+  });
+
+  it("still answers 500 for any other failure", async () => {
+    listTools.mockImplementationOnce(async () => {
+      throw new Error("schema generation broke");
+    });
+    const response = await schema();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      error: "Internal server error",
+      message: "Failed to generate OpenAPI schema",
+    });
   });
 });

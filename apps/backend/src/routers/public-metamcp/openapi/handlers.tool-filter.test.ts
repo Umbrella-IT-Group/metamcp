@@ -61,6 +61,7 @@ vi.mock("../../../lib/metamcp/fetch-metamcp", () => ({
   getMcpServers: vi
     .fn()
     .mockResolvedValue({ "server-ninja": { name: "ninja" } }),
+  getNamespaceListingServers: vi.fn(),
   // A routing miss checks for any additional mounted owner omitted from the
   // routable set, such as an unsupported server (tool-call-routing.ts).
   getNamespaceServerStates: vi.fn().mockResolvedValue([]),
@@ -95,7 +96,10 @@ vi.mock("../../../lib/metamcp/tool-call-warmup", () => ({
 }));
 
 import { namespacesRepository } from "../../../db/repositories/namespaces.repo";
-import { getMcpServers } from "../../../lib/metamcp/fetch-metamcp";
+import {
+  getMcpServers,
+  getNamespaceListingServers,
+} from "../../../lib/metamcp/fetch-metamcp";
 import { mcpServerPool } from "../../../lib/metamcp/mcp-server-pool";
 import { setAuditRecorderForTesting } from "../../../lib/metamcp/metamcp-middleware/auditing.functional";
 import { clearFilterCache } from "../../../lib/metamcp/metamcp-middleware/filter-tools.functional";
@@ -229,6 +233,13 @@ describe("OpenAPI bridge: the tool filter", () => {
     vi.mocked(getMcpServers).mockResolvedValue({
       [SERVER.uuid]: { name: SERVER.name },
       [nested.uuid]: { name: nested.name },
+    } as never);
+    vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+      routable: {
+        [SERVER.uuid]: { name: SERVER.name },
+        [nested.uuid]: { name: nested.name },
+      },
+      unsupported: {},
     } as never);
     vi.mocked(mcpServerPool.getSession).mockImplementation(
       async (_sessionId, uuid) =>
