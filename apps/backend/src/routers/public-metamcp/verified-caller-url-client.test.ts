@@ -98,16 +98,7 @@ vi.mock("@/middleware/lookup-endpoint-middleware", () => ({
         namespace_uuid: "ns-team",
         enable_api_key_auth: false,
         require_scoped_api_key: false,
-        enable_max_rate: false,
-        enable_client_max_rate: false,
-        max_rate_seconds: null,
-        max_rate: null,
-        client_max_rate: null,
-        client_max_rate_seconds: null,
-        client_max_rate_strategy: null,
-        client_max_rate_strategy_key: null,
         enable_oauth: true,
-        use_query_param_auth: false,
         restricted: false,
         created_at: new Date("2026-07-01T00:00:00Z"),
         updated_at: new Date("2026-07-01T00:00:00Z"),
@@ -116,13 +107,6 @@ vi.mock("@/middleware/lookup-endpoint-middleware", () => ({
     });
     next();
   },
-}));
-vi.mock("@/middleware/rate-limit.middleware", () => ({
-  rateLimitMiddleware: (
-    _req: express.Request,
-    _res: express.Response,
-    next: express.NextFunction,
-  ) => next(),
 }));
 vi.mock("@/lib/metamcp/consumer-identity-resolver", () => ({
   resolveClientIdentity: async (auth: Record<string, string | undefined>) => ({

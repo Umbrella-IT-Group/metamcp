@@ -109,7 +109,7 @@ async function endpointState(
     executor,
     sql`SELECT uuid, name, user_id, xmin::text AS version, namespace_uuid,
           enable_api_key_auth, enable_oauth, require_scoped_api_key,
-          use_query_param_auth, restricted, created_at, updated_at,
+          restricted, created_at, updated_at,
           restricted_by_api_key_uuid,
           coalesce(restricted_at > clock_timestamp() - make_interval(hours => ${UNRESTRICT_ROLLBACK_WINDOW_HOURS}), false)
             AS restriction_recent
@@ -213,7 +213,6 @@ async function endpointState(
     enable_api_key_auth: bool(row.enable_api_key_auth),
     enable_oauth: bool(row.enable_oauth),
     require_scoped_api_key: bool(row.require_scoped_api_key),
-    use_query_param_auth: bool(row.use_query_param_auth),
     restricted,
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),

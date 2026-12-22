@@ -259,8 +259,8 @@ export interface EndpointAccessFacts {
  * Judged on the row as locked before the write and the row the write returned,
  * so a field the request did not carry counts as what is stored. It is the
  * evidence the change budget classes `endpoint.update` by: true counts as a
- * loosening change, false (a rename, a rate-limit edit, a re-save of the same
- * values) as an ordinary one. Pure.
+ * loosening change, false (a rename, a re-save of the same values) as an
+ * ordinary one. Pure.
  *
  * Loosening is:
  *  - a move to another namespace: the endpoint now serves other tools;
@@ -273,8 +273,7 @@ export interface EndpointAccessFacts {
  * type, so it is not loosening; turning it off with OAuth also off is the
  * both-modes-off case above.
  * Anything else, including a stricter auth posture and every field that is not
- * about who is admitted (name, description, rate limits, the query-parameter
- * transport of a key), is not.
+ * about who is admitted (name, description), is not.
  */
 export function endpointUpdateLoosensAccess(
   before: EndpointAccessFacts,

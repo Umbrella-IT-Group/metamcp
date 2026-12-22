@@ -88,9 +88,6 @@ vi.mock("@/middleware/api-key-oauth.middleware", () => ({
 vi.mock("@/middleware/lookup-endpoint-middleware", () => ({
   lookupEndpoint: vi.fn(),
 }));
-vi.mock("@/middleware/rate-limit.middleware", () => ({
-  rateLimitMiddleware: vi.fn(),
-}));
 
 vi.mock("@/db/repositories/mcp-sessions.repo", () => ({
   mcpSessionsRepository: {
@@ -140,7 +137,6 @@ import {
   INTERNAL_ERROR_BODY,
 } from "@/middleware/error-handler.middleware";
 import { lookupEndpoint } from "@/middleware/lookup-endpoint-middleware";
-import { rateLimitMiddleware } from "@/middleware/rate-limit.middleware";
 
 import type { AuditEvent } from "../../lib/audit/audit-emitter";
 import { setAuditSinkForTesting } from "../../lib/audit/audit-emitter";
@@ -2040,11 +2036,6 @@ describe("caller binding — the POST route stamps the instance it serves", () =
       _res: express.Response,
       next: () => void,
     ) => next()) as never);
-    vi.mocked(rateLimitMiddleware).mockImplementation(((
-      _req: express.Request,
-      _res: express.Response,
-      next: () => void,
-    ) => next()) as never);
 
     const app = express();
     app.use("/metamcp", streamableHttpRouter);
@@ -2062,9 +2053,6 @@ describe("caller binding — the POST route stamps the instance it serves", () =
     // implementations, so these would otherwise follow into any later block.
     vi.mocked(lookupEndpoint).mockImplementation((() => undefined) as never);
     vi.mocked(authenticateApiKey).mockImplementation(
-      (() => undefined) as never,
-    );
-    vi.mocked(rateLimitMiddleware).mockImplementation(
       (() => undefined) as never,
     );
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -2215,11 +2203,6 @@ describe("POST/GET /:endpoint/mcp — a refused session reuse answers 404, not 4
       _res: express.Response,
       next: () => void,
     ) => next()) as never);
-    vi.mocked(rateLimitMiddleware).mockImplementation(((
-      _req: express.Request,
-      _res: express.Response,
-      next: () => void,
-    ) => next()) as never);
 
     const app = express();
     app.use("/metamcp", streamableHttpRouter);
@@ -2235,9 +2218,6 @@ describe("POST/GET /:endpoint/mcp — a refused session reuse answers 404, not 4
   afterAll(async () => {
     vi.mocked(lookupEndpoint).mockImplementation((() => undefined) as never);
     vi.mocked(authenticateApiKey).mockImplementation(
-      (() => undefined) as never,
-    );
-    vi.mocked(rateLimitMiddleware).mockImplementation(
       (() => undefined) as never,
     );
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -2535,11 +2515,6 @@ describe("POST /:endpoint/mcp -- a forced 500 answers the constant body, not the
       _res: express.Response,
       next: () => void,
     ) => next()) as never);
-    vi.mocked(rateLimitMiddleware).mockImplementation(((
-      _req: express.Request,
-      _res: express.Response,
-      next: () => void,
-    ) => next()) as never);
 
     const app = express();
     app.use("/metamcp", streamableHttpRouter);
@@ -2556,9 +2531,6 @@ describe("POST /:endpoint/mcp -- a forced 500 answers the constant body, not the
   afterAll(async () => {
     vi.mocked(lookupEndpoint).mockImplementation((() => undefined) as never);
     vi.mocked(authenticateApiKey).mockImplementation(
-      (() => undefined) as never,
-    );
-    vi.mocked(rateLimitMiddleware).mockImplementation(
       (() => undefined) as never,
     );
     await new Promise<void>((resolve) => server.close(() => resolve()));

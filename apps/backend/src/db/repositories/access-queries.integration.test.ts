@@ -683,3 +683,28 @@ describeIfDb("revokeAccess against real postgres", () => {
     expect(user?.id).toBe(MEMBER_ID);
   });
 });
+
+describeIfDb("countWithStoredRateLimit against real postgres", () => {
+  beforeAll(async () => {
+    await seed();
+  });
+
+  it("counts an endpoint with either rate flag stored, and only those", async () => {
+    const { endpointsRepository } = await import("./endpoints.repo");
+    const { eq } = await import("drizzle-orm");
+    const table = schema.endpointsTable;
+    expect(await endpointsRepository.countWithStoredRateLimit()).toBe(0);
+
+    await db
+      .update(table)
+      .set({ enable_max_rate: true, enable_client_max_rate: true })
+      .where(eq(table.name, "itest-endpoint-admin"));
+    expect(await endpointsRepository.countWithStoredRateLimit()).toBe(1);
+
+    await db
+      .update(table)
+      .set({ enable_client_max_rate: true })
+      .where(eq(table.name, "itest-endpoint-member"));
+    expect(await endpointsRepository.countWithStoredRateLimit()).toBe(2);
+  });
+});

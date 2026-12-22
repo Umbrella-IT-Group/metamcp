@@ -175,14 +175,13 @@ function findDisabledIdentityOf(
 }
 
 /**
- * Extract authentication token from request headers and query parameters
+ * Extract the authentication token from the request headers. The query string
+ * is never read: a URL ends up in proxy and server logs, so a key is accepted
+ * only in a header.
  */
-function extractAuthToken(
-  req: express.Request,
-  endpoint: DatabaseEndpoint,
-): {
+function extractAuthToken(req: express.Request): {
   token?: string;
-  source: "x-api-key" | "authorization" | "query" | "none";
+  source: "x-api-key" | "authorization" | "none";
   isOAuthLikeToken: boolean;
 } {
   // Check for API key in X-API-Key header
@@ -204,19 +203,6 @@ function extractAuthToken(
       source: "authorization",
       isOAuthLikeToken: token.startsWith("mcp_token_"),
     };
-  }
-
-  // Check query parameters for API key (if enabled)
-  if (endpoint.enable_api_key_auth && endpoint.use_query_param_auth) {
-    const queryApiKey =
-      (req.query.api_key as string) || (req.query.apikey as string);
-    if (queryApiKey) {
-      return {
-        token: queryApiKey,
-        source: "query",
-        isOAuthLikeToken: false,
-      };
-    }
   }
 
   return { source: "none", isOAuthLikeToken: false };
@@ -629,7 +615,7 @@ export const authenticateApiKey = async (
   const endpoint = authReq.endpoint;
 
   // Extract token information
-  const { token, source, isOAuthLikeToken } = extractAuthToken(req, endpoint);
+  const { token, source, isOAuthLikeToken } = extractAuthToken(req);
 
   // ===== CONDITION 1: Both API key and OAuth OFF =====
   if (!endpoint?.enable_api_key_auth && !endpoint?.enable_oauth) {

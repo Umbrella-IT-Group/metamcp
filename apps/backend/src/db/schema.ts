@@ -323,6 +323,7 @@ export const endpointsTable = pgTable(
       .references(() => namespacesTable.uuid, { onDelete: "cascade" }),
     enable_api_key_auth: boolean("enable_api_key_auth").notNull().default(true),
     enable_oauth: boolean("enable_oauth").notNull().default(false),
+    // Rate columns: not read (start-up notice aside). Kept, no migration.
     enable_max_rate: boolean("enable_max_rate").notNull().default(false),
     enable_client_max_rate: boolean("enable_client_max_rate")
       .notNull()
@@ -333,6 +334,7 @@ export const endpointsTable = pgTable(
     client_max_rate_seconds: integer("client_max_rate_seconds"),
     client_max_rate_strategy: text("client_max_rate_strategy"),
     client_max_rate_strategy_key: text("client_max_rate_strategy_key"),
+    // Not read any more: API keys are taken from headers only. No migration.
     use_query_param_auth: boolean("use_query_param_auth")
       .notNull()
       .default(false),

@@ -208,9 +208,6 @@ export class McpServerPool {
   // Sweep interval in ms. <= 0 disables the sweep entirely (no timer).
   private readonly toolsSweepIntervalMs: number;
 
-  // Background idle sessions by namespace: namespaceUuid -> any
-  private backgroundIdleSessionsByNamespace: Map<string, any> = new Map();
-
   // Consecutive health-sweep ping failures for ACTIVE pooled
   // connections, keyed by serverUuid. Eviction requires 2 consecutive
   // failed sweeps so one slow ping (e.g. a backend briefly saturated
@@ -1032,12 +1029,6 @@ export class McpServerPool {
           logger.info(
             `Created background idle session for server [${params.name}] ${serverUuid}`,
           );
-          if (namespaceUuid) {
-            this.setBackgroundIdleSessionsByNamespace(
-              namespaceUuid,
-              new Map().set("status", "created"),
-            );
-          }
         } else if (newClient) {
           // Either we already have an idle session, or invalidateIdleSession()
           // bumped the generation while we were awaiting (stale result). Discard it.
@@ -1588,23 +1579,6 @@ export class McpServerPool {
    */
   getActiveSessionIds(): string[] {
     return Object.keys(this.activeSessions);
-  }
-
-  /**
-   * Get background idle sessions by namespace
-   */
-  getBackgroundIdleSessionsByNamespace(): Map<string, any> {
-    return this.backgroundIdleSessionsByNamespace;
-  }
-
-  /**
-   * Set background idle sessions by namespace
-   */
-  setBackgroundIdleSessionsByNamespace(
-    namespaceUuid: string,
-    options: any,
-  ): void {
-    this.backgroundIdleSessionsByNamespace.set(namespaceUuid, options);
   }
 
   /**

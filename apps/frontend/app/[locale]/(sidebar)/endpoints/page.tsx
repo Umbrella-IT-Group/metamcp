@@ -86,16 +86,7 @@ export default function EndpointsPage() {
           enableApiKeyAuth: true,
           requireScopedApiKey: false,
           restricted: false,
-          enableMaxRate: true,
-          enableClientMaxRate: false,
-          maxRate: undefined,
-          maxRateSeconds: undefined,
-          clientMaxRate: undefined,
-          clientMaxRateSeconds: undefined,
-          clientMaxRateStrategy: "ip",
-          clientMaxRateStrategyKey: "",
           enableOauth: true,
-          useQueryParamAuth: false,
           createMcpServer: false, // Umbrella: default OFF - the loopback <endpoint>-endpoint server row is noise for our expose-to-external-clients pattern
           user_id: undefined, // default PRIVATE (owned by the creating admin); the ownership selector below opts in to public (Everyone)
         });
@@ -130,19 +121,10 @@ export default function EndpointsPage() {
       name: "",
       description: "",
       namespaceUuid: "",
-      enableMaxRate: true,
-      enableClientMaxRate: false,
-      maxRate: undefined,
-      maxRateSeconds: undefined,
-      clientMaxRate: undefined,
-      clientMaxRateSeconds: undefined,
-      clientMaxRateStrategy: "ip",
-      clientMaxRateStrategyKey: "",
       enableApiKeyAuth: true,
       requireScopedApiKey: false,
       restricted: false,
       enableOauth: true,
-      useQueryParamAuth: false,
       createMcpServer: false, // Umbrella: default OFF - the loopback <endpoint>-endpoint server row is noise for our expose-to-external-clients pattern
       user_id: undefined, // default PRIVATE (owned by the creating admin); the ownership selector below opts in to public (Everyone)
     },
@@ -159,16 +141,7 @@ export default function EndpointsPage() {
         enableApiKeyAuth: data.enableApiKeyAuth,
         requireScopedApiKey: data.requireScopedApiKey,
         restricted: data.restricted,
-        enableMaxRate: data.enableMaxRate,
-        enableClientMaxRate: data.enableClientMaxRate,
-        maxRate: data.maxRate,
-        maxRateSeconds: data.maxRateSeconds,
-        clientMaxRate: data.clientMaxRate,
-        clientMaxRateSeconds: data.clientMaxRateSeconds,
-        clientMaxRateStrategy: data.clientMaxRateStrategy,
-        clientMaxRateStrategyKey: data.clientMaxRateStrategyKey,
         enableOauth: data.enableOauth,
-        useQueryParamAuth: data.useQueryParamAuth,
         createMcpServer: data.createMcpServer,
         user_id: data.user_id,
       };
@@ -206,16 +179,7 @@ export default function EndpointsPage() {
       enableApiKeyAuth: true,
       requireScopedApiKey: false,
       restricted: false,
-      enableMaxRate: true,
-      enableClientMaxRate: false,
-      maxRate: undefined,
-      maxRateSeconds: undefined,
-      clientMaxRate: undefined,
-      clientMaxRateSeconds: undefined,
-      clientMaxRateStrategy: "ip",
-      clientMaxRateStrategyKey: "",
       enableOauth: true,
-      useQueryParamAuth: false,
       createMcpServer: false, // Umbrella: default OFF - the loopback <endpoint>-endpoint server row is noise for our expose-to-external-clients pattern
       user_id: undefined, // default PRIVATE (owned by the creating admin); the ownership selector below opts in to public (Everyone)
     });
@@ -381,247 +345,6 @@ export default function EndpointsPage() {
                     {t("endpoints:namespaceDescription")}
                   </p>
                 </div>
-                {/* Rate Limit Settings */}
-                <div className="space-y-4 border-t pt-4">
-                  <h4 className="text-sm font-medium">
-                    {t("endpoints:rateLimit")}
-                  </h4>
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <label className="text-sm font-medium">
-                        {t("endpoints:enableMaxRate")}
-                      </label>
-                      <p className="text-xs text-muted-foreground">
-                        {t("endpoints:enableMaxRateDescription")}
-                      </p>
-                    </div>
-                    <Switch
-                      checked={form.watch("enableMaxRate")}
-                      onCheckedChange={(checked) => {
-                        form.setValue("enableMaxRate", checked);
-                        if (!checked) {
-                          form.setValue("maxRate", undefined);
-                          form.setValue("maxRateSeconds", undefined);
-                          form.clearErrors(["maxRate", "maxRateSeconds"]);
-                        }
-                      }}
-                      disabled={isSubmitting}
-                    />
-                  </div>
-                  {form.watch("enableMaxRate") && (
-                    <>
-                      <div className="flex flex-col gap-2">
-                        <label
-                          htmlFor="maxRate"
-                          className="text-sm font-medium"
-                        >
-                          {t("endpoints:maxRate")}
-                        </label>
-                        <Input
-                          id="maxRate"
-                          {...form.register("maxRate", { valueAsNumber: true })}
-                          placeholder={t("endpoints:maxRatePlaceholder")}
-                          type="number"
-                        />
-                        {form.formState.errors.maxRate && (
-                          <p className="text-sm text-red-500">
-                            {form.formState.errors.maxRate.message}
-                          </p>
-                        )}
-                        <p className="text-xs text-muted-foreground">
-                          {t("endpoints:maxRateDescription")}
-                        </p>
-                      </div>
-                      <div className="flex flex-col gap-2">
-                        <label
-                          htmlFor="maxRateSeconds"
-                          className="text-sm font-medium"
-                        >
-                          {t("endpoints:maxRateSeconds")}
-                        </label>
-                        <Input
-                          id="maxRateSeconds"
-                          type="number"
-                          {...form.register("maxRateSeconds", {
-                            valueAsNumber: true,
-                          })}
-                          placeholder={t("endpoints:maxRateSecondsPlaceholder")}
-                        />
-                        {form.formState.errors.maxRateSeconds && (
-                          <p className="text-sm text-red-500">
-                            {form.formState.errors.maxRateSeconds.message}
-                          </p>
-                        )}
-                        <p className="text-xs text-muted-foreground">
-                          {t("endpoints:maxRateSecondsDescription")}
-                        </p>
-                      </div>
-                    </>
-                  )}
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <label className="text-sm font-medium">
-                        {t("endpoints:enableClientMaxRate")}
-                      </label>
-                      <p className="text-xs text-muted-foreground">
-                        {t("endpoints:enableClientMaxRateDescription")}
-                      </p>
-                    </div>
-                    <Switch
-                      checked={form.watch("enableClientMaxRate")}
-                      onCheckedChange={(checked) => {
-                        form.setValue("enableClientMaxRate", checked);
-                        if (!checked) {
-                          form.setValue("clientMaxRate", undefined);
-                          form.setValue("clientMaxRateSeconds", undefined);
-                          form.clearErrors([
-                            "clientMaxRate",
-                            "clientMaxRateSeconds",
-                          ]);
-                        }
-                      }}
-                      disabled={isSubmitting}
-                    />
-                  </div>
-                  {form.watch("enableClientMaxRate") && (
-                    <>
-                      <div className="flex flex-col gap-2">
-                        <label
-                          htmlFor="clientMaxRate"
-                          className="text-sm font-medium"
-                        >
-                          {t("endpoints:clientMaxRate")}
-                        </label>
-                        <Input
-                          id="clientMaxRate"
-                          {...form.register("clientMaxRate", {
-                            valueAsNumber: true,
-                          })}
-                          type="number"
-                          placeholder={t("endpoints:clientMaxRatePlaceholder")}
-                        />
-                        {form.formState.errors.clientMaxRate && (
-                          <p className="text-sm text-red-500">
-                            {form.formState.errors.clientMaxRate.message}
-                          </p>
-                        )}
-                        <p className="text-xs text-muted-foreground">
-                          {t("endpoints:clientMaxRateDescription")}
-                        </p>
-                      </div>
-                      <div className="flex flex-col gap-2">
-                        <label
-                          htmlFor="clientMaxRateSeconds"
-                          className="text-sm font-medium"
-                        >
-                          {t("endpoints:clientMaxRateSeconds")}
-                        </label>
-                        <Input
-                          id="clientMaxRateSeconds"
-                          {...form.register("clientMaxRateSeconds", {
-                            valueAsNumber: true,
-                          })}
-                          placeholder={t(
-                            "endpoints:clientMaxRateSecondsPlaceholder",
-                          )}
-                          type="number"
-                        />
-                        {form.formState.errors.clientMaxRateSeconds && (
-                          <p className="text-sm text-red-500">
-                            {form.formState.errors.clientMaxRateSeconds.message}
-                          </p>
-                        )}
-                        <p className="text-xs text-muted-foreground">
-                          {t("endpoints:clientMaxRateSecondsDescription")}
-                        </p>
-                      </div>
-                      <div className="flex flex-col gap-2">
-                        <label
-                          htmlFor="clientMaxRateStrategy"
-                          className="text-sm font-medium"
-                        >
-                          {t("endpoints:clientMaxRateStrategy")}
-                        </label>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="outline"
-                              className="w-full justify-between"
-                              type="button"
-                            >
-                              <span>
-                                {form.watch("clientMaxRateStrategy") === null
-                                  ? t("endpoints:selectStrategy")
-                                  : form.watch("clientMaxRateStrategy") === "ip"
-                                    ? t("endpoints:ipStrategy")
-                                    : form.watch("clientMaxRateStrategy") ===
-                                        "header"
-                                      ? t("endpoints:headerStrategy")
-                                      : t("endpoints:selectStrategy")}
-                              </span>
-                              <ChevronDown className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-[var(--radix-dropdown-menu-trigger-width)]">
-                            <DropdownMenuItem
-                              onClick={() =>
-                                form.setValue("clientMaxRateStrategy", "ip")
-                              }
-                            >
-                              {t("endpoints:ipStrategy")}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() =>
-                                form.setValue("clientMaxRateStrategy", "header")
-                              }
-                            >
-                              {t("endpoints:headerStrategy")}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                        {form.formState.errors.clientMaxRateStrategy && (
-                          <p className="text-sm text-red-500">
-                            {
-                              form.formState.errors.clientMaxRateStrategy
-                                .message
-                            }
-                          </p>
-                        )}
-                        <p className="text-xs text-muted-foreground">
-                          {t("endpoints:clientMaxRateStrategyDescription")}
-                        </p>
-                      </div>
-                      {form.watch("clientMaxRateStrategy") === "header" && (
-                        <div className="flex flex-col gap-2">
-                          <label
-                            htmlFor="clientMaxRateStrategyKey"
-                            className="text-sm font-medium"
-                          >
-                            {t("endpoints:clientMaxRateStrategyKey")}
-                          </label>
-                          <Input
-                            id="clientMaxRateStrategyKey"
-                            {...form.register("clientMaxRateStrategyKey")}
-                            placeholder={t(
-                              "endpoints:clientMaxRateStrategyKeyPlaceholder",
-                            )}
-                          />
-                          {form.formState.errors.clientMaxRateStrategyKey && (
-                            <p className="text-sm text-red-500">
-                              {
-                                form.formState.errors.clientMaxRateStrategyKey
-                                  .message
-                              }
-                            </p>
-                          )}
-                          <p className="text-xs text-muted-foreground">
-                            {t("endpoints:clientMaxRateStrategyKeyDescription")}
-                          </p>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
                 {/* API Key Authentication Settings */}
                 <div className="space-y-4 border-t pt-4">
                   <h4 className="text-sm font-medium">
@@ -667,27 +390,6 @@ export default function EndpointsPage() {
                         checked={form.watch("requireScopedApiKey")}
                         onCheckedChange={(checked) =>
                           form.setValue("requireScopedApiKey", checked)
-                        }
-                        disabled={isSubmitting}
-                      />
-                    </div>
-                  )}
-
-                  {/* Query Parameter Auth */}
-                  {form.watch("enableApiKeyAuth") && (
-                    <div className="flex items-center justify-between">
-                      <div className="space-y-0.5">
-                        <label className="text-sm font-medium">
-                          {t("endpoints:useQueryParamAuth")}
-                        </label>
-                        <p className="text-xs text-muted-foreground">
-                          {t("endpoints:queryParamAuthDescription")}
-                        </p>
-                      </div>
-                      <Switch
-                        checked={form.watch("useQueryParamAuth")}
-                        onCheckedChange={(checked) =>
-                          form.setValue("useQueryParamAuth", checked)
                         }
                         disabled={isSubmitting}
                       />

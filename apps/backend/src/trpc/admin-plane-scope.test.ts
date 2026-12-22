@@ -232,8 +232,6 @@ const VALID_INPUTS: Record<string, unknown> = {
     reason: "unit test",
     name: "sync-endpoint",
     namespaceUuid: UUID_A,
-    enableClientMaxRate: false,
-    enableMaxRate: false,
   },
   "frontend.endpoints.list": undefined,
   "frontend.endpoints.update": {
@@ -241,8 +239,6 @@ const VALID_INPUTS: Record<string, unknown> = {
     uuid: UUID_B,
     name: "sync-endpoint",
     namespaceUuid: UUID_A,
-    enableClientMaxRate: false,
-    enableMaxRate: false,
   },
   "frontend.mcpServers.create": {
     reason: "unit test",

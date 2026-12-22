@@ -24,12 +24,11 @@ import { matchPublicMcpResourcePath } from "./public-mcp-resource";
  * matter which of the three no-credential paths produced it.
  *
  * WHY IT HAD TO BECOME ONE BODY. These responses used to describe the endpoint
- * they came from. `supported_methods` listed exactly which of `X-API-Key`,
- * `?api_key=` and Bearer that endpoint accepted, and `error_description` said
- * "via API key" or "via OAuth bearer token" or "via OAuth bearer token or API
- * key". So an anonymous caller could read an endpoint's
- * `enable_api_key_auth` / `enable_oauth` / `use_query_param_auth` triple off a
- * single unauthenticated request, before proving anything at all. Paired with
+ * they came from. `supported_methods` listed exactly which credential forms
+ * that endpoint accepted, and `error_description` said "via API key" or "via
+ * OAuth bearer token" or "via OAuth bearer token or API key". So an anonymous
+ * caller could read an endpoint's `enable_api_key_auth` / `enable_oauth` pair
+ * off a single unauthenticated request, before proving anything at all. Paired with
  * the name-enumeration oracle this same change removes (see
  * `lookup-endpoint-middleware`), that is a map of the estate and of its
  * weakest doors, assembled by a scanner.

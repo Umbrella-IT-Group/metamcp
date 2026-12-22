@@ -1,6 +1,11 @@
 import { ServerParameters } from "@repo/zod-types";
 
-import { mcpServersRepository, namespacesRepository } from "../db/repositories";
+import {
+  endpointsRepository,
+  mcpServersRepository,
+  namespacesRepository,
+} from "../db/repositories";
+import logger from "../utils/logger";
 import { initializeEnvironmentConfiguration } from "./bootstrap.service";
 import { describeDbError } from "./db-error-summary";
 import { metaMcpServerPool } from "./metamcp";
@@ -43,6 +48,30 @@ export async function initializeOnStartup(): Promise<void> {
     }
   } else {
     console.log("Environment bootstrap disabled via BOOTSTRAP_ENABLE=false");
+  }
+
+  await warnStoredRateLimits();
+}
+
+/**
+ * Says once per start that an endpoint row still asking for a rate limit is not
+ * getting one. The columns stay in the database, so without this an operator
+ * who had switched a limit on would not learn that it stopped applying. Never
+ * stops the start.
+ */
+async function warnStoredRateLimits(): Promise<void> {
+  try {
+    const endpoints = await endpointsRepository.countWithStoredRateLimit();
+    if (endpoints > 0) {
+      logger.warn(
+        `${endpoints} endpoint(s) have a rate limit stored. The gateway no longer enforces endpoint rate limits.`,
+      );
+    }
+  } catch (err) {
+    logger.error(
+      "Could not check for stored endpoint rate limits (ignored):",
+      describeDbError(err),
+    );
   }
 }
 

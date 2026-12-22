@@ -116,18 +116,13 @@ function snapshotRefusedRequest(
  * Whether the request carried a credential, as a boolean. The value is never
  * read into the record: a refused origin is a caller this gateway has not
  * authenticated, and what it sent in `X-API-Key` is not for a log to hold. The
- * three places the data plane looks for one (`X-API-Key`, `Authorization`, and
- * the `api_key` / `apikey` query parameters) are checked for presence only.
+ * two places the data plane looks for one (`X-API-Key` and `Authorization`)
+ * are checked for presence only.
  */
 function credentialPresented(req: express.Request): boolean {
-  if (nonEmpty(req.headers["x-api-key"])) return true;
-  if (nonEmpty(req.headers.authorization)) return true;
-  try {
-    const query = req.query;
-    return nonEmpty(query?.api_key) || nonEmpty(query?.apikey);
-  } catch {
-    return false;
-  }
+  return (
+    nonEmpty(req.headers["x-api-key"]) || nonEmpty(req.headers.authorization)
+  );
 }
 
 function nonEmpty(value: unknown): boolean {

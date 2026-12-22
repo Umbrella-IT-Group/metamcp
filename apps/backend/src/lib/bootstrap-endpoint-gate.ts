@@ -14,7 +14,6 @@ export interface BootstrapEndpointValues {
   description: string | null;
   namespace_uuid: string;
   enable_api_key_auth: boolean;
-  use_query_param_auth: boolean;
   enable_oauth: boolean;
   user_id: string | null;
   updated_at: Date;

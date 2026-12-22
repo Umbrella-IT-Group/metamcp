@@ -533,13 +533,11 @@ describe("the tool list choice", () => {
     expect(html).toContain(
       "Approval prompts, deny rules and hooks in the client that name a real tool see only call_tool or call_write_tool",
     );
-    expect(html).toContain("about three requests");
     expect(html).toContain("separate endpoint (a twin)");
     for (const part of [
       "authentication modes",
       "scoped-key requirement",
       "access-group links",
-      "rate settings",
       "read both endpoints back",
       "an unauthorized one is refused on both",
     ]) {

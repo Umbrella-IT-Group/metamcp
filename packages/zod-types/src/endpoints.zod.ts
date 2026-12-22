@@ -17,19 +17,7 @@ export const createEndpointFormSchema = z.object({
   // created open and locked down in a second step. Independent of
   // requireScopedApiKey: the server stores each as submitted.
   restricted: z.boolean(),
-  enableClientMaxRate: z.boolean(),
-  enableMaxRate: z.boolean(),
-  maxRateSeconds: z.number().min(1, "validation:maxRateSeconds").optional(),
-  maxRate: z.number().min(1, "validation:maxRate").optional(),
-  clientMaxRate: z.number().min(1, "validation:clientMaxRate").optional(),
-  clientMaxRateSeconds: z
-    .number()
-    .min(1, "validation:clientMaxRateSeconds")
-    .optional(),
-  clientMaxRateStrategy: z.string().optional(),
-  clientMaxRateStrategyKey: z.string().optional(),
   enableOauth: z.boolean(),
-  useQueryParamAuth: z.boolean(),
   createMcpServer: z.boolean(),
   user_id: z.string().nullable().optional(),
 });
@@ -43,19 +31,7 @@ export const editEndpointFormSchema = z.object({
   namespaceUuid: z.string().uuid("Please select a valid namespace"),
   enableApiKeyAuth: z.boolean().optional(),
   requireScopedApiKey: z.boolean().optional(),
-  enableClientMaxRate: z.boolean(),
-  enableMaxRate: z.boolean(),
-  maxRateSeconds: z.number().min(1, "validation:maxRateSeconds").optional(),
-  maxRate: z.number().min(1, "validation:maxRate").optional(),
-  clientMaxRate: z.number().min(1, "validation:clientMaxRate").optional(),
-  clientMaxRateSeconds: z
-    .number()
-    .min(1, "validation:clientMaxRateSeconds")
-    .optional(),
-  clientMaxRateStrategy: z.string().optional(),
-  clientMaxRateStrategyKey: z.string().optional(),
   enableOauth: z.boolean().optional(),
-  useQueryParamAuth: z.boolean().optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -79,23 +55,7 @@ export const CreateEndpointRequestSchema = z.object({
   // at create time. Independent of `requireScopedApiKey`: each is stored as
   // submitted. Default false keeps an unspecified create as today's behaviour.
   restricted: z.boolean().default(false),
-  enableClientMaxRate: z.boolean(),
-  // Default ON: a new endpoint gets a per-credential tool-call ceiling out of
-  // the box (the token-bucket data-plane limiter), rather than being unbounded
-  // until an operator remembers to enable it per endpoint. The impl supplies a
-  // conservative default budget when the numbers are omitted.
-  enableMaxRate: z.boolean().default(true),
-  maxRateSeconds: z.number().min(1, "validation:maxRateSeconds").optional(),
-  maxRate: z.number().min(1, "validation:maxRate").optional(),
-  clientMaxRate: z.number().min(1, "validation:clientMaxRate").optional(),
-  clientMaxRateSeconds: z
-    .number()
-    .min(1, "validation:clientMaxRateSeconds")
-    .optional(),
-  clientMaxRateStrategy: z.string().optional(),
-  clientMaxRateStrategyKey: z.string().optional(),
   enableOauth: z.boolean().default(true),
-  useQueryParamAuth: z.boolean().default(false),
   // Default OFF. When on, the create also builds a loopback MCP server row
   // named `<name>-endpoint` whose url is this endpoint's own public URL, and
   // mints an API key to put in that row as its bearer token. Upstream meant it
@@ -133,19 +93,11 @@ export const EndpointSchema = z.object({
   namespace_uuid: z.string(),
   enable_api_key_auth: z.boolean(),
   require_scoped_api_key: z.boolean(),
-  enableClientMaxRate: z.boolean(),
-  enableMaxRate: z.boolean(),
-  maxRateSeconds: z.number().min(1, "validation:maxRateSeconds").optional(),
-  maxRate: z.number().min(1, "validation:maxRate").optional(),
-  clientMaxRate: z.number().min(1, "validation:clientMaxRate").optional(),
-  clientMaxRateSeconds: z
-    .number()
-    .min(1, "validation:clientMaxRateSeconds")
-    .optional(),
-  clientMaxRateStrategy: z.string().optional(),
-  clientMaxRateStrategyKey: z.string().optional(),
+  // Endpoints have no rate limit. Admin API clients read these two flags back
+  // after a write, so they are still sent, always false.
+  enableClientMaxRate: z.literal(false),
+  enableMaxRate: z.literal(false),
   enable_oauth: z.boolean(),
-  use_query_param_auth: z.boolean(),
   created_at: z.string(),
   updated_at: z.string(),
   user_id: z.string().nullable(),
@@ -192,19 +144,7 @@ export const UpdateEndpointRequestSchema = z.object({
   namespaceUuid: z.string().uuid(),
   enableApiKeyAuth: z.boolean().optional(),
   requireScopedApiKey: z.boolean().optional(),
-  enableClientMaxRate: z.boolean(),
-  enableMaxRate: z.boolean(),
-  maxRateSeconds: z.number().min(1, "validation:maxRateSeconds").optional(),
-  maxRate: z.number().min(1, "validation:maxRate").optional(),
-  clientMaxRate: z.number().min(1, "validation:clientMaxRate").optional(),
-  clientMaxRateSeconds: z
-    .number()
-    .min(1, "validation:clientMaxRateSeconds")
-    .optional(),
-  clientMaxRateStrategy: z.string().optional(),
-  clientMaxRateStrategyKey: z.string().optional(),
   enableOauth: z.boolean().optional(),
-  useQueryParamAuth: z.boolean().optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -253,16 +193,7 @@ export const EndpointCreateInputSchema = z.object({
   // Access-group gate persisted at create time. Default false matches the
   // column default. Independent of require_scoped_api_key.
   restricted: z.boolean().optional().default(false),
-  enable_max_rate: z.boolean(),
-  enable_client_max_rate: z.boolean(),
-  max_rate_seconds: z.number().nullable().optional(),
-  max_rate: z.number().nullable().optional(),
-  client_max_rate: z.number().nullable().optional(),
-  client_max_rate_seconds: z.number().nullable().optional(),
-  client_max_rate_strategy: z.string().nullable().optional(),
-  client_max_rate_strategy_key: z.string().nullable().optional(),
   enable_oauth: z.boolean().optional().default(true),
-  use_query_param_auth: z.boolean().optional().default(false),
   user_id: z.string().nullable().optional(),
 });
 
@@ -273,16 +204,7 @@ export const EndpointUpdateInputSchema = z.object({
   namespace_uuid: z.string(),
   enable_api_key_auth: z.boolean().optional(),
   require_scoped_api_key: z.boolean().optional(),
-  enable_max_rate: z.boolean(),
-  enable_client_max_rate: z.boolean(),
-  max_rate_seconds: z.number().nullable().optional(),
-  max_rate: z.number().nullable().optional(),
-  client_max_rate: z.number().nullable().optional(),
-  client_max_rate_seconds: z.number().nullable().optional(),
-  client_max_rate_strategy: z.string().nullable().optional(),
-  client_max_rate_strategy_key: z.string().nullable().optional(),
   enable_oauth: z.boolean().optional(),
-  use_query_param_auth: z.boolean().optional(),
   user_id: z.string().nullable().optional(),
 });
 
@@ -297,16 +219,7 @@ export const DatabaseEndpointSchema = z.object({
   namespace_uuid: z.string(),
   enable_api_key_auth: z.boolean(),
   require_scoped_api_key: z.boolean(),
-  enable_max_rate: z.boolean(),
-  enable_client_max_rate: z.boolean(),
-  max_rate_seconds: z.number().nullable().optional(),
-  max_rate: z.number().nullable().optional(),
-  client_max_rate: z.number().nullable().optional(),
-  client_max_rate_seconds: z.number().nullable().optional(),
-  client_max_rate_strategy: z.string().nullable().optional(),
-  client_max_rate_strategy_key: z.string().nullable().optional(),
   enable_oauth: z.boolean(),
-  use_query_param_auth: z.boolean(),
   // REQUIRED, not optional, and that is the point. `middleware/api-key-oauth`
   // reads this off the endpoint row the lookup middleware stamped on the
   // request, and every repository read projects columns explicitly — so an

@@ -5,9 +5,7 @@
  * Three behaviours pinned here:
  *
  *  - A new endpoint defaults CLOSED. Ownership is the creating admin unless the
- *    caller explicitly opts in to public (user_id: null), and a new endpoint
- *    gets a per-credential tool-call ceiling (enable_max_rate on with a
- *    conservative default budget) rather than shipping unbounded.
+ *    caller explicitly opts in to public (user_id: null).
  *
  *  - The companion `<name>-endpoint` MCP server, and the API key minted for
  *    it, are built only when the caller asks. A create that omits
@@ -122,10 +120,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
     namespaceUuid: NAMESPACE_UUID,
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
-    enableClientMaxRate: false,
-    enableMaxRate: false,
     enableOauth: true,
-    useQueryParamAuth: false,
     // Off by default in these cases so the companion-server path stays out of
     // the way; it has its own dedicated test file.
     createMcpServer: false,
@@ -140,10 +135,7 @@ function updateInput(overrides: Record<string, unknown> = {}) {
     namespaceUuid: NAMESPACE_UUID,
     enableApiKeyAuth: true,
     requireScopedApiKey: false,
-    enableClientMaxRate: false,
-    enableMaxRate: false,
     enableOauth: true,
-    useQueryParamAuth: false,
     ...overrides,
   } as Parameters<typeof endpointsImplementations.update>[0];
 }
@@ -233,30 +225,19 @@ describe("endpoints.create: restricted and require_scoped_api_key are independen
   });
 });
 
-describe("endpoints.create: default tool-call ceiling", () => {
-  it("supplies a conservative default budget when rate limiting is on without numbers", async () => {
-    await endpointsImplementations.create(
-      createInput({ enableMaxRate: true }),
-      ADMIN_ID,
-    );
-
-    const persisted = endpointsRepositoryMock.create.mock.calls[0][0];
-    expect(persisted.enable_max_rate).toBe(true);
-    expect(persisted.max_rate).toBeGreaterThan(0);
-    expect(persisted.max_rate_seconds).toBeGreaterThan(0);
-  });
-
-  it("respects an explicit budget instead of the default", async () => {
-    await endpointsImplementations.create(
-      createInput({ enableMaxRate: true, maxRate: 5, maxRateSeconds: 1 }),
-      ADMIN_ID,
-    );
-
-    expect(endpointsRepositoryMock.create.mock.calls[0][0]).toMatchObject({
-      enable_max_rate: true,
-      max_rate: 5,
-      max_rate_seconds: 1,
+// Admin API clients written when endpoints had a rate limit send these two
+// flags on create; the request must still be accepted.
+describe("endpoints.create: the rate flags older clients send", () => {
+  it("are accepted and dropped", () => {
+    const parsed = CreateEndpointRequestSchema.parse({
+      name: "reporting",
+      namespaceUuid: NAMESPACE_UUID,
+      enableClientMaxRate: false,
+      enableMaxRate: false,
     });
+
+    expect(parsed).not.toHaveProperty("enableClientMaxRate");
+    expect(parsed).not.toHaveProperty("enableMaxRate");
   });
 });
 
@@ -271,8 +252,6 @@ describe("endpoints.create: companion MCP server is opt-in at the API", () => {
       namespaceUuid: NAMESPACE_UUID,
       enableApiKeyAuth: true,
       requireScopedApiKey: false,
-      enableClientMaxRate: false,
-      enableMaxRate: false,
       ...overrides,
     });
 

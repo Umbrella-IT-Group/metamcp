@@ -99,8 +99,6 @@ const cases: Array<[string, (id: string) => unknown]> = [
       uuid,
       name: "ep",
       namespaceUuid: GOOD,
-      enableClientMaxRate: false,
-      enableMaxRate: false,
     }),
   ],
 ];

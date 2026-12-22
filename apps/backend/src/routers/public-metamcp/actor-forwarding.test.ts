@@ -70,13 +70,6 @@ vi.mock("@/middleware/api-key-oauth.middleware", () => ({
     next();
   },
 }));
-vi.mock("@/middleware/rate-limit.middleware", () => ({
-  rateLimitMiddleware: (
-    _req: express.Request,
-    _res: express.Response,
-    next: express.NextFunction,
-  ) => next(),
-}));
 vi.mock("@/lib/metamcp/consumer-identity-resolver", () => ({
   resolveClientIdentity: async () => ({ name: "shared-key" }),
 }));

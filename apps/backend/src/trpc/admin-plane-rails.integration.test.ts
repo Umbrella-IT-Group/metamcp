@@ -283,8 +283,6 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
         name,
         namespaceUuid,
         enableApiKeyAuth: true,
-        enableMaxRate: false,
-        enableClientMaxRate: false,
         enableOauth: false,
         user_id: null,
         createMcpServer: false,
@@ -305,8 +303,6 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
         namespaceUuid,
         enableApiKeyAuth: true,
         requireScopedApiKey: false,
-        enableMaxRate: false,
-        enableClientMaxRate: false,
         enableOauth: false,
       });
     const restrict = (
@@ -768,7 +764,6 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
         description: null,
         namespace_uuid,
         enable_api_key_auth: true,
-        use_query_param_auth: false,
         enable_oauth: false,
         user_id: null,
         updated_at: new Date(),
@@ -1271,8 +1266,6 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
         namespaceUuid: to,
         enableApiKeyAuth: true,
         requireScopedApiKey: true,
-        enableMaxRate: false,
-        enableClientMaxRate: false,
         enableOauth: false,
       });
       expect(ok(reply)).toBe(true);

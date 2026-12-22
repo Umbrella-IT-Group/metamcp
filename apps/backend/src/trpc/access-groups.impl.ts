@@ -155,7 +155,7 @@ export const accessGroupsImplementations = {
    *
    * Deliberately NOT a new `endpoints.listAll` either: three columns is the
    * whole of what this screen needs, while the endpoint row also carries the
-   * namespace binding, the rate-limit configuration and the full auth posture.
+   * namespace binding and the full auth posture.
    * A narrower query is a narrower disclosure surface, and this one is reachable
    * only through `adminProcedure`.
    */

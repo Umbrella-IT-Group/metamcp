@@ -66,7 +66,6 @@ type EndpointConfig = {
   name: string;
   description?: string;
   enable_auth?: boolean;
-  enable_auth_query?: boolean;
   enable_auth_oauth?: boolean;
   is_public?: boolean;
   user_email?: string; // Email of user who owns this endpoint (for private endpoints)
@@ -1148,7 +1147,6 @@ async function bootstrapEndpoints(
       const name = epConfig.name;
       const description = epConfig.description ?? null;
       const enableAuth = epConfig.enable_auth ?? true;
-      const enableAuthQuery = epConfig.enable_auth_query ?? false;
       const enableAuthOauth = epConfig.enable_auth_oauth ?? false;
       const isPublic = epConfig.is_public ?? true;
       const shouldUpdate = epConfig.update ?? true;
@@ -1219,7 +1217,6 @@ async function bootstrapEndpoints(
         description,
         namespace_uuid: namespaceUuid,
         enable_api_key_auth: enableAuth,
-        use_query_param_auth: enableAuthQuery,
         enable_oauth: enableAuthOauth,
         user_id: ownerUserId,
         updated_at: new Date(),

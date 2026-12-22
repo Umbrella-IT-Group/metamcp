@@ -88,16 +88,7 @@ const makeEndpoint = (
   namespace_uuid: "33333333-3333-4333-8333-333333333333",
   enable_api_key_auth: true,
   require_scoped_api_key: false,
-  enable_max_rate: false,
-  enable_client_max_rate: false,
-  max_rate_seconds: null,
-  max_rate: null,
-  client_max_rate: null,
-  client_max_rate_seconds: null,
-  client_max_rate_strategy: null,
-  client_max_rate_strategy_key: null,
   enable_oauth: false,
-  use_query_param_auth: false,
   // Access-group gate off (migration 0033 default), so these fixtures keep
   // asserting pre-0033 behaviour exactly.
   restricted: false,

@@ -23,7 +23,6 @@ import {
   authenticateApiKey,
 } from "@/middleware/api-key-oauth.middleware";
 import { lookupEndpoint } from "@/middleware/lookup-endpoint-middleware";
-import { rateLimitMiddleware } from "@/middleware/rate-limit.middleware";
 import logger from "@/utils/logger";
 
 import { isAdminHealthRequest } from "../../lib/health-upstream";
@@ -274,7 +273,7 @@ export async function resolveDeletableSession(
   ) {
     return { outcome: "not_found" };
   }
-  const rawToken = extractPresentedCredential(authReq, authReq.endpoint);
+  const rawToken = extractPresentedCredential(authReq);
   if (
     !rawToken ||
     stored.auth_method !== authMethodFromRequest(authReq) ||
@@ -799,7 +798,7 @@ async function recoverPersistedSessionOnce(
     return { status: "not_found" };
   }
 
-  const rawToken = extractPresentedCredential(authReq, authReq.endpoint);
+  const rawToken = extractPresentedCredential(authReq);
   if (!rawToken) {
     return { status: "auth_failed" };
   }
@@ -1417,7 +1416,6 @@ streamableHttpRouter.get(
   "/:endpoint_name/mcp",
   lookupEndpoint,
   authenticateApiKey,
-  rateLimitMiddleware,
   async (req, res, next) => {
     // const authReq = req as ApiKeyAuthenticatedRequest;
     // const { namespaceUuid, endpointName } = authReq;
@@ -1957,7 +1955,6 @@ streamableHttpRouter.post(
   "/:endpoint_name/mcp",
   lookupEndpoint,
   authenticateApiKey,
-  rateLimitMiddleware,
   // Before admission: a declared oversize must not take a ceiling slot, a
   // pooled instance, a registration or a row, nor trigger lazy recovery.
   refuseDeclaredOversize,
@@ -2228,7 +2225,7 @@ streamableHttpRouter.post(
         // recover this consumer's cached sessionId. Best-effort — a DB
         // outage during init shouldn't block the consumer; they'll just
         // lose the post-restart recovery path until the next init.
-        const rawToken = extractPresentedCredential(req, authReq.endpoint);
+        const rawToken = extractPresentedCredential(req);
         if (rawToken) {
           const authMethod = authMethodFromRequest(authReq);
           const principal = hashAuthPrincipal(rawToken, authMethod);
@@ -2450,7 +2447,6 @@ streamableHttpRouter.delete(
   "/:endpoint_name/mcp",
   lookupEndpoint,
   authenticateApiKey,
-  rateLimitMiddleware,
   async (req, res, next) => {
     const authReq = req as ApiKeyAuthenticatedRequest;
     const { namespaceUuid, endpointName } = authReq;

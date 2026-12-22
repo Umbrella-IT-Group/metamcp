@@ -363,8 +363,6 @@ describeIfDb(
         {
           name: `itest-ep-${RUN}`,
           namespaceUuid,
-          enableClientMaxRate: false,
-          enableMaxRate: false,
         },
         "mutation",
       );
@@ -380,8 +378,6 @@ describeIfDb(
               name: `itest-ep-${RUN}`,
               namespaceUuid,
               description: "synced",
-              enableClientMaxRate: false,
-              enableMaxRate: false,
             },
             "mutation",
           )

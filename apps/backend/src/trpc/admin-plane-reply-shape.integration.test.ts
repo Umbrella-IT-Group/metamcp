@@ -1603,8 +1603,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
     const endpointInput = (ns: string, over: Record<string, unknown> = {}) => ({
       name: uniq("rs-ep"),
       namespaceUuid: ns,
-      enableClientMaxRate: false,
-      enableMaxRate: false,
       ...over,
     });
 
@@ -1673,8 +1671,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
           uuid,
           name,
           namespaceUuid: ns,
-          enableClientMaxRate: false,
-          enableMaxRate: false,
           ...flags,
         });
 
@@ -1712,8 +1708,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         uuid: bothOff,
         name: bothOffName,
         namespaceUuid: ns,
-        enableClientMaxRate: false,
-        enableMaxRate: false,
       });
       expect(omitted.code).toBe("FORBIDDEN");
 
@@ -1721,8 +1715,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         uuid: bothOff,
         name: bothOffName,
         namespaceUuid: ns,
-        enableClientMaxRate: false,
-        enableMaxRate: false,
         enableApiKeyAuth: true,
       });
       expect(ok(allowed)).toBe(true);
@@ -1751,8 +1743,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
         uuid,
         name: input.name,
         namespaceUuid: ns,
-        enableClientMaxRate: false,
-        enableMaxRate: false,
         enableApiKeyAuth: false,
         enableOauth: false,
       });
@@ -1828,8 +1818,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
       const open = await operator("endpoints.create", {
         name: openName,
         namespaceUuid: ns,
-        enableClientMaxRate: false,
-        enableMaxRate: false,
         user_id: null,
       });
       expect(ok(open)).toBe(true);
@@ -1844,8 +1832,6 @@ describeIfDb("admin-plane reply shape and rails (real Postgres)", () => {
       const restricted = await operator("endpoints.create", {
         name: uniq("rs-class-restricted"),
         namespaceUuid: restrictedNs,
-        enableClientMaxRate: false,
-        enableMaxRate: false,
         restricted: true,
         user_id: null,
       });

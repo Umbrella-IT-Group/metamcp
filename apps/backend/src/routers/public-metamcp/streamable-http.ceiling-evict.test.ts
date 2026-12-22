@@ -94,9 +94,6 @@ vi.mock("@/middleware/api-key-oauth.middleware", () => ({
 vi.mock("@/middleware/lookup-endpoint-middleware", () => ({
   lookupEndpoint: vi.fn(),
 }));
-vi.mock("@/middleware/rate-limit.middleware", () => ({
-  rateLimitMiddleware: vi.fn(),
-}));
 
 vi.mock("@/db/repositories/mcp-sessions.repo", () => ({
   mcpSessionsRepository: {
@@ -130,7 +127,6 @@ vi.mock("../../lib/metamcp/log-store", () => ({
 import type { ApiKeyAuthenticatedRequest } from "@/middleware/api-key-oauth.middleware";
 import { authenticateApiKey } from "@/middleware/api-key-oauth.middleware";
 import { lookupEndpoint } from "@/middleware/lookup-endpoint-middleware";
-import { rateLimitMiddleware } from "@/middleware/rate-limit.middleware";
 
 import {
   countLiveSessionsForIdentity,
@@ -354,11 +350,6 @@ beforeAll(async () => {
     next();
   }) as never);
   vi.mocked(authenticateApiKey).mockImplementation(((
-    _req: express.Request,
-    _res: express.Response,
-    next: () => void,
-  ) => next()) as never);
-  vi.mocked(rateLimitMiddleware).mockImplementation(((
     _req: express.Request,
     _res: express.Response,
     next: () => void,

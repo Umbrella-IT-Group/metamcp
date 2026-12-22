@@ -118,16 +118,7 @@ export function EditEndpoint({
       namespaceUuid: "",
       enableApiKeyAuth: true,
       requireScopedApiKey: false,
-      enableMaxRate: false,
-      enableClientMaxRate: false,
-      maxRate: undefined,
-      maxRateSeconds: undefined,
-      clientMaxRate: undefined,
-      clientMaxRateSeconds: undefined,
-      clientMaxRateStrategy: "ip",
-      clientMaxRateStrategyKey: "",
       enableOauth: true,
-      useQueryParamAuth: false,
     },
   });
 
@@ -140,16 +131,7 @@ export function EditEndpoint({
         namespaceUuid: endpoint.namespace.uuid,
         enableApiKeyAuth: endpoint.enable_api_key_auth ?? true,
         requireScopedApiKey: endpoint.require_scoped_api_key ?? false,
-        enableMaxRate: endpoint.enableMaxRate,
-        enableClientMaxRate: endpoint.enableClientMaxRate,
-        maxRate: endpoint.maxRate,
-        maxRateSeconds: endpoint.maxRateSeconds,
-        clientMaxRate: endpoint.clientMaxRate,
-        clientMaxRateSeconds: endpoint.clientMaxRateSeconds,
-        clientMaxRateStrategy: endpoint.clientMaxRateStrategy,
-        clientMaxRateStrategyKey: endpoint.clientMaxRateStrategyKey,
         enableOauth: endpoint.enable_oauth ?? false,
-        useQueryParamAuth: endpoint.use_query_param_auth ?? false,
       });
       setSelectedNamespaceUuid(endpoint.namespace.uuid);
       setSelectedNamespaceName(endpoint.namespace.name);
@@ -181,16 +163,7 @@ export function EditEndpoint({
         namespaceUuid: data.namespaceUuid,
         enableApiKeyAuth: data.enableApiKeyAuth,
         requireScopedApiKey: data.requireScopedApiKey,
-        enableMaxRate: data.enableMaxRate,
-        enableClientMaxRate: data.enableClientMaxRate,
-        maxRate: data.maxRate,
-        maxRateSeconds: data.maxRateSeconds,
-        clientMaxRate: data.clientMaxRate,
-        clientMaxRateSeconds: data.clientMaxRateSeconds,
-        clientMaxRateStrategy: data.clientMaxRateStrategy,
-        clientMaxRateStrategyKey: data.clientMaxRateStrategyKey,
         enableOauth: data.enableOauth,
-        useQueryParamAuth: data.useQueryParamAuth,
       };
       // Use tRPC mutation
       updateEndpointMutation.mutate(apiPayload);
@@ -213,7 +186,6 @@ export function EditEndpoint({
       enableApiKeyAuth: true,
       requireScopedApiKey: false,
       enableOauth: true,
-      useQueryParamAuth: false,
     });
     setSelectedNamespaceUuid("");
     setSelectedNamespaceName("");
@@ -329,244 +301,6 @@ export function EditEndpoint({
                 {t("endpoints:edit.namespaceHelpText")}
               </p>
             </div>
-            {/* Rate Limit Settings */}
-            <div className="space-y-4 border-t pt-4">
-              <h4 className="text-sm font-medium">
-                {t("endpoints:rateLimit")}
-              </h4>
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <label className="text-sm font-medium">
-                    {t("endpoints:enableMaxRate")}
-                  </label>
-                  <p className="text-xs text-muted-foreground">
-                    {t("endpoints:enableMaxRateDescription")}
-                  </p>
-                </div>
-                <Switch
-                  checked={editForm.watch("enableMaxRate")}
-                  onCheckedChange={(checked) => {
-                    editForm.setValue("enableMaxRate", checked);
-                    if (!checked) {
-                      editForm.setValue("maxRate", undefined);
-                      editForm.setValue("maxRateSeconds", undefined);
-                      editForm.clearErrors(["maxRate", "maxRateSeconds"]);
-                    }
-                  }}
-                  disabled={isUpdating}
-                />
-              </div>
-              {editForm.watch("enableMaxRate") && (
-                <>
-                  <div className="flex flex-col gap-2">
-                    <label htmlFor="maxRate" className="text-sm font-medium">
-                      {t("endpoints:maxRate")}
-                    </label>
-                    <Input
-                      id="maxRate"
-                      {...editForm.register("maxRate", { valueAsNumber: true })}
-                      placeholder={t("endpoints:maxRatePlaceholder")}
-                      type="number"
-                    />
-                    {editForm.formState.errors.maxRate && (
-                      <p className="text-sm text-red-500">
-                        {editForm.formState.errors.maxRate.message}
-                      </p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {t("endpoints:maxRateDescription")}
-                    </p>
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label
-                      htmlFor="maxRateSeconds"
-                      className="text-sm font-medium"
-                    >
-                      {t("endpoints:maxRateSeconds")}
-                    </label>
-                    <Input
-                      id="maxRateSeconds"
-                      type="number"
-                      {...editForm.register("maxRateSeconds", {
-                        valueAsNumber: true,
-                      })}
-                      placeholder={t("endpoints:maxRateSecondsPlaceholder")}
-                    />
-                    {editForm.formState.errors.maxRateSeconds && (
-                      <p className="text-sm text-red-500">
-                        {editForm.formState.errors.maxRateSeconds.message}
-                      </p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {t("endpoints:maxRateSecondsDescription")}
-                    </p>
-                  </div>
-                </>
-              )}
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <label className="text-sm font-medium">
-                    {t("endpoints:enableClientMaxRate")}
-                  </label>
-                  <p className="text-xs text-muted-foreground">
-                    {t("endpoints:enableClientMaxRateDescription")}
-                  </p>
-                </div>
-                <Switch
-                  checked={editForm.watch("enableClientMaxRate")}
-                  onCheckedChange={(checked) => {
-                    editForm.setValue("enableClientMaxRate", checked);
-                    if (!checked) {
-                      editForm.setValue("clientMaxRate", undefined);
-                      editForm.setValue("clientMaxRateSeconds", undefined);
-                      editForm.clearErrors([
-                        "clientMaxRate",
-                        "clientMaxRateSeconds",
-                      ]);
-                    }
-                  }}
-                  disabled={isUpdating}
-                />
-              </div>
-              {editForm.watch("enableClientMaxRate") && (
-                <>
-                  <div className="flex flex-col gap-2">
-                    <label
-                      htmlFor="clientMaxRate"
-                      className="text-sm font-medium"
-                    >
-                      {t("endpoints:clientMaxRate")}
-                    </label>
-                    <Input
-                      id="clientMaxRate"
-                      {...editForm.register("clientMaxRate", {
-                        valueAsNumber: true,
-                      })}
-                      type="number"
-                      placeholder={t("endpoints:clientMaxRatePlaceholder")}
-                    />
-                    {editForm.formState.errors.clientMaxRate && (
-                      <p className="text-sm text-red-500">
-                        {editForm.formState.errors.clientMaxRate.message}
-                      </p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {t("endpoints:clientMaxRateDescription")}
-                    </p>
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label
-                      htmlFor="clientMaxRateSeconds"
-                      className="text-sm font-medium"
-                    >
-                      {t("endpoints:clientMaxRateSeconds")}
-                    </label>
-                    <Input
-                      id="clientMaxRateSeconds"
-                      {...editForm.register("clientMaxRateSeconds", {
-                        valueAsNumber: true,
-                      })}
-                      placeholder={t(
-                        "endpoints:clientMaxRateSecondsPlaceholder",
-                      )}
-                      type="number"
-                    />
-                    {editForm.formState.errors.clientMaxRateSeconds && (
-                      <p className="text-sm text-red-500">
-                        {editForm.formState.errors.clientMaxRateSeconds.message}
-                      </p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {t("endpoints:clientMaxRateSecondsDescription")}
-                    </p>
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label
-                      htmlFor="clientMaxRateStrategy"
-                      className="text-sm font-medium"
-                    >
-                      {t("endpoints:clientMaxRateStrategy")}
-                    </label>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="outline"
-                          className="w-full justify-between"
-                          type="button"
-                        >
-                          <span>
-                            {editForm.watch("clientMaxRateStrategy") === null
-                              ? t("endpoints:selectStrategy")
-                              : editForm.watch("clientMaxRateStrategy") === "ip"
-                                ? t("endpoints:ipStrategy")
-                                : editForm.watch("clientMaxRateStrategy") ===
-                                    "header"
-                                  ? t("endpoints:headerStrategy")
-                                  : t("endpoints:selectStrategy")}
-                          </span>
-                          <ChevronDown className="h-4 w-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-[var(--radix-dropdown-menu-trigger-width)]">
-                        <DropdownMenuItem
-                          onClick={() =>
-                            editForm.setValue("clientMaxRateStrategy", "ip")
-                          }
-                        >
-                          {t("endpoints:ipStrategy")}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          onClick={() =>
-                            editForm.setValue("clientMaxRateStrategy", "header")
-                          }
-                        >
-                          {t("endpoints:headerStrategy")}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    {editForm.formState.errors.clientMaxRateStrategy && (
-                      <p className="text-sm text-red-500">
-                        {
-                          editForm.formState.errors.clientMaxRateStrategy
-                            .message
-                        }
-                      </p>
-                    )}
-                    <p className="text-xs text-muted-foreground">
-                      {t("endpoints:clientMaxRateStrategyDescription")}
-                    </p>
-                  </div>
-                  {editForm.watch("clientMaxRateStrategy") === "header" && (
-                    <div className="flex flex-col gap-2">
-                      <label
-                        htmlFor="clientMaxRateStrategyKey"
-                        className="text-sm font-medium"
-                      >
-                        {t("endpoints:clientMaxRateStrategyKey")}
-                      </label>
-                      <Input
-                        id="clientMaxRateStrategyKey"
-                        {...editForm.register("clientMaxRateStrategyKey")}
-                        placeholder={t(
-                          "endpoints:clientMaxRateStrategyKeyPlaceholder",
-                        )}
-                      />
-                      {editForm.formState.errors.clientMaxRateStrategyKey && (
-                        <p className="text-sm text-red-500">
-                          {
-                            editForm.formState.errors.clientMaxRateStrategyKey
-                              .message
-                          }
-                        </p>
-                      )}
-                      <p className="text-xs text-muted-foreground">
-                        {t("endpoints:clientMaxRateStrategyKeyDescription")}
-                      </p>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
             {/* API Key Authentication Settings */}
             <div className="space-y-4 border-t pt-4">
               <h4 className="text-sm font-medium">
@@ -608,27 +342,6 @@ export function EditEndpoint({
                     checked={editForm.watch("requireScopedApiKey")}
                     onCheckedChange={(checked) =>
                       editForm.setValue("requireScopedApiKey", checked)
-                    }
-                    disabled={isUpdating}
-                  />
-                </div>
-              )}
-
-              {/* Query Parameter Auth */}
-              {editForm.watch("enableApiKeyAuth") && (
-                <div className="flex items-center justify-between">
-                  <div className="space-y-0.5">
-                    <label className="text-sm font-medium">
-                      {t("endpoints:edit.useQueryParamAuthLabel")}
-                    </label>
-                    <p className="text-xs text-muted-foreground">
-                      {t("endpoints:edit.useQueryParamAuthDescription")}
-                    </p>
-                  </div>
-                  <Switch
-                    checked={editForm.watch("useQueryParamAuth")}
-                    onCheckedChange={(checked) =>
-                      editForm.setValue("useQueryParamAuth", checked)
                     }
                     disabled={isUpdating}
                   />
