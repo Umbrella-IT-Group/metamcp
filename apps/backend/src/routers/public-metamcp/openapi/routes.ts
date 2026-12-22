@@ -12,7 +12,11 @@ import { lookupEndpoint } from "../../../middleware/lookup-endpoint-middleware";
 import { createMiddlewareEnabledHandlers } from "./handlers";
 import { generateOpenApiSchema } from "./schema-generator";
 import { executeToolWithMiddleware } from "./tool-execution";
-import { ListingUnavailableError, ToolExecutionRequest } from "./types";
+import {
+  ListingUnavailableError,
+  ToolExecutionRequest,
+  UNAVAILABLE_SERVERS_META,
+} from "./types";
 
 const openApiRouter = express.Router();
 
@@ -55,6 +59,10 @@ openApiRouter.get(
         endpointName,
       );
 
+      const missing = result._meta?.[UNAVAILABLE_SERVERS_META];
+      if (Array.isArray(missing)) {
+        res.set("Gateway-Unavailable", missing.join(", "));
+      }
       res.json(openApiSchema);
     } catch (error) {
       logger.error("Error generating OpenAPI schema:", error);
