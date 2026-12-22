@@ -11,22 +11,12 @@ type AuthenticatedRequest = express.Request & {
  * Admin-only gate for the ENTIRE `/mcp-proxy` surface.
  *
  * Why the whole surface, not just one route: `/mcp-proxy/*` is the MCP
- * Inspector, an operator dev tool that proxies a browser session straight at
- * an MCP transport. Its STDIO branch hands a command to `spawn()` with the
- * backend's full `process.env` (`routers/mcp-proxy/server.ts`
- * `createTransport` -> `ProcessManagedStdioTransport.start`), so being able to
- * reach this router at all starts processes on the gateway host as the gateway
- * user. That command used to be read from the QUERY STRING, which made it
- * arbitrary command execution; it now comes from the `mcp_servers` row only
- * (`findRegisteredStdioServer`), so what is reachable here is "start any
- * REGISTERED server" rather than "run anything". This gate is still what
- * decides who may do that, and it is not the sourcing fix's backstop nor the
- * other way round. Until this gate the only check was
- * `betterAuthMcpMiddleware`, which
- * proves a valid session and nothing else — every member-role account could
- * run commands on the gateway. Gating route-by-route would leave the next
- * route added to this router unprotected, so the gate sits at the parent
- * router (`routers/mcp-proxy.ts`) and covers stdio, sse, message, mcp
+ * Inspector, an operator dev tool that connects a browser session straight to
+ * a registered MCP server, with that server's stored headers and bearer, or to
+ * an address the operator types in. `betterAuthMcpMiddleware` proves a valid
+ * session and nothing else, so the role is checked here. Gating route-by-route
+ * would leave the next route added to this router unprotected, so the gate
+ * sits at the parent router (`routers/mcp-proxy.ts`) and covers mcp
  * GET/POST/DELETE, health, and every future addition.
  *
  * Why `req.user.role` is trustworthy here: `betterAuthMcpMiddleware` sets
@@ -43,12 +33,6 @@ type AuthenticatedRequest = express.Request & {
  * Fail-closed by construction: the test is positive (`role === "admin"`
  * passes), so a missing user, a missing role, an unknown role, or any future
  * change to the session payload shape all land on 403 rather than on access.
- *
- * Second consumer, so "the ENTIRE `/mcp-proxy` surface" above is now where
- * this gate started rather than everywhere it runs: the two operator routes
- * in `routers/public-metamcp/admin.ts` (`reset-errors`, `error-status`) apply
- * it per route, because their router shares a mount with the API-key data
- * plane that must never be asked for a session cookie.
  */
 export const requireAdminMcpMiddleware = (
   req: express.Request,

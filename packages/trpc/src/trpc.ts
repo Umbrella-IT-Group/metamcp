@@ -242,9 +242,6 @@ export const ADMIN_PLANE_SYNC_PROCEDURES: ReadonlySet<string> = new Set([
  *    by the fingerprint `apiKeys.removalImpact` read). Each refuses an
  *    admin-plane key, the calling key included; the broad `apiKeys.update`
  *    and `.delete` stay human-only.
- *  - `mcpServers.resetErrors`, the twin of the cookie-only REST reset route
- *    and sharing its implementation: the ERROR status change and its audit
- *    row commit together, and connection recovery starts after the commit.
  *  - `logs.history`, the bounded (paged, at most 200 rows) diagnostic
  *    history, with credential-shaped text redacted for an admin-plane key.
  *  - The leaf-only topology removals (contract 4): `endpoints.remove`,
@@ -275,7 +272,6 @@ export const ADMIN_PLANE_OPERATOR_PROCEDURES: ReadonlySet<string> = new Set([
   "frontend.apiKeys.remove",
   "frontend.apiKeys.rename",
   "frontend.logs.history",
-  "frontend.mcpServers.resetErrors",
   "frontend.accessGroups.addEndpoint",
   "frontend.accessGroups.addMember",
   "frontend.accessGroups.create",
@@ -338,7 +334,6 @@ export const ADMIN_PLANE_OPERATOR_MUTATIONS: ReadonlySet<string> = new Set([
   "frontend.endpoints.update",
   "frontend.mcpServers.create",
   "frontend.mcpServers.remove",
-  "frontend.mcpServers.resetErrors",
   "frontend.mcpServers.update",
   "frontend.namespaces.create",
   "frontend.namespaces.refreshTools",
@@ -416,8 +411,11 @@ export const ADMIN_PLANE_HUMAN_ONLY_PROCEDURES: ReadonlySet<string> = new Set([
  *
  *  - 2: the rails, the reason field, the change budget, `audit.list`.
  *  - 3: the key lifecycle procedures (reactivate, rename, removalImpact,
- *    remove), `mcpServers.resetErrors`, `logs.history`, and the
- *    `confirmations` field (ADMIN_PLANE_OPERATOR_CONFIRMATIONS).
+ *    remove), `logs.history`, and the `confirmations` field
+ *    (ADMIN_PLANE_OPERATOR_CONFIRMATIONS). It also had
+ *    `mcpServers.resetErrors`, which went with the server ERROR status. The
+ *    version stayed: the reply lists the procedures, and tooling that knows
+ *    this contract reads that list before it sends one.
  *  - 4: the leaf-only topology removals (`endpoints`, `namespaces` and
  *    `mcpServers` `.removalImpact` and `.remove`) and their confirmations.
  */
@@ -448,8 +446,8 @@ export const ADMIN_PLANE_OPERATOR_CONFIRMATIONS: Readonly<
  *  - `server-reads-redacted-v1`: every server object an admin-plane key reads
  *    or receives back (`mcpServers.list`, `listAll`, `get`, `create` and
  *    `update` replies, and the servers embedded in `namespaces.get`) keeps its
- *    `env` and `headers` names with empty values, and carries no command,
- *    arguments or URL (see ServerDetailLevel).
+ *    `headers` names with empty values, and carries no URL (see
+ *    ServerDetailLevel).
  *  - `server-update-metadata-only-v1`: `mcpServers.update` accepts the strict
  *    `metadata_only` request (a rename and/or a description) and an
  *    operator-scope key may send nothing else.
@@ -466,12 +464,11 @@ export const ADMIN_PLANE_OPERATOR_MARKERS: readonly string[] = [
  * as the least):
  *
  *  - `full`: a person signed in as an administrator, who edits the connection
- *    in the admin UI: command, arguments, environment, URL and headers as
- *    stored. The stored bearer token is never returned at any level.
- *  - `names_only`: an admin-plane API key of either scope. `env` and `headers`
- *    keep their names and every value is the empty string; the command, the
- *    arguments and the URL (a path, query or fragment can carry a credential
- *    too) are withheld as the schema's own null and empty values. What the
+ *    in the admin UI: URL and headers as stored. The stored bearer token is
+ *    never returned at any level.
+ *  - `names_only`: an admin-plane API key of either scope. `headers` keeps its
+ *    names and every value is the empty string; the URL (a path, query or
+ *    fragment can carry a credential too) is withheld as null. What the
  *    tooling needs is the name and the uuid.
  *  - `redacted`: everyone else (a member): nothing of the connection.
  */

@@ -9,12 +9,6 @@ import logger from "../utils/logger";
 import { initializeEnvironmentConfiguration } from "./bootstrap.service";
 import { describeDbError } from "./db-error-summary";
 import { metaMcpServerPool } from "./metamcp";
-import { serverErrorTracker } from "./metamcp/server-error-tracker";
-import {
-  isStdioServerType,
-  stdioServersAllowed,
-  warnStdioServerSkipped,
-} from "./metamcp/stdio-policy";
 import { convertDbServerToParams } from "./metamcp/utils";
 
 /**
@@ -84,16 +78,6 @@ export async function initializeIdleServers() {
       "Initializing idle servers for all namespaces and all MCP servers...",
     );
 
-    // Reset all ERROR statuses so servers get a fresh chance on restart
-    const resetCount = await mcpServersRepository.resetAllErrorStatuses();
-    if (resetCount > 0) {
-      console.log(
-        `Reset ${resetCount} server(s) from ERROR to NONE status on startup`,
-      );
-    }
-    // Also clear in-memory crash attempt counters
-    serverErrorTracker.resetAllAttempts();
-
     // Fetch all namespaces from the database
     const namespaces = await namespacesRepository.findAll();
     const namespaceUuids = namespaces.map((namespace) => namespace.uuid);
@@ -111,17 +95,12 @@ export async function initializeIdleServers() {
     const allDbServers = await mcpServersRepository.findAll();
     console.log(`Found ${allDbServers.length} total MCP servers in database`);
 
-    // Convert all database servers to ServerParameters format. Stored stdio
-    // rows are skipped first while stdio servers are disabled (see
-    // ./metamcp/stdio-policy): not converted, not warmed, one warning each,
-    // and the rows themselves are left as they are. This is the boot path
-    // only; the pool's transport factory refuses them on every other path.
+    // Convert all database servers to ServerParameters format. A row stored
+    // with a connection type the gateway no longer supports converts to null
+    // (with one warning that names it), so it is never warmed; the row itself
+    // is left as it is.
     const allServerParams: Record<string, ServerParameters> = {};
     for (const dbServer of allDbServers) {
-      if (isStdioServerType(dbServer.type) && !stdioServersAllowed()) {
-        warnStdioServerSkipped(dbServer);
-        continue;
-      }
       const serverParams = await convertDbServerToParams(dbServer);
       if (serverParams) {
         allServerParams[dbServer.uuid] = serverParams;

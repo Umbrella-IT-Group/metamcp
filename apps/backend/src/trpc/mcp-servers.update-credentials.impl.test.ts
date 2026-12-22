@@ -52,9 +52,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
 vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
   clearOverrideCache: vi.fn(),
 }));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: { resetServerErrorState: vi.fn(async () => undefined) },
-}));
 vi.mock("../lib/metamcp/utils", () => ({
   convertDbServerToParams: vi.fn(async () => undefined),
 }));
@@ -80,13 +77,9 @@ const row = (overrides: Record<string, unknown> = {}) =>
     name: "vendor",
     description: null,
     type: "STREAMABLE_HTTP",
-    command: null,
-    args: [],
-    env: {},
     url: "http://mcp-vendor:3000/mcp",
     bearerToken: "enc:v1:stored",
     headers: {},
-    error_status: "NONE",
     created_at: new Date("2026-11-01T00:00:00Z"),
     user_id: null,
     ...overrides,

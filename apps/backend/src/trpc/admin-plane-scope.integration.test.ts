@@ -23,6 +23,7 @@
 
 import type { AddressInfo } from "node:net";
 
+import { UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE } from "@repo/zod-types";
 import express from "express";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -671,51 +672,40 @@ describeIfDb(
     );
 
     // mcpServers.create stays on the allowlist for the sync tooling, so the
-    // allowlist alone would let this key register a command for the gateway
-    // to run. The stdio policy is what refuses it: with ALLOW_STDIO_SERVERS
-    // unset (production), the key gets BAD_REQUEST and no row is written.
-    it("cannot register a stdio server through an allowlisted procedure", async () => {
-      const { STDIO_SERVERS_DISABLED_MESSAGE } = await import(
-        "../lib/metamcp/stdio-policy"
-      );
-      const saved = process.env.ALLOW_STDIO_SERVERS;
-      delete process.env.ALLOW_STDIO_SERVERS;
-      try {
-        const name = `itest-srv-${RUN}-stdio`;
-        // The API requires `type`, so an omitted type never reaches the
-        // policy (input validation refuses it first); STDIO is the case.
-        for (const input of [{ name, type: "STDIO", command: "/bin/true" }]) {
-          // TEST-EDIT (SPEC): the sync key, the scope that creates servers; an
-          // operator-scope key is refused before the policy is reached.
-          const reply = await trpc(
-            "frontend.mcpServers.create",
-            input,
-            "mutation",
-            {
-              authorization: `Bearer ${ciKey}`,
-            },
-          );
-          // The policy's own message, so an input-validation 400 cannot pass.
-          expect({
-            status: reply.status,
-            code: reply.code,
-            message: reply.message,
-          }).toEqual({
-            status: 400,
-            code: "BAD_REQUEST",
-            message: STDIO_SERVERS_DISABLED_MESSAGE,
-          });
-        }
+    // allowlist does not refuse a server the gateway cannot connect to. The
+    // connection-type gate does: BAD_REQUEST, and no row is written.
+    it.each([
+      ["stdio", { type: "STDIO", command: "/bin/true" }],
+      ["SSE", { type: "SSE", url: "http://192.0.2.10:9/sse" }],
+    ])(
+      "cannot register a server of the removed %s type through an allowlisted procedure",
+      async (label, connection) => {
+        const name = `itest-srv-${RUN}-${label}`;
+        // TEST-EDIT (SPEC): the sync key, the scope that creates servers; an
+        // operator-scope key is refused before the gate is reached.
+        const reply = await trpc(
+          "frontend.mcpServers.create",
+          { name, ...connection },
+          "mutation",
+          { authorization: `Bearer ${ciKey}` },
+        );
+        // The gate's own message, so an input-validation 400 cannot pass.
+        expect({
+          status: reply.status,
+          code: reply.code,
+          message: reply.message,
+        }).toEqual({
+          status: 400,
+          code: "BAD_REQUEST",
+          message: UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE,
+        });
         const { rows } = await suiteLock.query(
           `SELECT count(*)::int AS n FROM mcp_servers WHERE name = $1`,
           [name],
         );
         expect(rows[0].n).toBe(0);
-      } finally {
-        if (saved === undefined) delete process.env.ALLOW_STDIO_SERVERS;
-        else process.env.ALLOW_STDIO_SERVERS = saved;
-      }
-    });
+      },
+    );
 
     it("answers a mixed batch per procedure", async () => {
       const res = await fetch(

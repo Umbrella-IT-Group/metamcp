@@ -8,9 +8,9 @@
  *    (`full`) sees it; the time shows at every level;
  *  - a server with no failure on record is serialized exactly as before (no
  *    new key), and a failing server differs from a healthy one only by the new
- *    key: `error_status` and every other field are untouched;
+ *    key: every other field is untouched;
  *  - listing reads the pool and tells it nothing: no reconnect, no
- *    invalidation, no error-tracker call.
+ *    invalidation.
  *
  * Oracle: the existing `list` contract (mcp-servers.admin-plane-scope.impl
  * test, "the listings") plus the owner's direction on the issue: a separate
@@ -49,14 +49,10 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
     invalidateOpenApiSessions: vi.fn(),
   },
 }));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: { resetServerErrorState: vi.fn() },
-}));
 vi.mock("../lib/metamcp/utils", () => ({ convertDbServerToParams: vi.fn() }));
 
 import { mcpServersRepository } from "../db/repositories";
 import { mcpServerPool } from "../lib/metamcp/mcp-server-pool";
-import { serverErrorTracker } from "../lib/metamcp/server-error-tracker";
 import { mcpServersImplementations } from "./mcp-servers.impl";
 
 const FAILING = "11111111-1111-4111-8111-111111111111";
@@ -70,13 +66,9 @@ const row = (uuid: string, overrides: Record<string, unknown> = {}) =>
     name: `server-${uuid.slice(0, 4)}`,
     description: null,
     type: "STREAMABLE_HTTP",
-    command: null,
-    args: [],
-    env: {},
     url: "https://stage.example.org/mcp",
     bearerToken: null,
     headers: {},
-    error_status: "NONE",
     created_at: new Date("2026-11-01T00:00:00Z"),
     user_id: null,
     ...overrides,
@@ -137,7 +129,7 @@ describe("mcpServers.list last_connect_failure", () => {
     },
   );
 
-  it("changes nothing else about the row: same fields, same error_status", async () => {
+  it("changes nothing else about the row: same fields, same values", async () => {
     const before = await byUuid("full");
     failures({ [FAILING]: { at: FAILED_AT, reason: REASON } });
 
@@ -146,13 +138,12 @@ describe("mcpServers.list last_connect_failure", () => {
     const { last_connect_failure: added, ...rest } = after[FAILING] ?? {};
     expect(added).toBeDefined();
     expect(rest).toEqual(before[FAILING]);
-    expect(after[FAILING]?.error_status).toBe("NONE");
     // The healthy neighbour is untouched, with no new key at all.
     expect(after[HEALTHY]).toEqual(before[HEALTHY]);
     expect(after[HEALTHY]).not.toHaveProperty("last_connect_failure");
   });
 
-  it("only reads the pool: nothing is reconnected, invalidated or counted as an error", async () => {
+  it("only reads the pool: nothing is reconnected or invalidated", async () => {
     failures({ [FAILING]: { at: FAILED_AT, reason: REASON } });
 
     await byUuid("full");
@@ -160,6 +151,5 @@ describe("mcpServers.list last_connect_failure", () => {
     expect(mcpServerPool.invalidateServerConnection).not.toHaveBeenCalled();
     expect(mcpServerPool.invalidateIdleSession).not.toHaveBeenCalled();
     expect(mcpServerPool.ensureIdleSessionForNewServer).not.toHaveBeenCalled();
-    expect(serverErrorTracker.resetServerErrorState).not.toHaveBeenCalled();
   });
 });

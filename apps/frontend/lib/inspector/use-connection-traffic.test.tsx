@@ -42,9 +42,6 @@ function connection(captureTraffic: boolean) {
   function Consumer() {
     current = useConnection({
       mcpServerUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      transportType: "STREAMABLE_HTTP",
-      command: "",
-      args: "",
       url: "/mcp-proxy/metamcp/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/mcp",
       isMetaMCP: true,
       captureTraffic,

@@ -314,12 +314,11 @@ async function serverState(
   { userId }: RemovalCaller,
   lock: boolean,
 ): Promise<TopologyRemovalState | null> {
-  // Never the connection columns (command, args, env, url, headers, bearer
-  // token): the row version binds them without reading them.
+  // Never the connection columns (url, headers, bearer token): the row version
+  // binds them without reading them.
   const [row] = await rows(
     executor,
-    sql`SELECT uuid, name, user_id, xmin::text AS version, type, error_status,
-          created_at
+    sql`SELECT uuid, name, user_id, xmin::text AS version, type, created_at
         FROM mcp_servers WHERE uuid = ${uuid} AND ${visibleTarget(userId)}${forUpdate(lock)}`,
   );
   if (!row) return null;
@@ -400,7 +399,6 @@ async function serverState(
     version: text(row.version),
     fields: {
       type: text(row.type),
-      error_status: text(row.error_status),
       created_at: iso(row.created_at),
     },
     blockers,

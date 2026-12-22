@@ -11,10 +11,6 @@
  *  - apiKeys.removalImpact and apiKeys.remove: leaf-only (an inactive
  *    data-plane key), confirmed by name and by the impact fingerprint read
  *    beforehand, with a credential-free snapshot in the audit row;
- *  - mcpServers.resetErrors: the error status and the audit row commit
- *    together, connection recovery starts only after the commit and reports
- *    on its own, and the REST route it shares an implementation with stays
- *    reachable by a browser session only;
  *  - logs.history for an operator key, with credential-shaped text redacted;
  *  - the operator contract (apiKeys.operatorCapabilities) and the audit read
  *    of the new rows.
@@ -23,19 +19,8 @@
  * back when its audit row cannot be written (a database trigger refuses the
  * insert, a real statement failure inside the transaction).
  */
-import type { AddressInfo } from "node:net";
-
-import express from "express";
 import { Client } from "pg";
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   createFixture,
@@ -46,18 +31,11 @@ import {
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const describeIfDb = describe.skipIf(!TEST_DATABASE_URL);
 
-const pool = vi.hoisted(() => ({
-  ensureIdleSessionForNewServer: vi.fn(),
-  getPoolStatus: vi.fn(),
-  ensureIdleServers: vi.fn(),
-}));
-
 const quiet = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 vi.mock("@/utils/logger", () => ({ default: quiet }));
 vi.mock("../lib/metamcp/mcp-server-pool", () => ({
   mcpServerPool: {
-    ensureIdleSessionForNewServer: pool.ensureIdleSessionForNewServer,
-    getPoolStatus: pool.getPoolStatus,
+    ensureIdleSessionForNewServer: vi.fn().mockResolvedValue(undefined),
     cleanupIdleSession: vi.fn().mockResolvedValue(undefined),
     invalidateIdleSession: vi.fn().mockResolvedValue(undefined),
     invalidateServerConnection: vi.fn().mockResolvedValue(undefined),
@@ -65,7 +43,6 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({
 }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: {
-    ensureIdleServers: pool.ensureIdleServers,
     ensureIdleServerForNewNamespace: vi.fn().mockResolvedValue(undefined),
     cleanupIdleServer: vi.fn().mockResolvedValue(undefined),
     invalidateIdleServers: vi.fn().mockResolvedValue(undefined),
@@ -251,18 +228,6 @@ describeIfDb("admin-plane key powers (real Postgres)", () => {
   afterAll(async () => {
     await barrier?.end();
     await fx?.close();
-  });
-
-  beforeEach(() => {
-    pool.ensureIdleSessionForNewServer.mockReset();
-    pool.ensureIdleSessionForNewServer.mockResolvedValue(undefined);
-    pool.getPoolStatus.mockReset();
-    pool.getPoolStatus.mockReturnValue({
-      idleServerUuids: [],
-      perServerCounts: {},
-    });
-    pool.ensureIdleServers.mockReset();
-    pool.ensureIdleServers.mockResolvedValue(undefined);
   });
 
   // ---------------------------------------------------------------------------
@@ -1037,251 +1002,6 @@ describeIfDb("admin-plane key powers (real Postgres)", () => {
   });
 
   // ---------------------------------------------------------------------------
-  describe("mcpServers.resetErrors", () => {
-    const server = async (stem: string, status: "ERROR" | "NONE") => {
-      const name = uniq(stem).replace(/[^A-Za-z0-9_-]/g, "_");
-      const [row] = await one(
-        `INSERT INTO mcp_servers (name, type, url, error_status)
-         VALUES ($1, 'STREAMABLE_HTTP', 'http://backend.internal:8000/mcp', $2)
-         RETURNING uuid`,
-        [name, status],
-      );
-      return { uuid: row.uuid as string, name };
-    };
-    const statusOf = async (uuid: string) =>
-      (
-        await one(`SELECT error_status FROM mcp_servers WHERE uuid = $1`, [
-          uuid,
-        ])
-      )[0]?.error_status;
-    const resetErrors = (input: unknown, key?: string) =>
-      operator("mcpServers.resetErrors", input, key);
-    type ResetReply = {
-      reset: Array<{ uuid: string; name: string }>;
-      recovery: {
-        status: string;
-        servers: Array<{ uuid: string; name: string; status: string }>;
-      };
-    };
-
-    afterAll(async () => {
-      await one(`DELETE FROM mcp_servers WHERE name LIKE $1`, [`%${fx.run}`]);
-    });
-
-    it("clears one server's error status with its audit row in one transaction, then starts recovery after the commit", async () => {
-      const s = await server("reset-one", "ERROR");
-      // Another server in ERROR, which a reset of the first must not touch.
-      const bystander = await server("reset-one-bystander", "ERROR");
-      const seenAtRecovery: Array<{ status: unknown; rows: number }> = [];
-      pool.ensureIdleSessionForNewServer.mockImplementation(async (uuid) => {
-        // Read on the test's own connection: what is committed.
-        seenAtRecovery.push({
-          status: await statusOf(uuid),
-          rows: (await changeRows(uuid, "mcpserver.errors.reset")).length,
-        });
-      });
-      pool.getPoolStatus.mockReturnValue({
-        idleServerUuids: [s.uuid],
-        perServerCounts: { [s.uuid]: 1 },
-      });
-
-      const reply = await resetErrors({ serverUuid: s.uuid });
-
-      expect(reply.status).toBe(200);
-      const data = reply.data as ResetReply;
-      expect(data.reset).toEqual([{ uuid: s.uuid, name: s.name }]);
-      expect(data.recovery).toEqual({
-        status: "succeeded",
-        servers: [{ uuid: s.uuid, name: s.name, status: "connected" }],
-      });
-      expect(await statusOf(s.uuid)).toBe("NONE");
-      expect(await statusOf(bystander.uuid)).toBe("ERROR");
-      expect(seenAtRecovery).toEqual([{ status: "NONE", rows: 1 }]);
-      const rows = await changeRows(s.uuid, "mcpserver.errors.reset");
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({
-        actor_type: "api_key",
-        actor_id: fx.operator.uuid,
-        target_type: "mcp_server",
-      });
-      expect(rows[0].detail).toMatchObject({
-        selection: "one",
-        server_uuids: [s.uuid],
-        reset_count: 1,
-        budget_class: "change",
-        reason: DEFAULT_REASON,
-      });
-    });
-
-    it("answers an unknown server with NOT_FOUND and starts nothing", async () => {
-      const reply = await resetErrors({
-        serverUuid: "0f0e0d0c-0b0a-4908-8706-050403020101",
-      });
-      expect(reply.code).toBe("NOT_FOUND");
-      expect(pool.ensureIdleSessionForNewServer).not.toHaveBeenCalled();
-    });
-
-    it("answers a server that is not in error with an empty reset, no row and no recovery", async () => {
-      const s = await server("reset-healthy", "NONE");
-      const reply = await resetErrors({ serverUuid: s.uuid });
-      expect(reply.status).toBe(200);
-      expect(reply.data).toEqual({
-        reset: [],
-        recovery: { status: "not_needed", servers: [] },
-      });
-      expect(await changeRows(s.uuid, "mcpserver.errors.reset")).toHaveLength(
-        0,
-      );
-      expect(pool.ensureIdleSessionForNewServer).not.toHaveBeenCalled();
-    });
-
-    it("resets every server in error when none is named, as one audited change", async () => {
-      const a = await server("reset-all-a", "ERROR");
-      const b = await server("reset-all-b", "ERROR");
-      const healthy = await server("reset-all-ok", "NONE");
-
-      const reply = await resetErrors({});
-
-      expect(reply.status).toBe(200);
-      const data = reply.data as ResetReply;
-      const resetUuids = data.reset.map((s) => s.uuid);
-      expect(resetUuids).toEqual(expect.arrayContaining([a.uuid, b.uuid]));
-      expect(resetUuids).not.toContain(healthy.uuid);
-      expect(await statusOf(a.uuid)).toBe("NONE");
-      expect(await statusOf(b.uuid)).toBe("NONE");
-      const rows = await fx.auditNow(
-        `action = 'mcpserver.errors.reset' AND actor_id = $1 AND detail->>'selection' = 'all_in_error' AND detail->'server_uuids' ? $2`,
-        [fx.operator.uuid, a.uuid],
-      );
-      expect(rows).toHaveLength(1);
-      expect(
-        (rows[0].detail as { server_uuids?: unknown }).server_uuids,
-      ).toEqual(expect.arrayContaining([a.uuid, b.uuid]));
-    });
-
-    it("rolls the reset back when its audit row cannot be written, leaving the server in error and recovering nothing", async () => {
-      const s = await server("reset-fault", "ERROR");
-      await fx.failAuditFor("mcpserver.errors.reset");
-      try {
-        const reply = await resetErrors({ serverUuid: s.uuid });
-        expect(reply.status).toBe(500);
-        expectFixedAuditFailure(reply);
-      } finally {
-        await fx.clearAuditFault("mcpserver.errors.reset");
-      }
-      expect(await statusOf(s.uuid)).toBe("ERROR");
-      expect(pool.ensureIdleSessionForNewServer).not.toHaveBeenCalled();
-    });
-
-    it("reports a failed recovery as such, without undoing the committed reset", async () => {
-      const s = await server("reset-recover-fail", "ERROR");
-      pool.ensureIdleSessionForNewServer.mockRejectedValue(
-        new Error("upstream unreachable"),
-      );
-      const reply = await resetErrors({ serverUuid: s.uuid });
-      expect(reply.status).toBe(200);
-      expect(reply.data).toEqual({
-        reset: [{ uuid: s.uuid, name: s.name }],
-        recovery: {
-          status: "failed",
-          servers: [{ uuid: s.uuid, name: s.name, status: "failed" }],
-        },
-      });
-      expect(await statusOf(s.uuid)).toBe("NONE");
-      expect(await changeRows(s.uuid, "mcpserver.errors.reset")).toHaveLength(
-        1,
-      );
-      expect(pool.ensureIdleSessionForNewServer).toHaveBeenCalledTimes(1);
-    });
-
-    it("is not available to a sync-scope key", async () => {
-      const s = await server("reset-sync", "ERROR");
-      const reply = await resetErrors({ serverUuid: s.uuid }, fx.sync.key);
-      expect(reply.code).toBe("FORBIDDEN");
-      expect(await statusOf(s.uuid)).toBe("ERROR");
-    });
-
-    it("shares its implementation with the REST route, which stays reachable by a browser session only", async () => {
-      const { default: adminRouter } = await import(
-        "../routers/public-metamcp/admin"
-      );
-      const { auditContextMiddleware } = await import(
-        "../middleware/audit-context.middleware"
-      );
-      const ep = await fx.endpoint({ name: uniq("reset-rest-ep") });
-      const [{ name: endpointName }] = await one(
-        `SELECT name FROM endpoints WHERE uuid = $1`,
-        [ep],
-      );
-      const app = express();
-      app.use(auditContextMiddleware);
-      app.use("/metamcp", adminRouter);
-      let restServer!: import("node:http").Server;
-      await new Promise<void>((resolve) => {
-        restServer = app.listen(0, "127.0.0.1", resolve);
-      });
-      const url = `http://127.0.0.1:${(restServer.address() as AddressInfo).port}/metamcp/${endpointName}/admin/reset-errors`;
-      try {
-        const s = await server("reset-rest", "ERROR");
-
-        // An admin-plane key's bearer is not a session: refused, nothing reset.
-        const bearer = await fetch(url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${fx.operator.key}`,
-          },
-          body: JSON.stringify({ serverUuid: s.uuid }),
-        });
-        expect(bearer.status).toBe(401);
-        expect(await statusOf(s.uuid)).toBe("ERROR");
-
-        // An unknown server is a 404 there too, not a reported reset.
-        const unknown = await fetch(url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            cookie: fx.ownerCookie,
-          },
-          body: JSON.stringify({
-            serverUuid: "0f0e0d0c-0b0a-4908-8706-050403020102",
-          }),
-        });
-        expect(unknown.status).toBe(404);
-
-        // The administrator's session resets it through the same code, which
-        // writes the same audit action, attributed to the person.
-        const session = await fetch(url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            cookie: fx.ownerCookie,
-          },
-          body: JSON.stringify({ serverUuid: s.uuid }),
-        });
-        expect(session.status).toBe(200);
-        expect(await session.json()).toMatchObject({
-          success: true,
-          reset: 1,
-          servers: [s.name],
-        });
-        expect(await statusOf(s.uuid)).toBe("NONE");
-        const rows = await fx.auditEventually(
-          `target_id = $1 AND action = 'mcpserver.errors.reset'`,
-          [s.uuid],
-        );
-        expect(rows).toHaveLength(1);
-        expect(rows[0]).toMatchObject({
-          actor_type: "user",
-          actor_id: fx.ownerId,
-        });
-      } finally {
-        await new Promise((resolve) => restServer.close(resolve));
-      }
-    });
-  });
-
-  // ---------------------------------------------------------------------------
   describe("logs.history for an operator key", () => {
     it("reads the bounded history with credential-shaped text redacted and session ids left out", async () => {
       const serverName = uniq("diag").replace(/[^A-Za-z0-9_-]/g, "_");
@@ -1392,8 +1112,10 @@ describeIfDb("admin-plane key powers (real Postgres)", () => {
         mutations: string[];
         confirmations: Record<string, string[]>;
       };
-      // TEST-EDIT (SPEC, topology removal): contract 4, 50 procedures (28
-      // mutations), and the three removals' confirmations beside the key's.
+      // TEST-EDIT (SPEC, topology removal): contract 4 and the three removals'
+      // confirmations beside the key's.
+      // TEST-EDIT (SPEC, stdio removal): 49 procedures (27 mutations); the
+      // server error reset is gone.
       expect(caps.contract_version).toBe(4);
       expect(caps.procedures).toEqual(
         expect.arrayContaining([
@@ -1401,12 +1123,11 @@ describeIfDb("admin-plane key powers (real Postgres)", () => {
           "frontend.apiKeys.rename",
           "frontend.apiKeys.remove",
           "frontend.apiKeys.removalImpact",
-          "frontend.mcpServers.resetErrors",
           "frontend.logs.history",
         ]),
       );
-      expect(caps.procedures).toHaveLength(50);
-      expect(caps.mutations).toHaveLength(28);
+      expect(caps.procedures).toHaveLength(49);
+      expect(caps.mutations).toHaveLength(27);
       expect(caps.mutations).not.toContain("frontend.apiKeys.removalImpact");
       for (const kind of ["endpoints", "namespaces", "mcpServers"]) {
         expect(caps.procedures).toContain(`frontend.${kind}.removalImpact`);

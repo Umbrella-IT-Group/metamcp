@@ -34,7 +34,7 @@ sequenceDiagram
     participant MetaMcpServerPool
     participant McpServer
 
-    User->>Frontend: Updates MCP server command/args
+    User->>Frontend: Updates MCP server URL or credentials
     Frontend->>Backend: PATCH /mcp-servers/{uuid}
     Backend->>Backend: Update server in database
     

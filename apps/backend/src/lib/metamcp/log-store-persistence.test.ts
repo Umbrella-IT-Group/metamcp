@@ -79,13 +79,13 @@ describe("record() writes to the durable history as well as the ring", () => {
   });
 
   it("covers the legacy addLog() entry point too", () => {
-    metamcpLogStore.addLog("example-backend", "error", "stderr line");
+    metamcpLogStore.addLog("example-backend", "error", "The server has no URL");
 
     expect(recordGatewayEventMock).toHaveBeenCalledTimes(1);
     expect(recordGatewayEventMock.mock.calls[0][0]).toMatchObject({
       category: "server",
       level: "error",
-      message: "stderr line",
+      message: "The server has no URL",
     });
   });
 

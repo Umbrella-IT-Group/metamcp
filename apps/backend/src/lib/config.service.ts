@@ -133,7 +133,7 @@ export const configService = {
     await configRepo.setConfig(
       ConfigKeyEnum.enum.MCP_MAX_ATTEMPTS,
       maxAttempts.toString(),
-      "Maximum number of crash attempts before marking MCP server as ERROR",
+      "Maximum number of attempts to connect to an MCP server",
     );
   },
 

@@ -1,37 +1,23 @@
-# Node.js comes from the official node image, digest-pinned like the base
-# image below, and only its runtime is copied in below. It used to arrive by
-# piping the NodeSource setup script into a root shell at build time, which
-# runs whatever that URL serves that day. A digest names one image whose
-# contents cannot change, and the Dependabot docker ecosystem bumps the tag and
-# digest together as a reviewable PR. The trixie-slim variant matches the
-# trixie userland of the base image, so the binary links against the same
-# glibc it was built for.
+# Base image: the official node image, digest-pinned so the build is
+# reproducible and the base layer cannot shift under us between builds. The tag
+# is kept for human context; the @sha256 index digest is what Docker resolves.
+# Dependabot's docker ecosystem (see .github/dependabot.yml) bumps the tag and
+# digest together as a reviewable PR. Do not install Node by piping a setup
+# script into a shell instead: that runs whatever its URL serves that day.
+#
+# The slim variant on purpose: the gateway reaches every tool server over HTTP
+# and starts none itself, so the image needs no Python, git or compiler.
 #
 # Node 24, not 20: Node 20 reached end of life on 2026-04-30 and its last
 # build (20.20.2) carries CVE-2026-111497 in the bundled Brotli decoder with
 # no 20.x fix (#284). 24.22.3 is the newest 24.x security release; the fix
 # landed in 24.22.1. When you change this pin, change every `node-version:`
-# in .github/workflows to the same exact version and keep the node stage in
+# in .github/workflows to the same exact version and keep the base image in
 # Dockerfile.dev and .devcontainer/Dockerfile on the same image reference, and
 # apps/backend's @types/node on the same major:
 # apps/backend/src/supply-chain-pinning.test.ts fails on any drift, and on a
 # pin below the fixed build.
-FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS node-runtime
-
-# Base image: the official uv image, digest-pinned so the build is
-# reproducible and the base layer cannot shift under us between builds. The
-# :debian tag is kept for human context; the @sha256 index digest is what
-# Docker resolves. Bumped by Dependabot's docker ecosystem (see
-# .github/dependabot.yml), which opens a reviewable PR when the tag moves.
-FROM ghcr.io/astral-sh/uv:debian@sha256:b2b767dc8bbe5b9f813ca4958a43cc8421ca8eab6c954c74e5b1e641fea7a6ad AS base
-
-# The Node runtime, laid out the way the official image lays it out: the
-# binary, the bundled npm and corepack, and the three launcher symlinks.
-COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
-COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
+FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS base
 
 # pnpm is pinned to exactly the root package.json `packageManager` version
 # (supply-chain-pinning.test.ts keeps the two equal). A newer pnpm than that
@@ -114,7 +100,7 @@ RUN apt-get update && apt-get install -y curl postgresql-client && apt-get clean
 # Create non-root user with proper home directory
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 --home /home/nextjs nextjs && \
-    mkdir -p /home/nextjs/.cache/node/corepack /home/nextjs/.cache/uv && \
+    mkdir -p /home/nextjs/.cache/node/corepack && \
     chown -R nextjs:nodejs /home/nextjs
 
 # Copy built applications

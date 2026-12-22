@@ -1,3 +1,4 @@
+import type { McpServer } from "@repo/zod-types";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,24 +48,47 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("the server editor's STDIO controls", () => {
-  it("offers an explicit bearer clear after the URL fields are hidden", () => {
-    // The form defaults to STDIO. Server effects do not run during rendering,
-    // so this exercises the same branch shown after a switch to STDIO.
-    const html = renderToStaticMarkup(
+describe("the server editor", () => {
+  const render = (server: McpServer | null) =>
+    renderToStaticMarkup(
       React.createElement(EditMcpServer, {
-        server: null,
+        server,
         isOpen: true,
         onClose: vi.fn(),
         onSuccess: vi.fn(),
       }),
     );
 
-    expect(html).toContain('id="edit-command"');
-    expect(html).not.toContain('id="edit-url"');
-    // Clearing the old URL is a destination change. A stored token therefore
-    // needs this decision even though STDIO itself sends no bearer header.
+  it("offers an explicit bearer clear beside the URL", () => {
+    const html = render(null);
+
+    // Changing the URL is a destination change: a stored token needs this
+    // decision, and the save is refused without it.
+    expect(html).toContain('id="edit-url"');
     expect(html).toContain('id="edit-clearBearerToken"');
     expect(html).toContain('for="edit-clearBearerToken"');
+  });
+
+  const stored = (type: McpServer["type"]): McpServer => ({
+    uuid: "11111111-1111-4111-8111-111111111111",
+    name: "alpha",
+    description: null,
+    type,
+    url: null,
+    created_at: "2026-10-01T00:00:00.000Z",
+    bearerToken: null,
+    headers: {},
+    user_id: null,
+  });
+
+  it("says how to switch a server stored with an unsupported type, and only that one", () => {
+    const notice = "mcp-servers:unsupportedType.editNotice";
+
+    for (const type of ["STDIO", "SSE"] as const) {
+      const html = render(stored(type));
+      expect(html).toContain(notice);
+      expect(html).toContain('id="edit-url"');
+    }
+    expect(render(stored("STREAMABLE_HTTP"))).not.toContain(notice);
   });
 });

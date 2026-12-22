@@ -270,7 +270,7 @@ describe("OpenAPI bridge: a mounted server that cannot be used", () => {
     });
   });
 
-  it("answers 'Backend unavailable' (error_gated) for an error-gated server", async () => {
+  it("answers 'Backend unavailable' (unsupported_connection_type) for a server of an unsupported type", async () => {
     getMcpServersMock.mockResolvedValue({
       "server-alpha": SERVERS["server-alpha"],
     });
@@ -279,14 +279,16 @@ describe("OpenAPI bridge: a mounted server that cannot be used", () => {
         uuid: "server-gamma",
         name: "gamma",
         mountStatus: "ACTIVE",
-        errorStatus: "ERROR",
+        type: "STDIO",
       },
     ]);
 
     const res = await run();
 
     expect(res.statusCode).toBe(404);
-    expect(res.body).toMatchObject(unavailableBody("error_gated"));
+    expect(res.body).toMatchObject(
+      unavailableBody("unsupported_connection_type"),
+    );
     expect(getSessionMock).not.toHaveBeenCalled();
   });
 });

@@ -4,10 +4,11 @@
  * stored header key, in any casing and with surrounding whitespace ignored.
  *
  * Driven over HTTP through `fetchRequestHandler` with the REAL `@repo/trpc`
- * router, its input schemas and the real implementations, as the stdio policy
- * test is: the caller gets HTTP 400 BAD_REQUEST with one fixed sentence (not
- * `success: false` inside an HTTP 200), and a refusal reads, writes, pools and
- * audits nothing. A row whose headers name neither is saved as before.
+ * router, its input schemas and the real implementations, as the
+ * unsupported-type test is: the caller gets HTTP 400 BAD_REQUEST with one fixed
+ * sentence (not `success: false` inside an HTTP 200), and a refusal reads,
+ * writes, pools and audits nothing. A row whose headers name neither is saved
+ * as before.
  *
  * Only the layer under the implementations is replaced: repositories, pools,
  * the conversion helper and the audit sink.
@@ -21,28 +22,25 @@ vi.mock("@/utils/logger", () => ({
   default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-const { repo, mappings, pool, metaPool, errorTracker, convert } = vi.hoisted(
-  () => ({
-    repo: {
-      create: vi.fn(),
-      updateReportingChange: vi.fn(),
-      findByUuid: vi.fn(),
-      bulkCreate: vi.fn(),
-    },
-    mappings: { findNamespacesByServerUuid: vi.fn() },
-    pool: {
-      ensureIdleSessionForNewServer: vi.fn(),
-      invalidateIdleSession: vi.fn(),
-      invalidateServerConnection: vi.fn(),
-    },
-    metaPool: {
-      invalidateIdleServers: vi.fn(),
-      invalidateOpenApiSessions: vi.fn(),
-    },
-    errorTracker: { resetServerErrorState: vi.fn() },
-    convert: vi.fn(),
-  }),
-);
+const { repo, mappings, pool, metaPool, convert } = vi.hoisted(() => ({
+  repo: {
+    create: vi.fn(),
+    updateReportingChange: vi.fn(),
+    findByUuid: vi.fn(),
+    bulkCreate: vi.fn(),
+  },
+  mappings: { findNamespacesByServerUuid: vi.fn() },
+  pool: {
+    ensureIdleSessionForNewServer: vi.fn(),
+    invalidateIdleSession: vi.fn(),
+    invalidateServerConnection: vi.fn(),
+  },
+  metaPool: {
+    invalidateIdleServers: vi.fn(),
+    invalidateOpenApiSessions: vi.fn(),
+  },
+  convert: vi.fn(),
+}));
 
 vi.mock("../db/repositories", () => ({
   mcpServersRepository: repo,
@@ -51,9 +49,6 @@ vi.mock("../db/repositories", () => ({
 vi.mock("../lib/metamcp/mcp-server-pool", () => ({ mcpServerPool: pool }));
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: metaPool,
-}));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: errorTracker,
 }));
 vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
   clearOverrideCache: vi.fn(),
@@ -81,13 +76,9 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   name: "backend",
   description: null,
   type: "STREAMABLE_HTTP",
-  command: null,
-  args: [],
-  env: {},
   url: "https://backend.example.invalid/mcp",
   bearerToken: null,
   headers: {},
-  error_status: "NONE",
   created_at: new Date("2026-11-13T00:00:00.000Z"),
   user_id: null,
   ...overrides,
@@ -146,7 +137,6 @@ beforeEach(() => {
   pool.invalidateIdleSession.mockResolvedValue(undefined);
   metaPool.invalidateIdleServers.mockResolvedValue(undefined);
   metaPool.invalidateOpenApiSessions.mockResolvedValue(undefined);
-  errorTracker.resetServerErrorState.mockResolvedValue(undefined);
   convert.mockResolvedValue(null);
 
   auditRows = [];

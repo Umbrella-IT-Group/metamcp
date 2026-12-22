@@ -111,25 +111,13 @@ export function __resetEndpointProbeReporting(): void {
  * is deliberate: a limiter that only refused not-founds would rebuild the very
  * oracle above out of 429-versus-401.
  *
- * `afterAuthentication` is for the ONE mount where this runs behind a
- * completed authentication gate rather than in front of one: the two operator
- * routes in `routers/public-metamcp/admin.ts`. Neither the challenge nor the
- * probe limiter is right there. A caller who has already proved they are an
- * enabled administrator has learned nothing by being told a name is wrong
- * (the admin UI lists every endpoint to them), so they get the honest 404
- * back; and throttling an operator's typos on a control-panel route would be
- * a self-inflicted outage with no attacker to stop, since an anonymous
- * enumerator never gets past the session check to reach this code at all.
- *
  * Factory so a test can supply a limiter with a small budget instead of
  * driving 20 real probes through the middleware.
  */
 export function createLookupEndpoint({
   limiter = endpointProbeRateLimiter,
-  afterAuthentication = false,
 }: {
   limiter?: AuthRateLimiter;
-  afterAuthentication?: boolean;
 } = {}) {
   return async (
     req: express.Request,
@@ -145,10 +133,7 @@ export function createLookupEndpoint({
     // `trpc-rate-limit.middleware`: one shared "unknown" bucket is the
     // failure mode this keying exists to avoid.
     const clientIp = (req as AuditAttributedRequest).auditClientIp;
-    const probeKey =
-      clientIp && !afterAuthentication
-        ? `endpoint-probe:${clientIp}`
-        : undefined;
+    const probeKey = clientIp ? `endpoint-probe:${clientIp}` : undefined;
 
     if (probeKey && limiter.isCurrentlyLimited(probeKey)) {
       // Read-only check on purpose: `isRateLimited` counts the call it is
@@ -172,13 +157,6 @@ export function createLookupEndpoint({
     try {
       const endpoint = await endpointsRepository.findByName(endpointName);
       if (!endpoint) {
-        if (afterAuthentication) {
-          return res.status(404).json({
-            error: "Endpoint not found",
-            message: `No endpoint found with name: ${endpointName}`,
-            timestamp: new Date().toISOString(),
-          });
-        }
         if (probeKey) limiter.recordFailedAttempt(probeKey);
         reportProbe(endpointName, clientIp);
         return sendAuthenticationRequiredChallenge(req, res);
@@ -206,9 +184,3 @@ export function createLookupEndpoint({
 // Mounted IN FRONT of authentication on the whole `/metamcp` data plane, so an
 // unknown name answers with the ordinary challenge.
 export const lookupEndpoint = createLookupEndpoint();
-
-// The behind-the-gate variant, for callers who are already authenticated by
-// the time it runs. See `afterAuthentication` above.
-export const lookupEndpointAfterAuth = createLookupEndpoint({
-  afterAuthentication: true,
-});

@@ -19,9 +19,8 @@ import * as schema from "./schema";
  * AUTH path of connections while it logs them. Its ceiling of two connections
  * is what bounds that blast radius. Gateway events need exactly the same
  * protection for the same reason: `log-store.record()` runs on the connect
- * retry loop and on every line a STDIO backend writes to stderr, so a
- * crash-looping backend is a write firehose that must not contend with the
- * request path.
+ * retry loop and on every dropped transport, so a flapping backend is a write
+ * firehose that must not contend with the request path.
  *
  * But putting it on `auditDb` would have bought that protection by spending
  * someone else's. `audit_log` is the control-plane SECURITY record: it has no

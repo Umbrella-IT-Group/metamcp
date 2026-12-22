@@ -1,4 +1,4 @@
-import { McpServerErrorStatusEnum } from "@repo/zod-types";
+import { isSupportedMcpServerType } from "@repo/zod-types";
 import express from "express";
 
 import logger from "../utils/logger";
@@ -41,10 +41,9 @@ interface UpstreamSnapshot {
 /**
  * One rollup: a single `mcp_servers` read plus the pool's in-memory state.
  *
- * The error state comes from each row's own `error_status` column, with the
- * comparison `serverErrorTracker.isServerInErrorState` makes. That method
- * re-reads the row by UUID, so calling it here cost one more query per server
- * for a column `findAll()` had already returned.
+ * `errored_servers` and each row's `in_error` count the servers stored with a
+ * connection type the gateway no longer supports. Monitors read these keys, so
+ * the names stay.
  *
  * The repository and the pool are lazy imports, as they were when this body
  * sat inline in `index.ts`, so building the handler touches neither.
@@ -63,17 +62,16 @@ async function computeUpstreamSnapshot(): Promise<UpstreamSnapshot> {
   const authRejections = pool.backendAuthRejections ?? {};
 
   const details = servers.map((s) => {
-    const inError = s.error_status === McpServerErrorStatusEnum.enum.ERROR;
+    const inError = !isSupportedMcpServerType(s.type);
     const connectionCount = perServer[s.uuid] ?? 0;
     const failedAt = lastFailureAt[s.uuid];
     const succeededAt = lastSuccessAt[s.uuid];
-    // A server is "reachable" unless (a) the ERROR circuit breaker
-    // tripped, or (b) it holds zero live connections AND its most
-    // recent connect attempt failed (the pool clears the failure
-    // stamp on every successful connect). Case (b) is how a
-    // hard-down HTTP/SSE backend looks — those never trip ERROR
-    // because crash counting is STDIO-only. Zero connections with
-    // NO failure stamp is just lazy cold-start: not unhealthy.
+    // A server is "reachable" unless (a) its connection type is no
+    // longer supported, so nothing ever connects it, or (b) it holds
+    // zero live connections AND its most recent connect attempt failed
+    // (the pool clears the failure stamp on every successful connect).
+    // Zero connections with NO failure stamp is just lazy cold-start:
+    // not unhealthy.
     const reachable =
       !inError && !(connectionCount === 0 && failedAt !== undefined);
     return {

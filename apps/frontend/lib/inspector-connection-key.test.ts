@@ -1,8 +1,8 @@
 /**
  * The Inspector reconnects when this key changes and at no other time, so the
  * tests pin both halves: every setting the connection uses moves the key, and
- * nothing the list refresh changes on its own (labels, the crash tracker's
- * status, bookkeeping) does.
+ * nothing the list refresh changes on its own (labels, the last-connect-failed
+ * indicator, bookkeeping) does.
  */
 import { type McpServer, McpServerSchema } from "@repo/zod-types";
 import { describe, expect, it } from "vitest";
@@ -18,16 +18,12 @@ function server(overrides: Partial<McpServer> = {}): McpServer {
     uuid: "11111111-1111-4111-8111-111111111111",
     name: "alpha",
     description: "first server",
-    type: "STDIO",
-    command: "npx",
-    args: ["-y", "@scope/pkg"],
-    env: { TOKEN: "t0", REGION: "us" },
-    url: null,
+    type: "STREAMABLE_HTTP",
+    url: "https://mcp.example.test/first",
     created_at: "2026-10-01T00:00:00.000Z",
     bearerToken: null,
     headers: { "X-Org": "umbrella" },
     user_id: "user-1",
-    error_status: "NONE",
     ...overrides,
   };
 }
@@ -36,9 +32,6 @@ function server(overrides: Partial<McpServer> = {}): McpServer {
 const KEYED: { field: keyof McpServer; changed: Partial<McpServer> }[] = [
   { field: "uuid", changed: { uuid: "22222222-2222-4222-8222-222222222222" } },
   { field: "type", changed: { type: "SSE" } },
-  { field: "command", changed: { command: "uvx" } },
-  { field: "args", changed: { args: ["-y", "@scope/other"] } },
-  { field: "env", changed: { env: { TOKEN: "t1", REGION: "us" } } },
   { field: "url", changed: { url: "https://mcp.example.test/mcp" } },
   { field: "bearerToken", changed: { bearerToken: "secret-token" } },
   { field: "headers", changed: { headers: { "X-Org": "other" } } },
@@ -48,7 +41,6 @@ const KEYED: { field: keyof McpServer; changed: Partial<McpServer> }[] = [
 const IGNORED: { field: keyof McpServer; changed: Partial<McpServer> }[] = [
   { field: "name", changed: { name: "alpha (renamed)" } },
   { field: "description", changed: { description: "edited" } },
-  { field: "error_status", changed: { error_status: "ERROR" } },
   // The gateway's "last connect failed" indicator: display only, and it
   // appears and clears on its own as the list refreshes.
   {
@@ -85,15 +77,15 @@ describe("buildInspectorConnectionKey", () => {
     );
   });
 
-  it("does not depend on the key order of env or headers", () => {
-    const a = server({ env: { A: "1", B: "2" }, headers: { X: "1", Y: "2" } });
-    const b = server({ env: { B: "2", A: "1" }, headers: { Y: "2", X: "1" } });
+  it("does not depend on the key order of headers", () => {
+    const a = server({ headers: { X: "1", Y: "2" } });
+    const b = server({ headers: { Y: "2", X: "1" } });
     expect(buildInspectorConnectionKey(b)).toBe(buildInspectorConnectionKey(a));
   });
 
-  it("treats null and the empty string as the same command, url and token", () => {
-    const withNull = server({ command: null, url: null, bearerToken: null });
-    const withEmpty = server({ command: "", url: "", bearerToken: "" });
+  it("treats null and the empty string as the same url and token", () => {
+    const withNull = server({ url: null, bearerToken: null });
+    const withEmpty = server({ url: "", bearerToken: "" });
     expect(buildInspectorConnectionKey(withEmpty)).toBe(
       buildInspectorConnectionKey(withNull),
     );
@@ -115,44 +107,18 @@ describe("buildInspectorConnectionKey", () => {
     });
   });
 
-  it("keeps args as an array: one argument with a space is not two arguments", () => {
-    const joined = server({ args: ["--flag value"] });
-    const split = server({ args: ["--flag", "value"] });
-    expect(buildInspectorConnectionKey(joined)).not.toBe(
-      buildInspectorConnectionKey(split),
-    );
-  });
-
-  it("keeps args as an array: one argument with a comma is not two arguments", () => {
-    // Guards against joining args into a string with "," (or any separator
-    // an argument can contain), which would merge these two servers.
-    const joined = server({ args: ["a,b"] });
-    const split = server({ args: ["a", "b"] });
-    expect(buildInspectorConnectionKey(joined)).not.toBe(
-      buildInspectorConnectionKey(split),
-    );
-  });
-
-  it("keeps argument order", () => {
-    const forward = server({ args: ["a", "b"] });
-    const reversed = server({ args: ["b", "a"] });
-    expect(buildInspectorConnectionKey(forward)).not.toBe(
-      buildInspectorConnectionKey(reversed),
-    );
-  });
-
   it("cannot confuse a value that moves from one field to a neighbour", () => {
-    const inUrl = server({ type: "SSE", command: null, url: "x" });
-    const inCommand = server({ type: "SSE", command: "x", url: null });
+    const inUrl = server({ url: "x", bearerToken: null });
+    const inToken = server({ url: null, bearerToken: "x" });
     expect(buildInspectorConnectionKey(inUrl)).not.toBe(
-      buildInspectorConnectionKey(inCommand),
+      buildInspectorConnectionKey(inToken),
     );
   });
 
-  it("notices an env entry being added or removed", () => {
-    const base = server({ env: { A: "1" } });
-    const added = server({ env: { A: "1", B: "2" } });
-    const removed = server({ env: {} });
+  it("notices a header being added or removed", () => {
+    const base = server({ headers: { A: "1" } });
+    const added = server({ headers: { A: "1", B: "2" } });
+    const removed = server({ headers: {} });
     expect(buildInspectorConnectionKey(added)).not.toBe(
       buildInspectorConnectionKey(base),
     );

@@ -28,13 +28,6 @@ const messageToTranslationKey: Record<string, string> = {
     "validation:serverName.invalidCharacters",
   "Server name cannot contain consecutive underscores":
     "validation:serverName.consecutiveUnderscores",
-  "Command is required for stdio servers": "validation:command.required",
-  "URL is required and must be valid for SSE and Streamable HTTP types":
-    "validation:url.required",
-  "URL is required for SSE and Streamable HTTP types":
-    "validation:url.required",
-  "URL must be valid for SSE and Streamable HTTP types":
-    "validation:url.invalidUrl",
   "Name must be URL compatible": "validation:endpointName.urlCompatible",
   "Password must be at least 8 characters long": "validation:password.tooShort",
   "Passwords do not match": "validation:password.mismatch",

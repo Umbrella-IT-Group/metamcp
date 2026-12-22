@@ -6,9 +6,9 @@
  * WHY A SPEC PER UPDATE. An audit row that records only the new value answers
  * "what is it now" and never "what was it before", and the second question is
  * the one asked when a change has to be undone or explained. But a row is
- * permanent, readable by every holder of the audit read, and a server's `env`,
- * `headers`, bearer token, URL and arguments are exactly where credentials
- * live. So every update names its fields in two groups:
+ * permanent, readable by every holder of the audit read, and a server's
+ * `headers`, bearer token and URL are exactly where credentials live. So every
+ * update names its fields in two groups:
  *
  *  - `plain`: recorded with their previous and new value (clamped);
  *  - `credential`: only the fact that they changed is recorded, in
@@ -111,10 +111,9 @@ export function describeUpdate(
 
 /**
  * The fields of each operator-callable update, by row column. A server's
- * connection fields (`command`, `args`, `url`, `env`, `bearerToken`,
- * `headers`) are all `credential`: an argument, a query string or a command
- * line can carry a token as readily as a header can. Only a column that holds
- * a name, a switch, a number, an id or a list of ids is `plain`.
+ * connection fields (`url`, `bearerToken`, `headers`) are all `credential`: a
+ * query string can carry a token as readily as a header can. Only a column that
+ * holds a name, a switch, a number, an id or a list of ids is `plain`.
  *
  * The unit test beside this file compares each list with the table's columns,
  * so a column added later has to be put in a group, or named as deliberately
@@ -134,7 +133,7 @@ export const ENDPOINT_UPDATE_FIELDS: UpdateFields = {
 
 export const MCP_SERVER_UPDATE_FIELDS: UpdateFields = {
   plain: ["name", "description", "type", "user_id"],
-  credential: ["command", "args", "url", "env", "bearerToken", "headers"],
+  credential: ["url", "bearerToken", "headers"],
 };
 
 export const NAMESPACE_UPDATE_FIELDS: UpdateFields = {

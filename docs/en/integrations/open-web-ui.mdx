@@ -73,17 +73,15 @@ Before starting, ensure you have:
     
     1. Navigate to **MCP Servers** in the sidebar
     2. Click **"Add Server"** button
-    3. Configure your server (example with filesystem server):
+    3. Configure your server:
     
     **Basic Information:**
     - **Name**: `hacker-news-server`
     - **Description**: `Hacker News integration for fetching stories and comments`
-    - **Type**: `STDIO`
     
     **Server Configuration:**
-    - **Command**: `uvx`
-    - **Arguments**: `mcp-hn`
-    - **Environment Variables**: (if needed)
+    - **URL**: the Streamable HTTP address of the server, for example `https://hackernews.example.com/mcp`
+    - **Bearer Token** and **Custom Headers**: (if needed)
     
     **Ownership:**
     - Choose **"Everyone (Public)"** for Open WebUI access

@@ -31,16 +31,6 @@ vi.mock("../config.service", () => ({
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: { findAll },
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    recordServerCrash: vi.fn(),
-    resetServerAttempts: vi.fn(),
-    markSuccess: vi.fn(),
-    getServerAttempts: vi.fn().mockReturnValue(0),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-    resetServerErrorState: vi.fn(),
-  },
-}));
 
 import logger from "@/utils/logger";
 
@@ -90,7 +80,7 @@ afterEach(() => {
 
 describe("backend auth rejection state", () => {
   const rejectOnce = (status: 401 | 403) =>
-    connectMock.mockImplementation(async (_params, _crash, _drop, deps) => {
+    connectMock.mockImplementation(async (_params, _drop, deps) => {
       deps?.onBackendAuthRejected?.({ status });
       return undefined;
     });

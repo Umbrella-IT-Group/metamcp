@@ -1,10 +1,6 @@
 import { z } from "zod";
 
-import {
-  McpServerErrorStatusEnum,
-  McpServerSchema,
-  McpServerStatusEnum,
-} from "./mcp-servers.zod";
+import { McpServerSchema, McpServerStatusEnum } from "./mcp-servers.zod";
 import { ToolSchema, ToolStatusEnum } from "./tools.zod";
 
 const ToolAnnotationsSchema = z.record(z.string(), z.unknown());
@@ -61,7 +57,6 @@ export const NamespaceSchema = z.object({
 // Server within namespace schema - extends McpServerSchema with namespace-specific status
 export const NamespaceServerSchema = McpServerSchema.extend({
   status: McpServerStatusEnum,
-  error_status: McpServerErrorStatusEnum.optional(),
 });
 
 // Tool within namespace schema - extends ToolSchema with namespace-specific status and server info
@@ -331,16 +326,12 @@ export const DatabaseNamespaceServerSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   type: z.enum(["STDIO", "SSE", "STREAMABLE_HTTP"]),
-  command: z.string().nullable(),
-  args: z.array(z.string()),
   url: z.string().nullable(),
-  env: z.record(z.string(), z.string()),
   bearerToken: z.string().nullable(),
   headers: z.record(z.string(), z.string()),
   created_at: z.date(),
   user_id: z.string().nullable(),
   status: McpServerStatusEnum,
-  error_status: McpServerErrorStatusEnum,
 });
 
 export const DatabaseNamespaceWithServersSchema =

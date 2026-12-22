@@ -70,7 +70,7 @@ vi.mock("./fetch-metamcp", () => {
     getMcpServers,
     getNamespaceListingServers: vi.fn(async () => ({
       routable: await getMcpServers(),
-      errorGated: {},
+      unsupported: {},
     })),
     getNamespaceServerStates: vi.fn(async () => []),
   };

@@ -3,14 +3,12 @@ import http from "node:http";
 import { AddressInfo } from "node:net";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   CallToolRequestSchema,
@@ -201,18 +199,6 @@ describe("isBackendSessionLostError", () => {
 });
 
 describe("isToolCallReplaySafeError", () => {
-  const httpSessionLost =
-    'Error POSTing to endpoint (HTTP 404): {"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}';
-
-  it("accepts an HTTP 404 'Session not found' answer from the SSE transport", () => {
-    expect(isToolCallReplaySafeError(new Error(httpSessionLost))).toBe(true);
-    expect(
-      isToolCallReplaySafeError(
-        new Error("Error POSTing to endpoint (HTTP 404): Session not found"),
-      ),
-    ).toBe(true);
-  });
-
   it("accepts a StreamableHTTPError whose HTTP status is 404 with 'Session not found'", () => {
     const error = new StreamableHTTPError(
       404,
@@ -280,9 +266,12 @@ describe("isToolCallReplaySafeError", () => {
       502,
       "Error POSTing to endpoint: downstream failed (HTTP 404): Session not found",
     ),
-    new Error(
-      "Error POSTing to endpoint (HTTP 500): downstream failed (HTTP 404): Session not found",
+    new StreamableHTTPError(
+      500,
+      "Error POSTing to endpoint: downstream failed (HTTP 404): Session not found",
     ),
+    // The same words without the transport's own status: relayed text.
+    new Error("Error POSTing to endpoint (HTTP 404): Session not found"),
     new StreamableHTTPError(
       -1,
       'Unexpected content type: text/plain; detail="HTTP 404 Session not found"',
@@ -295,11 +284,6 @@ describe("isToolCallReplaySafeError", () => {
   });
 
   it("refuses an HTTP 404 that does not name the session", () => {
-    expect(
-      isToolCallReplaySafeError(
-        new Error("Error POSTing to endpoint (HTTP 404): Not Found"),
-      ),
-    ).toBe(false);
     expect(
       isToolCallReplaySafeError(
         new StreamableHTTPError(404, "Error POSTing to endpoint: Not Found"),
@@ -344,11 +328,18 @@ describe("isToolCallReplaySafeError", () => {
 
   it("does not dig a proof out of a .cause chain or a rendered envelope", () => {
     const wrapped = new Error("Failed to dispatch tool call", {
-      cause: new Error(httpSessionLost),
+      cause: new StreamableHTTPError(
+        404,
+        "Error POSTing to endpoint: HTTP 404 Session not found",
+      ),
     });
     expect(isBackendSessionLostError(wrapped)).toBe(true);
     expect(isToolCallReplaySafeError(wrapped)).toBe(false);
-    expect(isToolCallReplaySafeError(httpSessionLost)).toBe(false);
+    expect(
+      isToolCallReplaySafeError(
+        "Error POSTing to endpoint (HTTP 404): Session not found",
+      ),
+    ).toBe(false);
     expect(
       isToolCallReplaySafeError({
         jsonrpc: "2.0",
@@ -544,35 +535,6 @@ describe("classification of real MCP SDK failures", () => {
     expect((error as StreamableHTTPError).code).toBe(502);
     expect(executions).toBe(1);
     expect(isToolCallReplaySafeError(error)).toBe(false);
-  });
-
-  it("a real SSE 404 'Session not found' is session-lost and replay-safe", async () => {
-    // SSE session routing belongs to the backend's app, which commonly answers
-    // an unknown session with a plain-text 404. Mirror that.
-    let sessionKnown = true;
-    let serverTransport: SSEServerTransport | undefined;
-    const base = await listen((req, res) => {
-      if (req.method === "GET") {
-        serverTransport = new SSEServerTransport("/messages", res);
-        void newBackend(async () => ({ content: [] })).connect(serverTransport);
-        return;
-      }
-      if (!sessionKnown || !serverTransport) {
-        res.writeHead(404).end("Session not found");
-        return;
-      }
-      void serverTransport.handlePostMessage(req, res);
-    });
-    const client = new Client({ name: "gateway", version: "1.0.0" });
-    await client.connect(new SSEClientTransport(new URL("/sse", base)));
-    cleanups.push(() => client.close());
-
-    sessionKnown = false;
-    const error = await rejectionOf(callTool(client));
-
-    expect((error as Error).message).toContain("HTTP 404");
-    expect(isBackendSessionLostError(error)).toBe(true);
-    expect(isToolCallReplaySafeError(error)).toBe(true);
   });
 });
 

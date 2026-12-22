@@ -27,10 +27,9 @@ vi.mock("../../db/repositories/index", () => ({
 vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
   oauthSessionsRepository: {},
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    getServerMaxAttempts: vi.fn().mockResolvedValue(3),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
+vi.mock("../config.service", () => ({
+  configService: {
+    getMcpMaxAttempts: vi.fn().mockResolvedValue(3),
   },
 }));
 
@@ -77,12 +76,9 @@ describe("an m365 user with no grant: connect, list and teardown never need thei
     const onTransportDrop = vi.fn();
 
     await runWithM365UserContext({ userId: "user-unenrolled" }, async () => {
-      const connected = await connectMetaMcpClient(
-        params,
-        undefined,
-        onTransportDrop,
-        { createClient: makeCreateClient(mint, fetchImpl as never) },
-      );
+      const connected = await connectMetaMcpClient(params, onTransportDrop, {
+        createClient: makeCreateClient(mint, fetchImpl as never),
+      });
       // The connect succeeds: the handshake needs no token.
       expect(connected).toBeDefined();
       if (!connected) return;
@@ -149,7 +145,7 @@ describe("an m365 user with no grant: connect, list and teardown never need thei
     const mint = makeMint({ "user-enrolled": "graph-token-enrolled" });
 
     await runWithM365UserContext({ userId: "user-enrolled" }, async () => {
-      const connected = await connectMetaMcpClient(params, undefined, vi.fn(), {
+      const connected = await connectMetaMcpClient(params, vi.fn(), {
         createClient: makeCreateClient(mint, fetchImpl as never),
       });
       if (!connected) throw new Error("connect failed");
@@ -180,7 +176,7 @@ describe("an m365 user with no grant: connect, list and teardown never need thei
     const connected = await runWithM365UserContext(
       { userId: "user-unenrolled" },
       () =>
-        connectMetaMcpClient(params, undefined, onTransportDrop, {
+        connectMetaMcpClient(params, onTransportDrop, {
           createClient: makeCreateClient(mint, fetchImpl as never),
         }),
     );

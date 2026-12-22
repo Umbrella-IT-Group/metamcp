@@ -1,8 +1,4 @@
-import {
-  type McpServer,
-  type McpServerType,
-  McpServerTypeEnum,
-} from "@repo/zod-types";
+import { isSupportedMcpServerType, type McpServer } from "@repo/zod-types";
 
 import { buildInspectorConnectionKey } from "@/lib/inspector-connection-key";
 
@@ -121,14 +117,14 @@ export function resolveInspectorTarget(
 
 export interface InspectorConnectionOptions {
   mcpServerUuid: string;
-  transportType: McpServerType;
-  command: string;
-  args: string;
   url: string;
   bearerToken?: string;
   isMetaMCP?: true;
   includeInactiveServers?: boolean;
-  /** False for `none`; the page also waits for its lists to load. */
+  /**
+   * False for `none` and for a server of a connection type that is not
+   * supported any more; the page also waits for its lists to load.
+   */
   targetEnabled: boolean;
 }
 
@@ -150,21 +146,15 @@ export function inspectorConnectionOptions(
       const { server } = target;
       return {
         mcpServerUuid: server.uuid,
-        transportType: server.type || McpServerTypeEnum.enum.STDIO,
-        command: server.command || "",
-        args: server.args?.join(" ") || "",
         url: server.url || "",
         bearerToken: server.bearerToken || undefined,
-        targetEnabled: true,
+        targetEnabled: isSupportedMcpServerType(server.type),
       };
     }
     case "namespace":
     case "endpoint":
       return {
         mcpServerUuid: target.namespaceUuid,
-        transportType: McpServerTypeEnum.enum.STREAMABLE_HTTP,
-        command: "",
-        args: "",
         url: `/mcp-proxy/metamcp/${encodeURIComponent(target.namespaceUuid)}/mcp`,
         isMetaMCP: true,
         includeInactiveServers: includeInactive,
@@ -173,9 +163,6 @@ export function inspectorConnectionOptions(
     case "none":
       return {
         mcpServerUuid: "",
-        transportType: McpServerTypeEnum.enum.STDIO,
-        command: "",
-        args: "",
         url: "",
         targetEnabled: false,
       };

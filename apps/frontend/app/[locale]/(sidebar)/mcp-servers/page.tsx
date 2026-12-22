@@ -4,7 +4,7 @@ import {
   CreateMcpServerRequest,
   CreateServerFormData,
   createServerFormSchema,
-  McpServerTypeEnum,
+  SUPPORTED_MCP_SERVER_TYPE,
 } from "@repo/zod-types";
 import { ChevronDown, Plus, Server } from "lucide-react";
 import { useState } from "react";
@@ -56,10 +56,6 @@ export default function McpServersPage() {
     defaultValues: {
       name: "",
       description: "",
-      type: McpServerTypeEnum.enum.STDIO,
-      command: "",
-      args: "",
-      env: "",
       url: "",
       bearerToken: "",
       headers: "",
@@ -89,30 +85,6 @@ export default function McpServersPage() {
   });
 
   const onSubmit = (data: CreateServerFormData) => {
-    // Parse args string into array by splitting on spaces
-    const argsArray = data.args
-      ? data.args
-          .trim()
-          .split(/\s+/)
-          .filter((arg) => arg.length > 0)
-      : [];
-
-    // Parse env string into object
-    const envObject: Record<string, string> = {};
-    if (data.env) {
-      const envLines = data.env.trim().split("\n");
-      for (const line of envLines) {
-        const trimmedLine = line.trim();
-        if (trimmedLine && trimmedLine.includes("=")) {
-          const [key, ...valueParts] = trimmedLine.split("=");
-          const value = valueParts.join("="); // Handle values that contain '='
-          if (key?.trim()) {
-            envObject[key.trim()] = value;
-          }
-        }
-      }
-    }
-
     // Parse headers string into object
     const headersObject: Record<string, string> = {};
     if (data.headers) {
@@ -132,10 +104,7 @@ export default function McpServersPage() {
     const request: CreateMcpServerRequest = {
       name: data.name,
       description: data.description,
-      type: data.type,
-      command: data.command,
-      args: argsArray,
-      env: envObject,
+      type: SUPPORTED_MCP_SERVER_TYPE,
       url: data.url,
       bearerToken: data.bearerToken,
       headers: headersObject,
@@ -214,63 +183,6 @@ export default function McpServersPage() {
 
                     <FormField
                       control={form.control}
-                      name="type"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t("mcp-servers:type")}</FormLabel>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                variant="outline"
-                                className="w-full justify-between"
-                              >
-                                {field.value === McpServerTypeEnum.enum.STDIO
-                                  ? t("mcp-servers:stdio")
-                                  : field.value === McpServerTypeEnum.enum.SSE
-                                    ? t("mcp-servers:sse")
-                                    : field.value ===
-                                        McpServerTypeEnum.enum.STREAMABLE_HTTP
-                                      ? "Streamable HTTP"
-                                      : t("mcp-servers:selectType")}
-                                <ChevronDown className="ml-2 h-4 w-4" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent
-                              className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-[var(--radix-dropdown-menu-trigger-width)]"
-                              align="start"
-                            >
-                              <DropdownMenuItem
-                                onClick={() =>
-                                  field.onChange(McpServerTypeEnum.enum.STDIO)
-                                }
-                              >
-                                {t("mcp-servers:stdio")}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() =>
-                                  field.onChange(McpServerTypeEnum.enum.SSE)
-                                }
-                              >
-                                {t("mcp-servers:sse")}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() =>
-                                  field.onChange(
-                                    McpServerTypeEnum.enum.STREAMABLE_HTTP,
-                                  )
-                                }
-                              >
-                                Streamable HTTP
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
                       name="user_id"
                       render={({ field }) => (
                         <FormItem>
@@ -322,132 +234,61 @@ export default function McpServersPage() {
                       )}
                     />
 
-                    {/* STDIO specific fields */}
-                    {form.watch("type") === McpServerTypeEnum.enum.STDIO && (
-                      <>
-                        <FormField
-                          control={form.control}
-                          name="command"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t("mcp-servers:command")}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  placeholder={t(
-                                    "mcp-servers:commandPlaceholder",
-                                  )}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
+                    <FormField
+                      control={form.control}
+                      name="url"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("mcp-servers:url")}</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              placeholder={t("mcp-servers:urlPlaceholder")}
+                              type="url"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
 
-                        <FormField
-                          control={form.control}
-                          name="args"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t("mcp-servers:args")}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  placeholder={t("mcp-servers:argsPlaceholder")}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
+                    <FormField
+                      control={form.control}
+                      name="bearerToken"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("mcp-servers:bearerToken")}</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              placeholder={t(
+                                "mcp-servers:bearerTokenPlaceholder",
+                              )}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
 
-                        <FormField
-                          control={form.control}
-                          name="env"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t("mcp-servers:env")}</FormLabel>
-                              <FormControl>
-                                <Textarea
-                                  {...field}
-                                  placeholder={t("mcp-servers:envPlaceholder")}
-                                  rows={3}
-                                  className="whitespace-pre-wrap break-all overflow-x-hidden"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </>
-                    )}
-
-                    {/* SSE and STREAMABLE_HTTP specific fields */}
-                    {(form.watch("type") === McpServerTypeEnum.enum.SSE ||
-                      form.watch("type") ===
-                        McpServerTypeEnum.enum.STREAMABLE_HTTP) && (
-                      <>
-                        <FormField
-                          control={form.control}
-                          name="url"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t("mcp-servers:url")}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  placeholder={t("mcp-servers:urlPlaceholder")}
-                                  type="url"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name="bearerToken"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>
-                                {t("mcp-servers:bearerToken")}
-                              </FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  placeholder={t(
-                                    "mcp-servers:bearerTokenPlaceholder",
-                                  )}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name="headers"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t("mcp-servers:headers")}</FormLabel>
-                              <FormControl>
-                                <Textarea
-                                  {...field}
-                                  placeholder={t(
-                                    "mcp-servers:headersPlaceholder",
-                                  )}
-                                  rows={3}
-                                  className="whitespace-pre-wrap break-all overflow-x-hidden"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </>
-                    )}
+                    <FormField
+                      control={form.control}
+                      name="headers"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("mcp-servers:headers")}</FormLabel>
+                          <FormControl>
+                            <Textarea
+                              {...field}
+                              placeholder={t("mcp-servers:headersPlaceholder")}
+                              rows={3}
+                              className="whitespace-pre-wrap break-all overflow-x-hidden"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
 
                     <div className="flex justify-end space-x-2">
                       <Button

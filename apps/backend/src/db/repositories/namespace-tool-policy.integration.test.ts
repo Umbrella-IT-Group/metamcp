@@ -304,15 +304,15 @@ async function seed() {
     {
       uuid: GITHUB_B,
       name: "github",
-      type: "STDIO",
-      command: "true",
+      type: "STREAMABLE_HTTP",
+      url: "http://192.0.2.10:9/mcp",
       user_id: USER_B,
     },
     {
       uuid: GITHUB_A,
       name: "github",
-      type: "STDIO",
-      command: "true",
+      type: "STREAMABLE_HTTP",
+      url: "http://192.0.2.10:9/mcp",
       user_id: USER_A,
     },
   ]);

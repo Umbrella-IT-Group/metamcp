@@ -4,7 +4,8 @@
  *
  * What is pinned here:
  *  - the anonymous rollup is computed from ONE `mcp_servers` read, with each
- *    row's own `error_status` deciding its error state (no per-server lookup);
+ *    row's own type deciding whether it counts as errored (no per-server
+ *    lookup): a server stored as STDIO or SSE is never connected;
  *  - a successful anonymous rollup is reused for ten seconds from completion,
  *    concurrent anonymous requests share one computation, and expiry triggers
  *    exactly one refresh;
@@ -16,8 +17,7 @@
  *    endpoint served before the cache, on a real socket as well as in-process.
  *
  * Mocked seams: the repositories (rows and the admin role lookup), the pool's
- * in-memory status, better-auth's session endpoint, and the per-server error
- * tracker, which is mocked only so a test can prove nothing calls it.
+ * in-memory status, and better-auth's session endpoint.
  */
 
 import { readFileSync } from "node:fs";
@@ -34,7 +34,6 @@ const h = vi.hoisted(() => ({
   isDisabled: vi.fn(),
   getPoolStatus: vi.fn(),
   getPoolConfig: vi.fn(),
-  isServerInErrorState: vi.fn(),
   authHandler: vi.fn(),
   loggerError: vi.fn(),
 }));
@@ -50,9 +49,6 @@ vi.mock("./metamcp/mcp-server-pool", () => ({
     getPoolConfig: h.getPoolConfig,
   },
 }));
-vi.mock("./metamcp/server-error-tracker", () => ({
-  serverErrorTracker: { isServerInErrorState: h.isServerInErrorState },
-}));
 vi.mock("../routers/oauth/utils", () => ({
   getBaseUrl: () => "https://gateway.example.invalid",
 }));
@@ -66,10 +62,10 @@ const { ANONYMOUS_UPSTREAM_HEALTH_TTL_MS, createUpstreamHealthHandler } =
 const ADMIN_COOKIE = "better-auth.session_token=admin";
 const T0 = new Date("2026-11-11T05:00:00.000Z").getTime();
 
-/** A healthy estate: two servers, both connected, neither in ERROR. */
+/** A healthy estate: two servers, both connected, both of the supported type. */
 const HEALTHY_ROWS = [
-  { uuid: "srv-a", name: "backend-a", error_status: "NONE" },
-  { uuid: "srv-b", name: "backend-b", error_status: "NONE" },
+  { uuid: "srv-a", name: "backend-a", type: "STREAMABLE_HTTP" },
+  { uuid: "srv-b", name: "backend-b", type: "STREAMABLE_HTTP" },
 ];
 const HEALTHY_POOL = {
   idle: 2,
@@ -84,14 +80,15 @@ const HEALTHY_POOL = {
 };
 
 /**
- * An unhealthy estate: one server in ERROR, one with no connections whose
- * last connect failed, one cold server with no stamp (reachable), one fine.
+ * An unhealthy estate: one server of an unsupported type, one with no
+ * connections whose last connect failed, one cold server with no stamp
+ * (reachable), one fine.
  */
 const UNHEALTHY_ROWS = [
-  { uuid: "srv-err", name: "backend-err", error_status: "ERROR" },
-  { uuid: "srv-down", name: "backend-down", error_status: "NONE" },
-  { uuid: "srv-cold", name: "backend-cold", error_status: "NONE" },
-  { uuid: "srv-ok", name: "backend-ok", error_status: "NONE" },
+  { uuid: "srv-err", name: "backend-err", type: "STDIO" },
+  { uuid: "srv-down", name: "backend-down", type: "STREAMABLE_HTTP" },
+  { uuid: "srv-cold", name: "backend-cold", type: "STREAMABLE_HTTP" },
+  { uuid: "srv-ok", name: "backend-ok", type: "STREAMABLE_HTTP" },
 ];
 const UNHEALTHY_POOL = {
   idle: 1,
@@ -293,7 +290,7 @@ describe("/health/upstream: one read per anonymous refresh", () => {
     expect(h.findAll).toHaveBeenCalledTimes(1);
   });
 
-  it("makes no per-server error lookup", async () => {
+  it("makes no per-server lookup", async () => {
     serveSnapshot(UNHEALTHY_ROWS, UNHEALTHY_POOL);
     const handler = createUpstreamHealthHandler();
 
@@ -301,7 +298,6 @@ describe("/health/upstream: one read per anonymous refresh", () => {
     await invoke(handler, { cookie: ADMIN_COOKIE });
 
     expect(h.findAll).toHaveBeenCalledTimes(2);
-    expect(h.isServerInErrorState).not.toHaveBeenCalled();
     expect(h.findByUuid).not.toHaveBeenCalled();
   });
 

@@ -5,14 +5,14 @@ import type { Notification } from "../notificationTypes";
  * bounded.
  *
  * An upstream server chooses how often it notifies and how much each message
- * carries (progress ticks, stderr lines, log messages), and the page held every
- * one in React state until the tab was closed or the target changed. A chatty
- * or hostile server could therefore grow the tab's memory without limit, and
- * each render re-serialized all of it. The history is capped three ways: a
- * count of entries, a total of held bytes, and a ceiling on one entry (an
- * oversized one is kept as a short preview, not dropped, so the panel still
- * shows that it arrived). Whatever the first two evict is counted, and the
- * panel says how many were dropped, so a missing row is explained.
+ * carries (progress ticks, log messages), and the page held every one in React
+ * state until the tab was closed or the target changed. A chatty or hostile
+ * server could therefore grow the tab's memory without limit, and each render
+ * re-serialized all of it. The history is capped three ways: a count of
+ * entries, a total of held bytes, and a ceiling on one entry (an oversized one
+ * is kept as a short preview, not dropped, so the panel still shows that it
+ * arrived). Whatever the first two evict is counted, and the panel says how
+ * many were dropped, so a missing row is explained.
  */
 
 /** Entries kept, newest first. */
@@ -30,7 +30,6 @@ export interface NotificationEntry {
   id: string;
   notification: Notification;
   timestamp: Date;
-  type: "notification" | "stderr";
   /** True when the body was cut to fit MAX_NOTIFICATION_ENTRY_BYTES. */
   truncated?: boolean;
   /** UTF-8 size of the entry as held (after any cut). */
@@ -78,30 +77,14 @@ function preview(value: unknown): string {
 
 /**
  * The notification with its body cut to a preview. `method` is kept (the panel
- * sorts and filters on it) after a length cut of its own; a stderr entry keeps
- * its `content` text, which is what the panel renders for it.
+ * sorts and filters on it) after a length cut of its own.
  */
-function cutNotification(
-  notification: Notification,
-  type: NotificationEntry["type"],
-): Notification {
+function cutNotification(notification: Notification): Notification {
   const record = notification as { method?: unknown; params?: unknown };
   const method =
     typeof record.method === "string"
       ? record.method.slice(0, 200)
       : "notifications/truncated";
-  const params = record.params as { content?: unknown } | undefined;
-  if (type === "stderr" && typeof params?.content === "string") {
-    return {
-      method,
-      params: {
-        content:
-          params.content.length > NOTIFICATION_PREVIEW_CHARS
-            ? `${params.content.slice(0, NOTIFICATION_PREVIEW_CHARS)}... (cut)`
-            : params.content,
-      },
-    } as Notification;
-  }
   return {
     method,
     params: { truncated: true, preview: preview(record.params) },
@@ -120,7 +103,7 @@ export function appendNotification(
   let bytes = byteLength(notification);
   let truncated = false;
   if (bytes > MAX_NOTIFICATION_ENTRY_BYTES) {
-    notification = cutNotification(notification, entry.type);
+    notification = cutNotification(notification);
     bytes = byteLength(notification);
     truncated = true;
   }

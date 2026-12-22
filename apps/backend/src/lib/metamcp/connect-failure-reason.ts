@@ -52,8 +52,7 @@ export function scrubConnectFailureReason(text: string): string {
     : flat;
 }
 
-const SDK_HTTP_PREFIXES = ["Streamable HTTP error: ", "SSE error: "];
-const SSE_POST_PATTERN = /^Error POSTing to endpoint \(HTTP (\d{3})\): /;
+const SDK_HTTP_PREFIX = "Streamable HTTP error: ";
 const MAX_CAUSE_DEPTH = 8;
 
 /**
@@ -63,7 +62,7 @@ const MAX_CAUSE_DEPTH = 8;
  * way the connect log keeps a 401/403 body out of its event. Anything else
  * keeps `detail`, the caller's own one-line description (the unwrapped
  * network error, `connect ECONNREFUSED host:port`). The match is on the SDK's
- * own message prefixes plus a numeric HTTP status, never a substring, like
+ * own message prefix plus a numeric HTTP status, never a substring, like
  * `classifyBackendAuthRejection`.
  */
 export function connectFailureReasonOf(error: unknown, detail: string): string {
@@ -78,15 +77,9 @@ export function connectFailureReasonOf(error: unknown, detail: string): string {
       typeof code === "number" &&
       code >= 100 &&
       code <= 599 &&
-      SDK_HTTP_PREFIXES.some((prefix) => message.startsWith(prefix))
+      message.startsWith(SDK_HTTP_PREFIX)
     ) {
       return `the backend answered the connect with HTTP ${code}`;
-    }
-    if (code === undefined) {
-      const match = SSE_POST_PATTERN.exec(message);
-      if (match) {
-        return `the backend answered the connect with HTTP ${match[1]}`;
-      }
     }
     current = (current as { cause?: unknown }).cause;
   }

@@ -667,9 +667,8 @@ describe("declaredLengthGuard", () => {
       res.status(200).json({ length });
     };
 
-    // The public router, in its real order: the MCP stream, the OpenAPI
-    // bridge's parser, then the admin router's parser on everything that
-    // falls through to it.
+    // The public router, in its real order: the MCP stream, then the OpenAPI
+    // bridge's parser.
     const publicRouter = express.Router();
     publicRouter.all("/:endpoint_name/mcp", readToEnd);
     publicRouter.post("/:endpoint_name/api/:tool_name", express.json(), echo);
@@ -677,8 +676,6 @@ describe("declaredLengthGuard", () => {
     publicRouter.post("/:endpoint_name/probe", (req, res) => {
       res.status(200).json({ reached: true });
     });
-    publicRouter.use(express.json());
-    publicRouter.all("/:endpoint_name/admin/error-status", echo);
     app.use("/metamcp", publicRouter);
     app.post("/mcp-proxy/server/mcp", readToEnd);
 
@@ -707,7 +704,6 @@ describe("declaredLengthGuard", () => {
     ["POST", "/oauth/token", "application/x-www-form-urlencoded"],
     ["POST", "/api/auth/sign-in/email", "application/json"],
     ["POST", "/trpc/frontend/anything", "application/json"],
-    ["POST", "/metamcp/x/admin/error-status", "application/json"],
     ["POST", "/metamcp/x/api/x__tool", "application/json"],
     ["POST", "/metamcp/x/mcp", "application/json"],
     ["DELETE", "/metamcp/x/mcp", "application/json"],

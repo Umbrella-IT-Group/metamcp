@@ -30,20 +30,9 @@ vi.mock("../config.service", () => ({
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    recordServerCrash: vi.fn(),
-    resetServerAttempts: vi.fn(),
-    markSuccess: vi.fn(),
-    getServerAttempts: vi.fn().mockReturnValue(0),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-    resetServerErrorState: vi.fn(),
-  },
-}));
 
 import { connectMetaMcpClient } from "./client";
 import { McpServerPool } from "./mcp-server-pool";
-import { serverErrorTracker } from "./server-error-tracker";
 
 const PoolConstructor = McpServerPool as unknown as new () => McpServerPool;
 const connectMock = vi.mocked(connectMetaMcpClient);
@@ -63,15 +52,13 @@ let internals: Internals;
 
 /** A connect that fails: reports each attempt's reason, then gives up. */
 const failWith = (...reasons: string[]) =>
-  connectMock.mockImplementation(async (_params, _crash, _drop, deps) => {
+  connectMock.mockImplementation(async (_params, _drop, deps) => {
     for (const reason of reasons) deps?.onConnectAttemptFailed?.({ reason });
     return undefined;
   });
 
 beforeEach(() => {
   connectMock.mockReset();
-  vi.mocked(serverErrorTracker.recordServerCrash).mockClear();
-  vi.mocked(serverErrorTracker.resetServerErrorState).mockClear();
   pool = new PoolConstructor();
   internals = pool as never;
 });
@@ -138,13 +125,11 @@ describe("last connect failure", () => {
     expect(second?.at).toBeGreaterThanOrEqual(first?.at ?? Infinity);
   });
 
-  it("gates nothing: no crash count, no error-state change, no pooled state", async () => {
+  it("changes no pooled state", async () => {
     failWith("getaddrinfo ENOTFOUND stage.example.org");
 
     await internals.createNewConnection(SERVER);
 
-    expect(serverErrorTracker.recordServerCrash).not.toHaveBeenCalled();
-    expect(serverErrorTracker.resetServerErrorState).not.toHaveBeenCalled();
     expect(internals.serverParamsCache).toEqual({});
   });
 

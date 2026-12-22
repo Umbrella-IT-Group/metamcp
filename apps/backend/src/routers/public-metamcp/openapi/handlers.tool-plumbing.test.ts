@@ -56,10 +56,10 @@ vi.mock("../../../lib/metamcp/fetch-metamcp", () => ({
   getMcpServers: vi.fn(async () => ({
     "server-autotask": { name: "autotask" },
   })),
-  // An audit listing reads this one (it also needs the error-gated servers).
+  // A listing reads this one; routing reads the one above.
   getNamespaceListingServers: vi.fn(async () => ({
     routable: { "server-autotask": { name: "autotask" } },
-    errorGated: {},
+    unsupported: {},
   })),
 }));
 vi.mock("../../../lib/metamcp/mcp-server-pool", () => ({

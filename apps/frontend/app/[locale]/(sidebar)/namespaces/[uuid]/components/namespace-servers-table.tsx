@@ -1,10 +1,6 @@
 "use client";
 
-import {
-  McpServerErrorStatusEnum,
-  McpServerTypeEnum,
-  NamespaceServer,
-} from "@repo/zod-types";
+import { isSupportedMcpServerType, NamespaceServer } from "@repo/zod-types";
 import {
   ColumnDef,
   flexRender,
@@ -47,6 +43,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { UnsupportedServerTypeBadge } from "@/components/unsupported-server-type-badge";
 import { useTranslations } from "@/hooks/useTranslations";
 import { trpc } from "@/lib/trpc";
 
@@ -219,8 +216,11 @@ export function NamespaceServersTable({
       cell: ({ row }) => {
         const type = row.getValue("type") as string;
         return (
-          <div className="px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1 px-3 py-2">
             <Badge variant="info">{type.toUpperCase()}</Badge>
+            {!isSupportedMcpServerType(type) && (
+              <UnsupportedServerTypeBadge t={t} />
+            )}
           </div>
         );
       },
@@ -263,68 +263,13 @@ export function NamespaceServersTable({
       },
     },
     {
-      accessorKey: "error_status",
-      header: ({ column }) => {
-        return (
-          <Button
-            variant="ghost"
-            onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
-          >
-            {t("namespaces:serversTable.errorStatus")}
-            <ArrowUpDown className="ml-2 h-4 w-4" />
-          </Button>
-        );
-      },
-      cell: ({ row }) => {
-        const errorStatus = row.getValue("error_status") as string;
-        const hasError = errorStatus === McpServerErrorStatusEnum.enum.ERROR;
-        return (
-          <div className="px-3 py-2">
-            <Badge variant={hasError ? "destructive" : "success"}>
-              {hasError
-                ? t("namespaces:serversTable.error")
-                : t("namespaces:serversTable.noError")}
-            </Badge>
-          </div>
-        );
-      },
-    },
-    {
       accessorKey: "details",
       header: t("namespaces:serversTable.configuration"),
       cell: ({ row }) => {
         const server = row.original;
-        const details = [];
-
-        if (server.command) {
-          details.push(
-            `${t("namespaces:serversTable.command")}: ${server.command}`,
-          );
-        }
-        if (server.args.length > 0) {
-          details.push(
-            `${t("namespaces:serversTable.args")}: ${server.args.join(" ")}`,
-          );
-        }
-        if (server.url) {
-          details.push(`${t("namespaces:serversTable.url")}: ${server.url}`);
-        }
-        if (Object.keys(server.env).length > 0) {
-          details.push(
-            `${t("namespaces:serversTable.env")}: ${t("namespaces:serversTable.envVars", { count: Object.keys(server.env).length })}`,
-          );
-        }
-
         return (
-          <div className="text-sm space-y-1 w-full">
-            {details.map((detail, index) => (
-              <div
-                key={index}
-                className="text-muted-foreground break-words whitespace-normal overflow-wrap-anywhere"
-              >
-                {detail}
-              </div>
-            ))}
+          <div className="text-sm w-full text-muted-foreground break-words whitespace-normal overflow-wrap-anywhere">
+            {server.url && `${t("namespaces:serversTable.url")}: ${server.url}`}
           </div>
         );
       },
@@ -366,29 +311,14 @@ export function NamespaceServersTable({
             config.description = server.description;
           }
 
-          if (server.type === McpServerTypeEnum.enum.STDIO) {
-            if (server.command) {
-              config.command = server.command;
-            }
-            if (server.args && server.args.length > 0) {
-              config.args = server.args;
-            }
-            if (server.env && Object.keys(server.env).length > 0) {
-              config.env = server.env;
-            }
-          } else if (
-            server.type === McpServerTypeEnum.enum.SSE ||
-            server.type === McpServerTypeEnum.enum.STREAMABLE_HTTP
-          ) {
-            if (server.url) {
-              config.url = server.url;
-            }
-            if (server.bearerToken) {
-              config.bearerToken = server.bearerToken;
-            }
-            if (server.headers && Object.keys(server.headers).length > 0) {
-              config.headers = server.headers;
-            }
+          if (server.url) {
+            config.url = server.url;
+          }
+          if (server.bearerToken) {
+            config.bearerToken = server.bearerToken;
+          }
+          if (server.headers && Object.keys(server.headers).length > 0) {
+            config.headers = server.headers;
           }
 
           const exportFormat = {
@@ -420,10 +350,12 @@ export function NamespaceServersTable({
                 <Copy className="mr-2 h-4 w-4" />
                 {t("namespaces:serversTable.copyServerUuid")}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={copyServerJson}>
-                <FileText className="mr-2 h-4 w-4" />
-                {t("namespaces:serversTable.copyServerJson")}
-              </DropdownMenuItem>
+              {isSupportedMcpServerType(server.type) && (
+                <DropdownMenuItem onClick={copyServerJson}>
+                  <FileText className="mr-2 h-4 w-4" />
+                  {t("namespaces:serversTable.copyServerJson")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={handleViewDetails}>
                 <Eye className="mr-2 h-4 w-4" />
                 {t("namespaces:serversTable.viewDetails")}

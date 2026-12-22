@@ -123,9 +123,6 @@ vi.mock("../lib/health-upstream", () => ({
 vi.mock("./public-metamcp/openapi", async () => ({
   openApiRouter: (await import("express")).Router(),
 }));
-vi.mock("./public-metamcp/admin", async () => ({
-  default: (await import("express")).Router(),
-}));
 vi.mock("./public-metamcp/streamable-http", async () => ({
   default: (await import("express")).Router(),
 }));

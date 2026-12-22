@@ -21,16 +21,6 @@ vi.mock("../config.service", () => ({
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    recordServerCrash: vi.fn(),
-    resetServerAttempts: vi.fn(),
-    markSuccess: vi.fn(),
-    getServerAttempts: vi.fn().mockReturnValue(0),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-    resetServerErrorState: vi.fn(),
-  },
-}));
 
 import type { ServerParameters } from "@repo/zod-types";
 
@@ -41,7 +31,6 @@ import {
   McpServerPool,
   SHUTDOWN_PENDING_CONNECT_WAIT_MS,
 } from "./mcp-server-pool";
-import { serverErrorTracker } from "./server-error-tracker";
 
 // Bypass the private-constructor discipline once, file-wide, without a
 // TS2673 per instantiation. Tests poke internals; the singleton
@@ -89,7 +78,6 @@ type Internals = {
   ) => void;
   evictOneForCapacity: (serverUuid: string) => Promise<boolean>;
   checkIdleSessionHealth: () => Promise<void>;
-  cleanupServerSessions: (serverUuid: string) => Promise<void>;
   createIdleSession: (
     serverUuid: string,
     params: ServerParameters,
@@ -112,13 +100,10 @@ const params: ServerParameters = {
   uuid: "server",
   name: "fixture",
   description: "Synthetic review fixture",
-  type: "STDIO",
-  stderr: "pipe",
+  type: "STREAMABLE_HTTP",
+  url: "http://server:3000/mcp",
   created_at: "2026-10-07T00:00:00.000Z",
   status: "ACTIVE",
-  command: "node",
-  args: [],
-  env: {},
 };
 
 describe("McpServerPool shared connection ownership and teardown", () => {
@@ -495,10 +480,10 @@ describe("McpServerPool shared connection ownership and teardown", () => {
   it.each(["active", "idle", "background idle"] as const)(
     "shutdown closes established clients at once and stops waiting for a hung %s connect",
     async (kind) => {
-      // An SSE backend that heartbeats without ever sending its `endpoint`
-      // event keeps SDK startup, and so the whole connect, pending before
-      // the initialize timeout starts. Model it as a connect that settles
-      // only when the test says so, long after shutdown gave up on it.
+      // A backend that answers `initialize` and then never answers the
+      // initialized notification keeps the whole connect pending. Model it as
+      // a connect that settles only when the test says so, long after
+      // shutdown gave up on it.
       const hung = deferred();
       const late = makeFakeClient();
       vi.mocked(connectMetaMcpClient).mockImplementation(async () => {
@@ -648,114 +633,25 @@ describe("McpServerPool shared connection ownership and teardown", () => {
     },
   );
 
-  // connectMetaMcpClient retries a failed attempt in place. A STDIO attempt
-  // that crashes resets its server through the pool's crash handler, which
-  // bumps the generation getSession sampled before connecting. Each crash is
-  // reported while the connect is pending; `crashed` settles once every
-  // crash has been reported and handled, and the client comes from a later
-  // attempt once the test resolves `retried`.
-  async function flush() {
-    for (let tick = 0; tick < 20; tick++) await Promise.resolve();
-  }
-
-  function crashThenConnect(crashes: number, client: FakeClient) {
-    const crashed = deferred();
+  it.each([
+    "DELETE",
+    "invalidateIdleSession",
+    "invalidateServerConnection",
+    "cleanupIdleSession",
+    "cleanupAll",
+  ] as const)("disposes a connect when %s lands during it", async (event) => {
+    vi.spyOn(internals, "createIdleSessionAsync").mockImplementation(() => {});
+    const client = makeFakeClient();
     const retried = deferred();
     vi.mocked(connectMetaMcpClient)
       .mockResolvedValue(undefined)
-      .mockImplementationOnce(async (_params, onProcessCrash) => {
-        for (let attempt = 0; attempt < crashes; attempt++) {
-          onProcessCrash?.(1, null);
-          await flush();
-        }
-        crashed.resolve();
+      .mockImplementationOnce(async () => {
         await retried.promise;
         return client as unknown as ConnectedClient;
       });
-    return { crashed: crashed.promise, retried };
-  }
-
-  it.each([
-    [1, undefined],
-    [2, "namespace"],
-  ] as const)(
-    "publishes a retry that succeeds after %i of its own attempts crashed (namespace %s)",
-    async (crashes, namespace) => {
-      vi.mocked(serverErrorTracker.recordServerCrash).mockReset();
-      vi.spyOn(internals, "createIdleSessionAsync").mockImplementation(
-        () => {},
-      );
-      const sibling = makeFakeClient();
-      session("other", { server: sibling });
-      const client = makeFakeClient();
-      const { crashed, retried } = crashThenConnect(crashes, client);
-      const request = pool.getSession("owner", "server", params, namespace);
-      await crashed;
-      // The crash reset itself is unchanged: it is recorded for the breaker,
-      // closes the server's published clients and moves the generation, all
-      // before the retry succeeds.
-      expect(serverErrorTracker.recordServerCrash).toHaveBeenCalledTimes(
-        crashes,
-      );
-      expect(internals.idleSessionGenerations.server).toBe(crashes);
-      expect(internals.activeSessions.other.server).toBeUndefined();
-      expect(sibling.cleanup).toHaveBeenCalledTimes(1);
-      retried.resolve();
-      expect(await request).toBe(client);
-      expect(internals.activeSessions.owner.server).toBe(client);
-      expect(internals.sessionToServers.owner.has("server")).toBe(true);
-      expect(client.cleanup).not.toHaveBeenCalled();
-      expect(await pool.getSession("owner", "server", params, namespace)).toBe(
-        client,
-      );
-      expect(connectMetaMcpClient).toHaveBeenCalledTimes(1);
-      await pool.cleanupAll();
-      expect(client.cleanup).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each(
-    (
-      [
-        "DELETE",
-        "invalidateIdleSession",
-        "invalidateServerConnection",
-        "cleanupIdleSession",
-        "cleanupAll",
-      ] as const
-    ).flatMap((event) =>
-      (
-        [
-          "without a crash",
-          "after its own crash reset",
-          "before its own crash reset",
-          "after a crash whose recording failed",
-        ] as const
-      ).map((timing) => [event, timing] as const),
-    ),
-  )("disposes a connect when %s lands during it, %s", async (event, timing) => {
-    const recordCrash = vi.mocked(serverErrorTracker.recordServerCrash);
-    recordCrash.mockReset();
-    const crashRecorded = deferred();
-    if (timing === "before its own crash reset") {
-      // Hold the crash reset until the invalidation has landed.
-      recordCrash.mockImplementationOnce(() => crashRecorded.promise);
-    } else if (timing === "after a crash whose recording failed") {
-      // No reset runs, so nothing moves the generation for this crash.
-      recordCrash.mockRejectedValueOnce(new Error("fixture db failure"));
-      vi.spyOn(logger, "error").mockImplementation(() => {});
-    }
-    vi.spyOn(internals, "createIdleSessionAsync").mockImplementation(() => {});
-    const client = makeFakeClient();
-    const { crashed, retried } = crashThenConnect(
-      timing === "without a crash" ? 0 : 1,
-      client,
-    );
     const request = pool.getSession("owner", "server", params);
-    await crashed;
-    // Only a crash reset that already ran has moved the generation.
-    expect(internals.idleSessionGenerations.server ?? 0).toBe(
-      timing === "after its own crash reset" ? 1 : 0,
+    await vi.waitFor(() =>
+      expect(connectMetaMcpClient).toHaveBeenCalledTimes(1),
     );
     const pending =
       event === "DELETE"
@@ -767,12 +663,6 @@ describe("McpServerPool shared connection ownership and teardown", () => {
             : event === "cleanupIdleSession"
               ? pool.cleanupIdleSession("server")
               : pool.cleanupAll();
-    await flush();
-    crashRecorded.resolve();
-    await flush();
-    expect(recordCrash).toHaveBeenCalledTimes(
-      timing === "without a crash" ? 0 : 1,
-    );
     retried.resolve();
     expect(await request).toBeUndefined();
     await pending;
@@ -925,43 +815,37 @@ describe("McpServerPool shared connection ownership and teardown", () => {
     expect(internals.idleSessions).toEqual({});
   });
 
-  it.each(["invalidateServerConnection", "cleanupServerSessions"] as const)(
-    "%s detaches every shared alias before closing once and preserves replacements",
-    async (method) => {
-      const gate = deferred();
-      const shared = makeFakeClient();
-      const replacement = makeFakeClient();
-      session("owner", { server: shared });
-      session("borrower", { server: shared });
-      internals.idleSessions.server = shared;
-      const detachedAtCleanup: boolean[] = [];
-      shared.cleanup.mockImplementation(() => {
-        detachedAtCleanup.push(
-          internals.activeSessions.owner.server !== shared &&
-            internals.activeSessions.borrower.server !== shared &&
-            internals.idleSessions.server !== shared,
-        );
-        return gate.promise;
-      });
+  it("invalidateServerConnection detaches every shared alias before closing once and preserves replacements", async () => {
+    const gate = deferred();
+    const shared = makeFakeClient();
+    const replacement = makeFakeClient();
+    session("owner", { server: shared });
+    session("borrower", { server: shared });
+    internals.idleSessions.server = shared;
+    const detachedAtCleanup: boolean[] = [];
+    shared.cleanup.mockImplementation(() => {
+      detachedAtCleanup.push(
+        internals.activeSessions.owner.server !== shared &&
+          internals.activeSessions.borrower.server !== shared &&
+          internals.idleSessions.server !== shared,
+      );
+      return gate.promise;
+    });
 
-      const pending =
-        method === "invalidateServerConnection"
-          ? pool.invalidateServerConnection("owner", "server")
-          : internals.cleanupServerSessions("server");
-      expect(internals.activeSessions.owner.server).toBeUndefined();
-      expect(internals.activeSessions.borrower.server).toBeUndefined();
-      expect(internals.idleSessions.server).toBeUndefined();
-      internals.activeSessions.borrower.server = replacement;
-      internals.idleSessions.server = replacement;
-      gate.resolve();
-      await pending;
-      expect(shared.cleanup).toHaveBeenCalledTimes(1);
-      expect(detachedAtCleanup).toEqual([true]);
-      expect(internals.activeSessions.borrower.server).toBe(replacement);
-      expect(internals.idleSessions.server).toBe(replacement);
-      expect(replacement.cleanup).not.toHaveBeenCalled();
-    },
-  );
+    const pending = pool.invalidateServerConnection("owner", "server");
+    expect(internals.activeSessions.owner.server).toBeUndefined();
+    expect(internals.activeSessions.borrower.server).toBeUndefined();
+    expect(internals.idleSessions.server).toBeUndefined();
+    internals.activeSessions.borrower.server = replacement;
+    internals.idleSessions.server = replacement;
+    gate.resolve();
+    await pending;
+    expect(shared.cleanup).toHaveBeenCalledTimes(1);
+    expect(detachedAtCleanup).toEqual([true]);
+    expect(internals.activeSessions.borrower.server).toBe(replacement);
+    expect(internals.idleSessions.server).toBe(replacement);
+    expect(replacement.cleanup).not.toHaveBeenCalled();
+  });
 
   it.each([
     "invalidateIdleSession",

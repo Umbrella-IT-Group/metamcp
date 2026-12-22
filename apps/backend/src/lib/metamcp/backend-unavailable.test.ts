@@ -46,7 +46,7 @@ describe("BackendUnavailableError", () => {
     const forged = new BackendUnavailableError(
       "gamma__x\r\n[fake] line",
       "gamma",
-      "error_gated",
+      "unsupported_connection_type",
     );
     expect(forged.message).not.toMatch(/[\r\n]/);
   });
@@ -56,7 +56,7 @@ describe("isBackendUnavailableError", () => {
   it("recognises the class and a copy carrying its code", () => {
     expect(
       isBackendUnavailableError(
-        new BackendUnavailableError("a__b", "a", "error_gated"),
+        new BackendUnavailableError("a__b", "a", "unsupported_connection_type"),
       ),
     ).toBe(true);
     expect(isBackendUnavailableError({ code: "backend_unavailable" })).toBe(

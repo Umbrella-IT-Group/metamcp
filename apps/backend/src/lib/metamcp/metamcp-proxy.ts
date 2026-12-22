@@ -15,7 +15,7 @@ import {
   ReadResourceRequestSchema,
   Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { McpServerErrorStatusEnum, ServerParameters } from "@repo/zod-types";
+import { ServerParameters } from "@repo/zod-types";
 import { z } from "zod";
 
 import { describeDbError } from "@/lib/db-error-summary";
@@ -30,9 +30,9 @@ import {
   CLOSED_BEFORE_ACQUIRE_CAUSE,
   describeListingFailure,
   describeListingLabel,
-  ERROR_GATED_CAUSE,
   NO_SESSION_CAUSE,
   SEPARATOR_CAUSE,
+  UNSUPPORTED_TYPE_CAUSE,
 } from "./audit-listing-log";
 import {
   backendErrorForLogging,
@@ -271,26 +271,12 @@ export const createServer = async (
   const renotifyCapLogged = new Set<string>();
   let proxyClosed = false;
 
-  // Does an owed server answer for a listing again? Not while its error gate
-  // is set: the listing would leave it out again, so telling the session to
-  // re-list would only earn it another error. The gate is checked first, so
-  // a gated server is not sent a request at all (and the pool's connect path
-  // refuses a gated server anyway). It is reset by the pool's half-open
-  // probe or by an operator; the probe after that decides.
-  const probeOwedServer = async (
-    params: ServerParameters,
-  ): Promise<boolean> => {
-    // The pool's isServerInErrorState returns false on a failed read. That
-    // cannot establish that the gate is clear: an existing pooled client
-    // could answer and discharge this watch while the backend stays gated.
-    // Let a read failure reach the watch's retry path, and require a current
-    // row with NONE before any backend request (a deleted server is not up).
-    const current = await mcpServersRepository.findByUuid(params.uuid);
-    return (
-      current?.error_status === McpServerErrorStatusEnum.enum.NONE &&
-      (await mcpServerPool.probeServerTools(params, namespaceUuid))
-    );
-  };
+  // Does an owed server answer for a listing again? A server deleted since the
+  // watch was armed is not up, though a pooled client of it could still
+  // answer, so the row has to exist. A failed read reaches the watch's retry.
+  const probeOwedServer = async (params: ServerParameters): Promise<boolean> =>
+    (await mcpServersRepository.findByUuid(params.uuid)) !== undefined &&
+    (await mcpServerPool.probeServerTools(params, namespaceUuid));
 
   const onOwedServerAnswers = (mcpServerUuid: string, serverName: string) => {
     if (proxyClosed || !owedServers.delete(mcpServerUuid)) return;
@@ -308,9 +294,7 @@ export const createServer = async (
    * After a listing: settle what this session is owed. A server the listing
    * reached, or that left the namespace, is owed nothing; a server it could
    * not reach gets a watch (one per server, kept until it answers or the
-   * session closes). `mountedServerUuids` includes the error-gated servers:
-   * a gated server is still mounted, so its watch must not be cancelled as
-   * if it had left.
+   * session closes).
    */
   const settleOwedServers = (
     mountedServerUuids: ReadonlySet<string>,
@@ -470,11 +454,11 @@ export const createServer = async (
       namespaceUuid,
     );
     const startTime = performance.now();
-    // Not getMcpServers: it hides an error-gated server and answers {} when
-    // the read fails, and this listing read either as "the namespace mounts
-    // nothing", a successful empty answer that also cancelled the session's
-    // owed re-notifies. A failed read is a retryable error here, thrown
-    // before anything below prunes routes or settles what is owed.
+    // Not getMcpServers: it hides a server of an unsupported type and answers
+    // {} when the read fails, and this listing read either as "the namespace
+    // mounts nothing", a successful empty answer that also cancelled the
+    // session's owed re-notifies. A failed read is a retryable error here,
+    // thrown before anything below prunes routes or settles what is owed.
     let listing: NamespaceListingServers;
     try {
       listing = await getNamespaceListingServers(
@@ -505,7 +489,7 @@ export const createServer = async (
     const auditServerPrefixes = new Map<string, string | undefined>();
     if (audit) {
       for (const [uuid, params] of Object.entries({
-        ...listing.errorGated,
+        ...listing.unsupported,
         ...serverParams,
       })) {
         auditServerPrefixes.set(
@@ -545,55 +529,17 @@ export const createServer = async (
     // failed after recovery; owed a list_changed once it answers.
     const settledServerUuids = new Set<string>();
     const unreachableServers = new Map<string, ServerParameters>();
-    // The unreachable servers that are error-gated, named as such in the error.
-    const errorGatedUuids = new Set<string>();
-
-    // Error-gated servers are mounted but never connected to (the pool's
-    // connect path refuses them too). They are unreachable for this listing:
-    // owed a re-notify, and part of the error when nothing else lists tools.
-    // A misconfigured name stays excluded exactly as below, since resetting
-    // the gate would not make it listable. An audit listing skips this
-    // bookkeeping: it owes nothing and reports no degradation to a client.
-    // It still explains the absence (below): a gated server is missing from
-    // the listing like any other unlisted one, and its call rows keep the
-    // count-only args_shape for the same reason.
-    for (const [mcpServerUuid, params] of Object.entries(listing.errorGated)) {
-      if (audit) {
-        // Same exclusions as the served path below, same one cause line per
-        // absent server: none for this proxy's own instance (it is not
-        // missing, the routable path skips it silently too), the separator
-        // for a name that cannot round-trip (resetting the gate would not
-        // fix it), the gate otherwise. Counted in failedServers so the WARN's
-        // "could not list N" matches the cause lines. Nothing is owed and
-        // nothing is logged at ERROR: no client was served this listing.
-        if (!isSameServerInstance(params, mcpServerUuid)) {
-          const separator =
-            params.name && sanitizeName(params.name).includes("__");
-          noteAuditSkip(params.name || mcpServerUuid, () =>
-            separator ? SEPARATOR_CAUSE : ERROR_GATED_CAUSE,
-          );
-          failedServers.push(params.name || mcpServerUuid);
-        }
-        continue;
-      }
-      if (isSameServerInstance(params, mcpServerUuid)) {
-        settledServerUuids.add(mcpServerUuid);
-        continue;
-      }
-      if (params.name && sanitizeName(params.name).includes("__")) {
-        logger.error(
-          `Cannot list tools for server ${mcpServerUuid}: name ${JSON.stringify(params.name)} contains the tool-name separator`,
-        );
-        failedServers.push(params.name);
-        settledServerUuids.add(mcpServerUuid);
-        continue;
-      }
-      logger.error(
-        `tools/list: server ${params.name || mcpServerUuid} is error-gated; excluded from namespace response until its error state is reset`,
-      );
-      failedServers.push(params.name || mcpServerUuid);
-      unreachableServers.set(mcpServerUuid, params);
-      errorGatedUuids.add(mcpServerUuid);
+    // Mounted, but stored with a connection type the gateway no longer opens.
+    // Never connected to, and counted as unreachable: they are in the DEGRADED
+    // line, and in the error when nothing else lists tools. No re-notify is
+    // owed for them, because only an administrator's edit makes one listable.
+    const unsupportedServers: string[] = [];
+    for (const [mcpServerUuid, stored] of Object.entries(listing.unsupported)) {
+      if (isSameServerInstance(stored, mcpServerUuid)) continue;
+      const name = stored.name || mcpServerUuid;
+      noteAuditSkip(name, () => UNSUPPORTED_TYPE_CAUSE);
+      failedServers.push(name);
+      unsupportedServers.push(name);
     }
 
     // Track visited servers to detect circular references - reset on each call
@@ -609,7 +555,7 @@ export const createServer = async (
     // Cold-start warmup: if pool has 0 idle + 0 active sessions but servers
     // exist in DB, trigger a blocking warmup before tools/list responds.
     // This prevents 0-tool responses after idle timeout expires all connections.
-    // Not for an audit listing: the warmup resets every server's error gate.
+    // Not for an audit listing: it opens no idle sessions.
     const poolStatus = audit ? undefined : mcpServerPool.getPoolStatus();
     if (
       poolStatus &&
@@ -620,9 +566,6 @@ export const createServer = async (
       logger.debug(
         `[DEBUG-TOOLS] ⚠️ Cold start: 0 idle, 0 active sessions but ${allServerEntries.length} servers registered. Warming up...`,
       );
-      for (const [uuid] of allServerEntries) {
-        await mcpServerPool.resetServerErrorState(uuid);
-      }
       await mcpServerPool.ensureIdleSessions(serverParams, namespaceUuid);
       const afterStatus = mcpServerPool.getPoolStatus();
       logger.debug(
@@ -669,17 +612,17 @@ export const createServer = async (
         );
         if (!session) {
           // No pooled session and the pool couldn't create one — server is
-          // ERROR-gated, connection-capped, or unreachable. Error level, not
+          // connection-capped or unreachable. Error level, not
           // debug: this server is silently missing from the namespace's
           // tool surface until the pool recovers.
           if (!audit) {
             logger.error(
-              `tools/list: no session available for server ${params.name || mcpServerUuid} — excluded from namespace response (error state, connection cap, or backend unreachable)`,
+              `tools/list: no session available for server ${params.name || mcpServerUuid} — excluded from namespace response (connection cap, or backend unreachable)`,
             );
           }
           // "The session had closed" only where that is known: the guarded
           // audit pool refused because the proxy was already closed. Any
-          // other empty answer is the pool's own (gated, at its cap,
+          // other empty answer is the pool's own (at its cap,
           // unreachable), and the session state is reported beside it, not
           // as its cause.
           noteAuditSkip(params.name || mcpServerUuid, () =>
@@ -991,11 +934,6 @@ export const createServer = async (
       ),
     );
 
-    // Mounted means routable or error-gated: a gated server's watch stays.
-    const mountedServerUuids = new Set([
-      ...Object.keys(serverParams),
-      ...Object.keys(listing.errorGated),
-    ]);
     if (audit) {
       // One line, and no DEGRADED: no client was served this listing, and
       // the client-facing paths already report the same backends. Worded
@@ -1010,7 +948,7 @@ export const createServer = async (
       };
     }
     settleOwedServers(
-      mountedServerUuids,
+      new Set(Object.keys(serverParams)),
       settledServerUuids,
       unreachableServers,
     );
@@ -1028,7 +966,7 @@ export const createServer = async (
     // weeks before the zero-tool outage.
     if (failedServers.length > 0) {
       logger.error(
-        `tools/list DEGRADED for namespace ${namespaceUuid}: ${failedServers.length}/${mountedServerUuids.size} backend server(s) failed (${failedServers.join(", ")}); returning ${allTools.length} tools`,
+        `tools/list DEGRADED for namespace ${namespaceUuid}: ${failedServers.length}/${allServerEntries.length + unsupportedServers.length} backend server(s) failed (${failedServers.join(", ")}); returning ${allTools.length} tools`,
       );
     }
 
@@ -1042,33 +980,36 @@ export const createServer = async (
     // told to list again once the server answers. A partial listing (some
     // server listed tools) is still returned: partial truth beats a hard
     // error for the servers that work, and the unreachable ones are owed a
-    // re-notify. An error-gated server counts as unreachable: its gate is
-    // reset by the pool's half-open probe or by an operator, so the error is
-    // retryable and the session is owed the same re-notify. A server excluded
-    // for a misconfigured name is not part of this: no retry fixes it, and
-    // an error would only make every listing of the namespace fail until it
-    // is renamed (it stays in the DEGRADED line).
-    if (allTools.length === 0 && unreachableServers.size > 0) {
+    // re-notify. A server stored with an unsupported connection type counts as
+    // unreachable, without the re-notify. A server excluded for a
+    // misconfigured name is not part of this: no retry fixes it, and an error
+    // would only make every listing of the namespace fail until it is renamed
+    // (it stays in the DEGRADED line).
+    if (
+      allTools.length === 0 &&
+      unreachableServers.size + unsupportedServers.length > 0
+    ) {
       const unreachableNames = Array.from(
         unreachableServers,
         ([mcpServerUuid, params]) => params.name || mcpServerUuid,
       );
-      const described = Array.from(
-        unreachableServers,
-        ([mcpServerUuid, params]) =>
-          `${JSON.stringify(params.name || mcpServerUuid)}${
-            errorGatedUuids.has(mcpServerUuid) ? " (error-gated)" : ""
-          }`,
-      );
-      const renotify = toolsListRenotifyEnabled()
-        ? " This session gets notifications/tools/list_changed when the server answers again."
-        : "";
+      const described = [
+        ...unreachableNames.map((name) => JSON.stringify(name)),
+        ...unsupportedServers.map(
+          (name) =>
+            `${JSON.stringify(name)} (its connection type is no longer supported)`,
+        ),
+      ];
+      const renotify =
+        unreachableServers.size > 0 && toolsListRenotifyEnabled()
+          ? " This session gets notifications/tools/list_changed when the server answers again."
+          : "";
       throw new McpError(
         ErrorCode.InternalError,
         `tools/list could not reach ${described.join(", ")}: no tools were listed, which is not the same as an empty tool list. Retry shortly.${renotify}`,
         {
           code: "backend_unavailable",
-          servers: unreachableNames,
+          servers: [...unreachableNames, ...unsupportedServers],
           retryable: true,
         },
       );

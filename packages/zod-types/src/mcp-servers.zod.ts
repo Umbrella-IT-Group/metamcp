@@ -12,7 +12,48 @@ export const MCP_SERVER_ERROR_STATUSES = ["NONE", "ERROR"] as const;
 export const McpServerTypeEnum = z.enum(MCP_SERVER_TYPES);
 export const McpServerStatusEnum = z.enum(MCP_SERVER_STATUSES);
 
-export const McpServerErrorStatusEnum = z.enum(MCP_SERVER_ERROR_STATUSES);
+export type McpServerType = z.infer<typeof McpServerTypeEnum>;
+
+// The one connection type the gateway opens to a tool server. STDIO and SSE
+// stay in MCP_SERVER_TYPES because the database enum has them, and a row an
+// older version stored with one must still be readable, renamed and deleted.
+export const SUPPORTED_MCP_SERVER_TYPE = "STREAMABLE_HTTP" as const;
+
+export const isSupportedMcpServerType = (
+  type: string,
+): type is typeof SUPPORTED_MCP_SERVER_TYPE =>
+  type === SUPPORTED_MCP_SERVER_TYPE;
+
+export const UNSUPPORTED_MCP_SERVER_TYPE_MESSAGE =
+  "This gateway connects to tool servers over Streamable HTTP only; STDIO and SSE servers are no longer supported.";
+
+// The type an import entry stands for: case-insensitive, with the spellings
+// client config files use. An unknown one is returned as written, so the
+// refusal can name it.
+const importedServerType = (
+  type: string | undefined,
+  command: string | undefined,
+): string => {
+  const upper = type?.toUpperCase();
+  if (!upper) return command ? "STDIO" : SUPPORTED_MCP_SERVER_TYPE;
+  if (upper === "STD") return "STDIO";
+  if (upper === "STREAMABLEHTTP" || upper === "HTTP") {
+    return SUPPORTED_MCP_SERVER_TYPE;
+  }
+  return upper;
+};
+
+const isValidUrl = (url: string | undefined): boolean => {
+  if (!url || url.trim() === "") {
+    return false;
+  }
+  try {
+    new URL(url);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 // Define the form schema (includes UI-specific fields)
 export const createServerFormSchema = z
@@ -26,53 +67,15 @@ export const createServerFormSchema = z
         "validation:serverName.consecutiveUnderscores",
       ),
     description: z.string().optional(),
-    type: McpServerTypeEnum,
-    command: z.string().optional(),
-    args: z.string().optional(),
     url: z.string().optional(),
     bearerToken: z.string().optional(),
     headers: z.string().optional(),
-    env: z.string().optional(),
     user_id: z.string().nullable().optional(),
   })
-  .refine(
-    (data) => {
-      // Command is required for stdio type
-      if (data.type === McpServerTypeEnum.enum.STDIO) {
-        return data.command && data.command.trim() !== "";
-      }
-      return true;
-    },
-    {
-      message: "validation:command.required",
-      path: ["command"],
-    },
-  )
-  .refine(
-    (data) => {
-      // URL is required for SSE and Streamable HTTP types
-      if (
-        data.type === McpServerTypeEnum.enum.SSE ||
-        data.type === McpServerTypeEnum.enum.STREAMABLE_HTTP
-      ) {
-        if (!data.url || data.url.trim() === "") {
-          return false;
-        }
-        // Validate URL format
-        try {
-          new URL(data.url);
-          return true;
-        } catch {
-          return false;
-        }
-      }
-      return true;
-    },
-    {
-      message: "validation:url.required",
-      path: ["url"],
-    },
-  );
+  .refine((data) => isValidUrl(data.url), {
+    message: "validation:url.required",
+    path: ["url"],
+  });
 
 export type CreateServerFormData = z.infer<typeof createServerFormSchema>;
 
@@ -88,56 +91,18 @@ export const EditServerFormSchema = z
         "validation:serverName.consecutiveUnderscores",
       ),
     description: z.string().optional(),
-    type: McpServerTypeEnum,
-    command: z.string().optional(),
-    args: z.string().optional(),
     url: z.string().optional(),
     bearerToken: z.string().optional(),
     // Remove the stored bearer token on save. Needed when the URL changes
     // and the server should have no token at the new address.
     clearBearerToken: z.boolean().optional(),
     headers: z.string().optional(),
-    env: z.string().optional(),
     user_id: z.string().nullable().optional(),
   })
-  .refine(
-    (data) => {
-      // Command is required for stdio type
-      if (data.type === McpServerTypeEnum.enum.STDIO) {
-        return data.command && data.command.trim() !== "";
-      }
-      return true;
-    },
-    {
-      message: "validation:command.required",
-      path: ["command"],
-    },
-  )
-  .refine(
-    (data) => {
-      // URL is required for SSE and Streamable HTTP types
-      if (
-        data.type === McpServerTypeEnum.enum.SSE ||
-        data.type === McpServerTypeEnum.enum.STREAMABLE_HTTP
-      ) {
-        if (!data.url || data.url.trim() === "") {
-          return false;
-        }
-        // Validate URL format
-        try {
-          new URL(data.url);
-          return true;
-        } catch {
-          return false;
-        }
-      }
-      return true;
-    },
-    {
-      message: "validation:url.required",
-      path: ["url"],
-    },
-  );
+  .refine((data) => isValidUrl(data.url), {
+    message: "validation:url.required",
+    path: ["url"],
+  });
 
 export type EditServerFormData = z.infer<typeof EditServerFormSchema>;
 
@@ -155,38 +120,17 @@ export const CreateMcpServerRequestSchema = z
         "Server name cannot contain consecutive underscores",
       ),
     description: z.string().optional(),
-    type: McpServerTypeEnum,
-    command: z.string().optional(),
-    args: z.array(z.string()).optional(),
-    env: z.record(z.string(), z.string()).optional(),
+    // Only the supported type is stored. The other two parse so the backend
+    // can refuse them with a readable message instead of a schema error.
+    type: McpServerTypeEnum.default(SUPPORTED_MCP_SERVER_TYPE),
     url: z.string().optional(),
     bearerToken: z.string().optional(),
     headers: z.record(z.string(), z.string()).optional(),
     user_id: z.string().nullable().optional(),
   })
   .refine(
-    (data) => {
-      // For stdio type, command is required and URL should be empty
-      if (data.type === "STDIO") {
-        return data.command && data.command.trim() !== "";
-      }
-
-      // For other types, URL should be provided and valid
-      if (!data.url || data.url.trim() === "") {
-        return false;
-      }
-
-      try {
-        new URL(data.url);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    {
-      message:
-        "Command is required for stdio servers. URL is required and must be valid for sse and streamable_http server types",
-    },
+    (data) => !isSupportedMcpServerType(data.type) || isValidUrl(data.url),
+    { message: "URL is required and must be valid", path: ["url"] },
   );
 
 export const McpServerSchema = z.object({
@@ -194,20 +138,15 @@ export const McpServerSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   type: McpServerTypeEnum,
-  command: z.string().nullable(),
-  args: z.array(z.string()),
-  env: z.record(z.string(), z.string()),
   url: z.string().nullable(),
   created_at: z.string(),
   bearerToken: z.string().nullable(),
   headers: z.record(z.string(), z.string()),
   user_id: z.string().nullable(),
-  error_status: McpServerErrorStatusEnum.optional(),
   // The servers list only: when this server's most recent connect failed. An
-  // indicator that gates nothing and is separate from error_status (which
-  // does gate a server). Held in the gateway's memory, so a restart clears
-  // it. `reason` is a short scrubbed text, null for a caller who is not shown
-  // connection detail (see McpServersSerializer).
+  // indicator that gates nothing. Held in the gateway's memory, so a restart
+  // clears it. `reason` is a short scrubbed text, null for a caller who is not
+  // shown connection detail (see McpServersSerializer).
   last_connect_failure: z
     .object({ at: z.string(), reason: z.string().nullable() })
     .optional(),
@@ -234,58 +173,21 @@ export const GetMcpServerResponseSchema = z.object({
 // Bulk import schemas
 export const BulkImportMcpServerSchema = z
   .object({
+    // Read only to recognise a stdio entry that names no type, the usual shape
+    // in an MCP client's config file, so the import can refuse it by name.
     command: z.string().optional(),
-    args: z.array(z.string()).optional(),
-    env: z.record(z.string(), z.string()).optional(),
     url: z.string().optional(),
     headers: z.record(z.string(), z.string()).optional(),
     description: z.string().optional(),
-    type: z
-      .string()
-      .optional()
-      .transform((val) => {
-        if (!val) return undefined;
-        // Convert to uppercase for case-insensitive matching
-        const upperVal = val.toUpperCase();
-        // Map common variations to the correct enum values
-        if (upperVal === "STDIO" || upperVal === "STD") return "STDIO";
-        if (upperVal === "SSE") return "SSE";
-        if (
-          upperVal === "STREAMABLE_HTTP" ||
-          upperVal === "STREAMABLEHTTP" ||
-          upperVal === "HTTP"
-        )
-          return "STREAMABLE_HTTP";
-        return upperVal; // Return as-is if it doesn't match known patterns
-      })
-      .pipe(McpServerTypeEnum.optional()),
+    type: z.string().optional(),
   })
+  .transform(({ command, type, ...entry }) => ({
+    ...entry,
+    type: importedServerType(type, command),
+  }))
   .refine(
-    (data) => {
-      const serverType = data.type || McpServerTypeEnum.enum.STDIO;
-
-      // For STDIO type, URL can be empty
-      if (serverType === McpServerTypeEnum.enum.STDIO) {
-        return true;
-      }
-
-      // For other types, URL should be provided and valid
-      if (!data.url || data.url.trim() === "") {
-        return false;
-      }
-
-      try {
-        new URL(data.url);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    {
-      message:
-        "URL is required and must be valid for sse and streamable_http server types",
-      path: ["url"],
-    },
+    (data) => !isSupportedMcpServerType(data.type) || isValidUrl(data.url),
+    { message: "URL is required and must be valid", path: ["url"] },
   );
 
 export const BulkImportMcpServersRequestSchema = z.object({
@@ -300,7 +202,6 @@ export const BulkImportMcpServersResponseSchema = z.object({
 });
 
 // MCP Server types
-export type McpServerType = z.infer<typeof McpServerTypeEnum>;
 export type CreateMcpServerRequest = z.infer<
   typeof CreateMcpServerRequestSchema
 >;
@@ -345,10 +246,9 @@ export const UpdateMcpServerRequestSchema = z
         "Server name cannot contain consecutive underscores",
       ),
     description: z.string().optional(),
-    type: McpServerTypeEnum,
-    command: z.string().optional(),
-    args: z.array(z.string()).optional(),
-    env: z.record(z.string(), z.string()).optional(),
+    // Only the supported type is stored. The other two parse so the backend
+    // can refuse them with a readable message instead of a schema error.
+    type: McpServerTypeEnum.default(SUPPORTED_MCP_SERVER_TYPE),
     url: z.string().optional(),
     // A non-empty value replaces the stored bearer token; blank or omitted
     // keeps it, unless the update changes the URL (then the update must
@@ -371,28 +271,8 @@ export const UpdateMcpServerRequestSchema = z
     path: ["clearBearerToken"],
   })
   .refine(
-    (data) => {
-      // For stdio type, command is required and URL should be empty
-      if (data.type === "STDIO") {
-        return data.command && data.command.trim() !== "";
-      }
-
-      // For other types, URL should be provided and valid
-      if (!data.url || data.url.trim() === "") {
-        return false;
-      }
-
-      try {
-        new URL(data.url);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    {
-      message:
-        "Command is required for stdio servers. URL is required and must be valid for sse and streamable_http server types",
-    },
+    (data) => !isSupportedMcpServerType(data.type) || isValidUrl(data.url),
+    { message: "URL is required and must be valid", path: ["url"] },
   );
 
 export const UpdateMcpServerResponseSchema = z.object({
@@ -406,8 +286,8 @@ export const UpdateMcpServerResponseSchema = z.object({
  * The metadata-only variant of `mcpServers.update`: a rename and/or a new
  * description, and nothing else. It exists so a caller that is not allowed to
  * set a server's connection (and is never shown the stored one) can still
- * rename a server without resending a type, URL or command: the full variant
- * above requires them.
+ * rename a server without resending its URL: the full variant above requires
+ * it.
  *
  * Strict on purpose: any other key (a connection field, an owner, an unknown
  * name) rejects the whole request, it is never dropped. `reason` and `run_id`
@@ -487,49 +367,6 @@ export const ReconnectMcpServerResponseSchema = z.object({
   error: z.string().optional(),
 });
 
-// `mcpServers.resetErrors`, the tRPC twin of the cookie-only REST route
-// `POST /metamcp/:endpoint_name/admin/reset-errors` (same body field, same
-// shared implementation). With `serverUuid`, that server's ERROR status is
-// cleared if it has one (an unknown uuid is NOT_FOUND); without it, every
-// server in ERROR is. The change `reason` is read from the raw input by the
-// procedure base, not by this schema.
-export const ResetMcpServerErrorsRequestSchema = z.object({
-  serverUuid: z.string().uuid().optional(),
-});
-
-/**
- * Two separate answers. `reset` is what was committed: the servers whose
- * ERROR status was cleared, in the same transaction as the change's audit
- * row. `recovery` is what happened afterwards, when the gateway tried to
- * reconnect those servers: it never undoes `reset`, and a recovery that is
- * still running when the call answers is `pending` (read the server's status
- * back with `mcpServers.list`). A server with nothing to connect (its row is
- * gone, or a stdio server is disabled) is `skipped`, and a call whose servers
- * were all skipped answers `skipped`, not `succeeded`. Names and uuids only,
- * never error text.
- */
-export const ResetMcpServerErrorsResponseSchema = z.object({
-  reset: z.array(z.object({ uuid: z.string(), name: z.string() })),
-  recovery: z.object({
-    status: z.enum(["not_needed", "succeeded", "failed", "pending", "skipped"]),
-    servers: z.array(
-      z.object({
-        uuid: z.string(),
-        name: z.string(),
-        status: z.enum(["connected", "failed", "pending", "skipped"]),
-      }),
-    ),
-  }),
-});
-
-export type ResetMcpServerErrorsRequest = z.infer<
-  typeof ResetMcpServerErrorsRequestSchema
->;
-
-export type ResetMcpServerErrorsResponse = z.infer<
-  typeof ResetMcpServerErrorsResponseSchema
->;
-
 export type ReconnectMcpServerRequest = z.infer<
   typeof ReconnectMcpServerRequestSchema
 >;
@@ -552,9 +389,6 @@ export const McpServerCreateInputSchema = z.object({
     ),
   description: z.string().nullable().optional(),
   type: McpServerTypeEnum,
-  command: z.string().nullable().optional(),
-  args: z.array(z.string()).optional(),
-  env: z.record(z.string(), z.string()).optional(),
   url: z.string().nullable().optional(),
   bearerToken: z.string().nullable().optional(),
   headers: z.record(z.string(), z.string()).optional(),
@@ -576,9 +410,6 @@ export const McpServerUpdateInputSchema = z.object({
     .optional(),
   description: z.string().nullable().optional(),
   type: McpServerTypeEnum.optional(),
-  command: z.string().nullable().optional(),
-  args: z.array(z.string()).optional(),
-  env: z.record(z.string(), z.string()).optional(),
   url: z.string().nullable().optional(),
   bearerToken: z.string().nullable().optional(),
   clearBearerToken: z.boolean().optional(),
@@ -595,11 +426,7 @@ export const DatabaseMcpServerSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   type: McpServerTypeEnum,
-  command: z.string().nullable(),
-  args: z.array(z.string()),
-  env: z.record(z.string(), z.string()),
   url: z.string().nullable(),
-  error_status: McpServerErrorStatusEnum,
   created_at: z.date(),
   bearerToken: z.string().nullable(),
   headers: z.record(z.string(), z.string()),
