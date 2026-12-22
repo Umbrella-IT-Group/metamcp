@@ -551,7 +551,7 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
         ],
         live_sessions: null,
       });
-      // Never a connection setting: the URL, env, headers or bearer token.
+      // Never a connection setting: the URL, headers or bearer token.
       expect(JSON.stringify(impact)).not.toContain("192.0.2.10");
       expect(Object.keys(impact.snapshot).sort()).toEqual(
         [
@@ -559,7 +559,6 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
           "name",
           "owner_user_id",
           "type",
-          "error_status",
           "created_at",
           "cascade_tool_count",
           "cascade_oauth_session_count",

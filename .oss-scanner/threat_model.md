@@ -25,7 +25,6 @@ The `umbrella` branch is a hardened downstream of `metatool-ai/metamcp` (`main`)
 | Administrator | better-auth session with role `admin` | Everything: servers, namespaces, endpoints, keys, users, OAuth clients, audit log, the Inspector proxy. |
 | Admin-plane API key | Bearer key marked `admin_plane`, scope `sync` or `operator` | The tRPC procedures of its scope only, acting with its owner's role, with change budgets, a reason on each write and an audit row. Used for automation. |
 | Upstream MCP server | Chosen and configured by an administrator | Answer the requests the gateway sends it. Its output is untrusted data. |
-| Child process | Started by the gateway for a stdio server, only when `ALLOW_STDIO_SERVERS=true` | Run the command an administrator stored. |
 
 ## Where untrusted input enters
 
@@ -33,8 +32,8 @@ Everything below is reachable from the network.
 
 1. Routes that answer before any gateway session or MCP credential exists, or that run their own authentication: `GET /health`, `/.well-known/*`, `/oauth/authorize`, `/oauth/consent/*`, `/oauth/authorize/decision`, `/oauth/callback`, `/oauth/token`, `/oauth/revoke`, `POST /oauth/register`, `/api/auth/*` (sign-in, callbacks, session reads; relayed to better-auth by `routers/auth-relay.ts`), and `/m365/*` (enrollment and callback). Bodies, headers, query strings and the `Origin` header are all attacker-controlled.
 2. The MCP data plane: `/metamcp/:endpoint_name/mcp` (Streamable HTTP) and `/api/*` (an OpenAPI view of the same tools). The endpoint name in the path, the `Mcp-Session-Id` header, the JSON-RPC body and tool arguments are attacker-controlled before authentication succeeds, and tool arguments stay caller-controlled afterwards.
-3. Authenticated management input: tRPC procedures under `/trpc` (session cookie, or an admin-plane bearer key), and the admin-gated `/mcp-proxy/*` routes, which accept a URL and transport settings for the Inspector. Server definitions an administrator stores (URL, command, arguments, environment, headers, bearer token, OpenAPI document) are later used to open outbound connections or start processes.
-4. Upstream MCP server output: tool lists, tool descriptions and schemas, tool results, errors, notifications, progress messages, the `endpoint` event an SSE upstream advertises, redirects, and OAuth metadata. The gateway parses and forwards all of it.
+3. Authenticated management input: tRPC procedures under `/trpc` (session cookie, or an admin-plane bearer key), and the admin-gated `/mcp-proxy/*` routes, which accept a URL and headers for the Inspector. Server definitions an administrator stores (URL, headers, bearer token, OpenAPI document) are later used to open outbound connections.
+4. Upstream MCP server output: tool lists, tool descriptions and schemas, tool results, errors, notifications, progress messages, redirects, and OAuth metadata. The gateway parses and forwards all of it.
 5. Client metadata documents: when an operator allowlists them, the gateway fetches a document from a URL named by an anonymous client (`routers/oauth/cimd*.ts`).
 6. Environment and configuration, as set by the operator: `example.env` documents the variables. Treat the process environment as trusted.
 
@@ -45,7 +44,7 @@ Everything below is reachable from the network.
 3. Caller to caller. Pooled backend connections, sessions and tool results are shared infrastructure. One caller must never read another caller's session, results, per-user tokens or stored upstream credentials. A pooled session is bound to the credential that created it.
 4. Member to administrator. The role comes from the user's database row, not from anything the client sends, and a disabled account is refused even while its session cookie is still valid. Administrative tRPC procedures, the Inspector proxy and the detailed health routes sit behind the admin check, which passes only on `role === "admin"`.
 5. Gateway to upstream server. The gateway holds shared service credentials for upstream servers and forwards only what the design says it forwards. Upstream output is data, never instructions to the gateway.
-6. Gateway to host. The gateway process holds the database credential, signing secrets and stored upstream credentials. Starting a child process is refused unless `ALLOW_STDIO_SERVERS=true`, and the command comes only from a stored server row, never from a request.
+6. Gateway to host. The gateway process holds the database credential, signing secrets and stored upstream credentials. It starts no child process for a server: a stored server of any type other than Streamable HTTP is never connected, and creating or importing one is refused.
 7. Application to database. The optional runtime role split (`METAMCP_RUNTIME_DB_PASSWORD`) keeps the audit tables append-only for the credential that serves requests.
 
 ## What the fork hardened
@@ -54,8 +53,8 @@ These are deliberate properties of the `umbrella` branch. A way around any of th
 
 - Role-based access control on the management API, the Inspector proxy, and detailed health output. A member is not meant to receive admin data.
 - API keys are stored as a SHA-256 hash plus the last four characters, shown once, and redacted from every list, get and update response. Upstream credentials and OAuth tokens are redacted from API responses too.
-- Stdio servers are refused to create, import, proxy or start unless `ALLOW_STDIO_SERVERS=true`. The proxy's spawn command is read from the stored row only.
-- Outbound destination checks on the Inspector's remote transports (public addresses only, re-checked on redirects and on advertised SSE endpoints). The pooled data plane allows private ranges, because upstream servers usually sit on private networks, but refuses ranges that are never a legitimate backend, such as link-local metadata addresses.
+- Tool servers are reached over Streamable HTTP only. A server definition cannot make the gateway run a command.
+- Outbound destination checks on the Inspector's remote transports (public addresses only, re-checked on redirects). The pooled data plane allows private ranges, because upstream servers usually sit on private networks, but refuses ranges that are never a legitimate backend, such as link-local metadata addresses.
 - OAuth hardening: PKCE with S256 only, allowlisted redirect URIs, a consent screen with a signed request, single-use authorization codes with replay detection, refresh-token rotation in families, anonymous client registration held as `pending` until an administrator approves it and limited to loopback callbacks, input size caps, failure-bounded token endpoints, and RFC 7009 client matching on revocation.
 - Fail-closed defaults: self-registration off, unauthenticated endpoints only with an explicit opt-in, no usable example credentials, a refusal to boot on the shipped placeholder signing key, and a refusal to boot in production on a shipped placeholder bootstrap password.
 - Origin and CORS policy: credentialed CORS only for an allowlist, a deliberate policy per router, and an `Origin` check on the MCP routes (`MCP_ORIGIN_POLICY`, `audit` by default and `enforce` as an option).
@@ -73,7 +72,7 @@ Rank by how directly an anonymous or low-privilege caller can reach them.
 2. `apps/backend/src/middleware/api-key-oauth.middleware.ts`, `lib/endpoint-access-control.ts`, `middleware/lookup-endpoint-middleware.ts`: how a request becomes an identity and an endpoint decision.
 3. `apps/backend/src/routers/public-metamcp/` and `lib/metamcp/`: the data plane, session pool, tool routing, the OpenAPI bridge, caller binding, and the credentials forwarded to upstream servers.
 4. `apps/backend/src/trpc/`, `packages/trpc/src/trpc.ts`, `lib/admin-plane-*.ts`: procedure gates, ownership checks, admin-plane scopes and budgets, redaction in serializers.
-5. `apps/backend/src/routers/mcp-proxy/`, `lib/metamcp/url-guard.ts`, `lib/metamcp/stdio-policy.ts`, `lib/stdio-transport/`: process spawning and outbound connections.
+5. `apps/backend/src/routers/mcp-proxy/`, `lib/metamcp/url-guard.ts`: outbound connections.
 6. `apps/backend/src/auth.ts`, `routers/auth-relay.ts`, `lib/bootstrap*`: sign-in, SSO, sign-up gating, bootstrap accounts.
 7. `apps/backend/src/routers/m365.ts`, `lib/m365/`: the per-user token broker.
 8. `apps/backend/src/db/`: migrations, repositories, raw SQL and constraints.
@@ -102,7 +101,7 @@ Rate by who must act, what they need first, and what they gain.
 Critical:
 - A caller with no valid credential gains access that needs one: any bypass of endpoint authentication, OAuth consent, client approval, PKCE, redirect URI validation, or token and code checks; minting or forging tokens, keys, sessions or codes.
 - Crossing an identity or tenancy boundary: one credential reaching an endpoint, namespace, session, tool result, per-user token or stored upstream credential that belongs to another caller or that its scope excludes.
-- Remote code execution or command injection in the gateway process by anyone other than an administrator, or by an administrator when the stdio gate is closed (a bypass of `ALLOW_STDIO_SERVERS`, or a spawn command taken from request input).
+- Remote code execution or command injection in the gateway process by anyone, an administrator included: no setting or stored server lets the gateway run a command.
 - Disclosure of stored secrets (API keys, upstream bearer tokens, refresh tokens, token envelopes, signing secrets, password hashes) to an unauthorized party.
 - SQL injection reachable without a credential.
 
@@ -125,11 +124,11 @@ Low:
 - Denial of service by an authenticated caller against their own quota or session.
 - Verbose logging that records no secret.
 
-Raise a rating when the issue is chained from an anonymous position, and lower it when a precondition is off by default. A finding that needs `ALLOW_UNAUTHENTICATED_ENDPOINTS=true` or `ALLOW_STDIO_SERVERS=true` to matter is at most medium unless it also bypasses the gate those switches provide.
+Raise a rating when the issue is chained from an anonymous position, and lower it when a precondition is off by default. A finding that needs `ALLOW_UNAUTHENTICATED_ENDPOINTS=true` to matter is at most medium unless it also bypasses the gate that switch provides.
 
 ## Not a vulnerability
 
-- An administrator can register an upstream server, and with `ALLOW_STDIO_SERVERS=true` a stdio command, that runs code or reaches an internal address. That is the product. A finding must show someone other than an administrator doing it, or the gate being bypassed.
+- An administrator can register an upstream server that reaches an internal address. That is the product. A finding must show someone other than an administrator doing it, or the gate being bypassed.
 - Administrators can read and manage everything, including the audit log. Administrators cannot read API key values, which are hashed.
 - The gateway forwards tool calls and results as the upstream server defines them. Prompt injection carried in an upstream server's tool descriptions or results is a property of MCP. Report it only if the gateway lets one upstream's output change routing, identity or authorization for another.
 - A new sign-in or OAuth client that waits for administrator approval is working as designed.

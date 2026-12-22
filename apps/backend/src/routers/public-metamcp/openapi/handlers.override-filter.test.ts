@@ -69,7 +69,7 @@ vi.mock("../../../lib/metamcp/fetch-metamcp", () => ({
     .fn()
     .mockResolvedValue({ "server-ninja": { name: "ninja" } }),
   // A routing miss checks for any additional mounted owner omitted from the
-  // routable set, including error-gated servers (tool-call-routing.ts).
+  // routable set, such as an unsupported server (tool-call-routing.ts).
   getNamespaceServerStates: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("../../../db/repositories/namespaces.repo", () => ({

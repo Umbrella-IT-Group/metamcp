@@ -1186,14 +1186,10 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
   // ---------------------------------------------------------------------------
   describe("the before-state of an update", () => {
     const CREDENTIALS = {
-      envOld: "SENTINEL-ENV-OLD-6e1b",
-      envNew: "SENTINEL-ENV-NEW-41c8",
       headerOld: "SENTINEL-HDR-OLD-93ac",
       headerNew: "SENTINEL-HDR-NEW-5d07",
       bearerOld: "SENTINEL-BEARER-OLD-2d70",
       bearerNew: "SENTINEL-BEARER-NEW-8b3f",
-      argOld: "SENTINEL-ARG-OLD-b514",
-      argNew: "SENTINEL-ARG-NEW-17e9",
       urlOld: "sentinel-old-7c0e.example.test",
       urlNew: "sentinel-new-a3f6.example.test",
     };
@@ -1216,14 +1212,12 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
     const newServer = async () => {
       const name = uniq("bs-server");
       const [row] = await one(
-        `INSERT INTO mcp_servers (name, type, url, args, env, headers, bearer_token)
-         VALUES ($1, 'STREAMABLE_HTTP', $2, $3, $4::jsonb, $5::jsonb, $6)
+        `INSERT INTO mcp_servers (name, type, url, headers, bearer_token)
+         VALUES ($1, 'STREAMABLE_HTTP', $2, $3::jsonb, $4)
          RETURNING uuid`,
         [
           name,
           `https://${CREDENTIALS.urlOld}/mcp`,
-          [CREDENTIALS.argOld],
-          JSON.stringify({ TOKEN: CREDENTIALS.envOld }),
           JSON.stringify({ Authorization: `Bearer ${CREDENTIALS.headerOld}` }),
           CREDENTIALS.bearerOld,
         ],
@@ -1428,8 +1422,6 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
           description: "a described server",
           type: "STREAMABLE_HTTP",
           url: `https://${CREDENTIALS.urlNew}/mcp`,
-          args: [CREDENTIALS.argNew],
-          env: { TOKEN: CREDENTIALS.envNew },
           headers: { Authorization: `Bearer ${CREDENTIALS.headerNew}` },
           bearerToken: CREDENTIALS.bearerNew,
         },
@@ -1439,14 +1431,7 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
 
       const detail = await rowThroughAuditList("mcpserver.update", server.uuid);
       expect(detail).toMatchObject({
-        changed_fields: [
-          "args",
-          "bearer_token",
-          "description",
-          "env",
-          "headers",
-          "url",
-        ],
+        changed_fields: ["bearer_token", "description", "headers", "url"],
         old_value: { description: null },
         new_value: { description: "a described server" },
       });
@@ -1755,10 +1740,11 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
       // TEST-EDIT (key powers): the key powers raise the contract to 3 and the
       // operator set from 38 procedures (21 mutations) to 44 (25).
       // TEST-EDIT (SPEC, topology removal): contract 4, 50 procedures (28).
+      // TEST-EDIT (SPEC, stdio removal): 49 procedures (27).
       expect(caps.contract_version).toBe(4);
       expect(caps.caller_scope).toBe("operator");
-      expect(caps.procedures).toHaveLength(50);
-      expect(caps.mutations).toHaveLength(28);
+      expect(caps.procedures).toHaveLength(49);
+      expect(caps.mutations).toHaveLength(27);
       expect(caps.reason.required_for_operator_scope).toBe(true);
       expect(
         (

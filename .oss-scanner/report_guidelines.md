@@ -13,7 +13,7 @@ These notes are about the shape of a report. What is in scope and how severe a f
 
 - The attacker's starting position and what they need first: no credential, an endpoint-scoped API key, an OAuth token, a member session, or an administrator session.
 - The route or entry point that reaches the faulty code, with the HTTP method and path, and the file and function where the fault is. Use paths relative to the repository root.
-- The configuration the finding depends on. Name the environment variables and endpoint settings involved (for example `ALLOW_STDIO_SERVERS`, `restricted`, `enable_oauth`), and say whether the behaviour is the default.
+- The configuration the finding depends on. Name the environment variables and endpoint settings involved (for example `ALLOW_UNAUTHENTICATED_ENDPOINTS`, `restricted`, `enable_oauth`), and say whether the behaviour is the default.
 - The impact in one sentence: what the attacker gains that they should not have.
 - The severity you propose, using the scale in threat_model.md, with one sentence of reasoning. Say what would change the rating.
 

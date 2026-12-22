@@ -1,21 +1,19 @@
 /**
  * What a caller is told when a backend call fails at the HTTP or network
- * layer. The errors are the ones the real SDK transport classes and the real
- * Node network stack produce (a fake `fetch` returning a real `Response`, a
- * real refused connection, a real failed spawn), so a change in an SDK message
- * or code shape fails here instead of silently letting backend text through.
+ * layer. The errors are the ones the real SDK transport class and the real Node
+ * network stack produce (a fake `fetch` returning a real `Response`, a real
+ * refused connection), so a change in an SDK message or code shape fails here
+ * instead of silently letting backend text through.
  *
- * Oracle: the SDK sources (client/streamableHttp.js, client/sse.js) for the
- * error shapes, and the rule in caller-facing-error.ts: only transport
- * failures and upstream 401, 403 and 5xx answers are replaced; a backend's
- * own JSON-RPC answer and the gateway's own errors pass through.
+ * Oracle: the SDK source (client/streamableHttp.js) for the error shapes, and
+ * the rule in caller-facing-error.ts: only transport failures and upstream 401,
+ * 403 and 5xx answers are replaced; a backend's own JSON-RPC answer and the
+ * gateway's own errors pass through.
  */
-import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { createServer } from "node:net";
 import { inspect } from "node:util";
 
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
@@ -50,29 +48,21 @@ async function postError(status: number, body = BODY): Promise<Error> {
   throw new Error("expected the POST to fail");
 }
 
-async function sseOpenError(status: number): Promise<Error> {
-  const transport = new SSEClientTransport(new URL(ORIGIN), {
+async function streamOpenError(status: number): Promise<Error> {
+  // The SDK opens the GET stream itself after the initialized notification, so
+  // drive the private open directly.
+  const transport = new StreamableHTTPClientTransport(new URL(ORIGIN), {
     fetch: async () => new Response(BODY, { status }),
   });
+  await transport.start();
   try {
-    await transport.start();
+    await (
+      transport as unknown as { _startOrAuthSse: (o: object) => Promise<void> }
+    )._startOrAuthSse({});
   } catch (error) {
     return error as Error;
   }
-  throw new Error("expected the SSE open to fail");
-}
-
-async function ssePostError(status: number): Promise<Error> {
-  const transport = new SSEClientTransport(new URL(ORIGIN), {
-    fetch: async () => new Response(BODY, { status }),
-  });
-  (transport as unknown as { _endpoint: URL })._endpoint = new URL(ORIGIN);
-  try {
-    await transport.send(INIT);
-  } catch (error) {
-    return error as Error;
-  }
-  throw new Error("expected the POST to fail");
+  throw new Error("expected the stream open to fail");
 }
 
 /** A real refused connection: undici's wrapper over a Node system error. */
@@ -90,17 +80,6 @@ async function refusedConnection(): Promise<Error> {
     return error as Error;
   }
   throw new Error("expected the connection to be refused");
-}
-
-/** A real STDIO launch failure naming the command. */
-async function failedSpawn(): Promise<Error> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("definitely-not-a-real-command-umbrella-test", [
-      "--token=abc123",
-    ]);
-    child.once("error", resolve);
-    child.once("spawn", () => reject(new Error("expected the spawn to fail")));
-  });
 }
 
 describe("classifyBackendFailureForCaller: replaced failures", () => {
@@ -122,15 +101,9 @@ describe("classifyBackendFailureForCaller: replaced failures", () => {
     },
   );
 
-  it("replaces a legacy SSE stream open answered with 503", async () => {
+  it("replaces a Streamable HTTP stream open answered with 503", async () => {
     expect(
-      classifyBackendFailureForCaller(await sseOpenError(503))?.failureClass,
-    ).toBe("5xx");
-  });
-
-  it("replaces a legacy SSE POST answered with 500", async () => {
-    expect(
-      classifyBackendFailureForCaller(await ssePostError(500))?.failureClass,
+      classifyBackendFailureForCaller(await streamOpenError(503))?.failureClass,
     ).toBe("5xx");
   });
 
@@ -142,12 +115,6 @@ describe("classifyBackendFailureForCaller: replaced failures", () => {
     const failure = classifyBackendFailureForCaller(error);
     expect(failure?.failureClass).toBe("transport");
     expect(failure?.message).not.toMatch(/127\.0\.0\.1|ECONNREFUSED/);
-  });
-
-  it("replaces a failed STDIO spawn, which names the command", async () => {
-    const failure = classifyBackendFailureForCaller(await failedSpawn());
-    expect(failure?.failureClass).toBe("transport");
-    expect(failure?.message).not.toMatch(/definitely-not|token=abc123/);
   });
 
   it("finds the network failure behind a wrapper's cause", () => {

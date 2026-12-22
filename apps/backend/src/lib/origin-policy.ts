@@ -270,7 +270,7 @@ export function describeSecFetchSite(value: unknown): SecFetchSiteDescription {
 // The request, classified
 // ---------------------------------------------------------------------------
 
-export type RouteFamily = "mcp" | "api" | "admin" | "other";
+export type RouteFamily = "mcp" | "api" | "other";
 
 function pathSegments(path: string): string[] {
   return path.split("/").filter((segment) => segment !== "");
@@ -287,7 +287,6 @@ export function classifyRoute(path: string): RouteFamily {
   switch (family) {
     case "mcp":
     case "api":
-    case "admin":
       return family;
     default:
       return "other";

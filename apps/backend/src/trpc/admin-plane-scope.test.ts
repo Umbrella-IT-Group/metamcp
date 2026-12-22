@@ -4,13 +4,12 @@
  *
  * Two scopes (migration 0043). `sync` is what a CI credential holds: exactly
  * the 10 procedures the configuration-sync tooling calls. `operator` is those
- * 10 plus 34 more for the operator's tooling, 44 in all (the list below says
+ * 10 plus 39 more for the operator's tooling, 49 in all (the list below says
  * which): the key, policy and provisioning tooling, the access groups, the
  * `restricted` switch and a namespace's tool policy, the narrow key lifecycle
- * procedures, the server error reset and the verification and diagnostic
- * reads. `apiKeys.create`
- * (which reaches the implementation's narrow agent-mint branch) is among the
- * operator's and never the sync set's.
+ * and topology removal procedures, and the verification and diagnostic reads.
+ * `apiKeys.create` (which reaches the implementation's narrow agent-mint
+ * branch) is among the operator's and never the sync set's.
  *
  * Driven through the REAL app router from @repo/trpc (createAppRouter) and its
  * real procedure builders and middleware, with stub implementations: what is
@@ -76,7 +75,6 @@ const EXPECTED_OPERATOR_EXTRA = [
   "frontend.apiKeys.rename",
   "frontend.apiKeys.remove",
   "frontend.apiKeys.removalImpact",
-  "frontend.mcpServers.resetErrors",
   "frontend.logs.history",
   "frontend.accessGroups.addEndpoint",
   "frontend.accessGroups.addMember",
@@ -164,10 +162,6 @@ const VALID_INPUTS: Record<string, unknown> = {
     uuid: UUID_B,
     confirm_name: "row",
     impact_fingerprint: `sha256:${"a".repeat(64)}`,
-  },
-  "frontend.mcpServers.resetErrors": {
-    reason: "unit test",
-    serverUuid: UUID_C,
   },
   "frontend.logs.history": { limit: 10 },
   "frontend.accessGroups.addEndpoint": {
@@ -414,11 +408,12 @@ describe("the two procedure sets", () => {
 
   // TEST-EDIT (key powers): 28 to 34 more, 38 to 44 in all.
   // TEST-EDIT (SPEC, topology removal): 34 to 40 more, 44 to 50 in all.
-  it("pins the operator set to exactly those 10 plus 40 more, 50 in all", () => {
+  // TEST-EDIT (SPEC, stdio removal): 40 to 39 more, 50 to 49 in all.
+  it("pins the operator set to exactly those 10 plus 39 more, 49 in all", () => {
     expect([...ADMIN_PLANE_OPERATOR_PROCEDURES].sort()).toEqual(
       [...EXPECTED_OPERATOR].sort(),
     );
-    expect(ADMIN_PLANE_OPERATOR_PROCEDURES.size).toBe(50);
+    expect(ADMIN_PLANE_OPERATOR_PROCEDURES.size).toBe(49);
   });
 
   it("gives the operator the access-group and tool-policy procedures and the sync set none of them", () => {

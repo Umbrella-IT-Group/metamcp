@@ -1,4 +1,3 @@
-import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
@@ -79,13 +78,12 @@ function onServerError(error: Error) {
 /**
  * The HTTP status a backend answered a relayed request with, read only from
  * the SDK transport errors that carry one, and only when it is a real status
- * (100 to 599). `StreamableHTTPError` and `SseError` keep it in `.code`
- * alone: the message of an empty 401 body is just "Error POSTing to
- * endpoint: ", so the Inspector could not tell it had to start the OAuth
- * flow.
+ * (100 to 599). `StreamableHTTPError` keeps it in `.code` alone: the message
+ * of an empty 401 body is just "Error POSTing to endpoint: ", so the Inspector
+ * could not tell it had to start the OAuth flow.
  */
 export function upstreamHttpStatus(error: unknown): number | undefined {
-  if (error instanceof StreamableHTTPError || error instanceof SseError) {
+  if (error instanceof StreamableHTTPError) {
     // The SDK also throws StreamableHTTPError(-1, "Unexpected content type")
     // for a 200 whose body is neither JSON nor SSE; -1 is not a status, so it
     // is relayed the old way instead of as `httpStatus: -1`.

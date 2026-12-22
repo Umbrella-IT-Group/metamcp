@@ -4,11 +4,6 @@ import {
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
-  SSEClientTransport,
-  SSEClientTransportOptions,
-  SseError,
-} from "@modelcontextprotocol/sdk/client/sse.js";
-import {
   StreamableHTTPClientTransport,
   StreamableHTTPClientTransportOptions,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -35,11 +30,7 @@ import {
   ServerCapabilities,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import {
-  isRelayedUpstream401,
-  McpServerType,
-  McpServerTypeEnum,
-} from "@repo/zod-types";
+import { isRelayedUpstream401 } from "@repo/zod-types";
 import { useMemoizedFn } from "ahooks";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -59,10 +50,7 @@ import {
 } from "../lib/inspector/rpc-traffic/transport-tap";
 import type { InspectorServerInfo } from "../lib/inspector/server-info";
 import { resolveRequestTimeouts } from "../lib/mcp-request-options";
-import {
-  Notification,
-  StdErrNotificationSchema,
-} from "../lib/notificationTypes";
+import { Notification } from "../lib/notificationTypes";
 import {
   createAuthProvider,
   scopeAuthProviderToAttempt,
@@ -71,14 +59,10 @@ import { trpc } from "../lib/trpc";
 
 interface UseConnectionOptions {
   mcpServerUuid: string;
-  transportType: McpServerType;
-  command: string;
-  args: string;
   url: string;
   bearerToken?: string;
   headerName?: string;
   onNotification?: (notification: Notification) => void;
-  onStdErrNotification?: (notification: Notification) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   onPendingRequest?: (request: any, resolve: any, reject: any) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -91,13 +75,12 @@ interface UseConnectionOptions {
   captureTraffic?: boolean;
 }
 
-// Name a remote (SSE or Streamable HTTP) server to the proxy. A registered
-// server is named by its uuid alone, as the STDIO case does: the proxy then
-// connects to the url stored on that row, which is what lets the server page
-// reach a backend on the gateway's private network, and the url (which can
-// carry a credential in its query string) stays out of this request. Only a
-// target with no uuid is named by url, and the proxy holds that to public
-// destinations.
+// Name a server to the proxy. A registered server is named by its uuid alone:
+// the proxy then connects to the url stored on that row, which is what lets the
+// server page reach a backend on the gateway's private network, and the url
+// (which can carry a credential in its query string) stays out of this request.
+// Only a target with no uuid is named by url, and the proxy holds that to
+// public destinations.
 function appendRemoteTarget(
   proxyUrl: URL,
   mcpServerUuid: string,
@@ -130,14 +113,10 @@ async function closeConnection(client: Client, transport?: Transport) {
 
 export function useConnection({
   mcpServerUuid,
-  transportType,
-  command,
-  args,
   url,
   bearerToken,
   headerName,
   onNotification,
-  onStdErrNotification,
   onPendingRequest,
   getRoots,
   isMetaMCP = false,
@@ -348,10 +327,9 @@ export function useConnection({
 
   const is401Error = useMemoizedFn((error: unknown): boolean => {
     return Boolean(
-      (error instanceof SseError && error.code === 401) ||
-        // A Streamable HTTP backend's 401, relayed by the proxy with its
-        // status in `data` (an empty 401 body leaves no "401" in the text).
-        isRelayedUpstream401(error) ||
+      // A tool server's 401, relayed by the proxy with its status in `data` (an
+      // empty 401 body leaves no "401" in the text).
+      isRelayedUpstream401(error) ||
         (error instanceof Error && error.message.includes("401")) ||
         (error instanceof Error && error.message.includes("Unauthorized")) ||
         // Handle fetch errors that might come from streamable HTTP
@@ -407,18 +385,6 @@ export function useConnection({
         console.warn("Cannot connect: useConnection hook is disabled");
         setConnectionStatus("disconnected");
         return;
-      }
-
-      // For MetaMCP connections, we don't need server data
-      if (!isMetaMCP) {
-        // Ensure transportType is defined
-        if (!transportType) {
-          console.error(
-            "Cannot connect: Transport type not defined or not fetched",
-          );
-          setConnectionStatus("error");
-          return;
-        }
       }
 
       // The page reads this to show progress and to know a connect is under
@@ -516,7 +482,7 @@ export function useConnection({
       }
 
       try {
-        // Inject auth manually instead of using SSEClientTransport, because we're
+        // Inject auth manually instead of through the transport, because we're
         // proxying through the inspector server first.
         const headers: HeadersInit = {};
 
@@ -540,9 +506,7 @@ export function useConnection({
         }
 
         // Create appropriate transport
-        let transportOptions:
-          | StreamableHTTPClientTransportOptions
-          | SSEClientTransportOptions;
+        let transportOptions: StreamableHTTPClientTransportOptions;
 
         let mcpProxyServerUrl: URL;
 
@@ -568,124 +532,23 @@ export function useConnection({
             },
           };
         } else {
-          switch (transportType) {
-            case McpServerTypeEnum.enum.STDIO:
-              mcpProxyServerUrl = new URL(
-                `/mcp-proxy/server/stdio`,
-                getAppUrl(),
-              );
-              // The proxy spawns what the `mcp_servers` row says and nothing
-              // else, so the uuid is the only parameter it needs. `command`
-              // and `args` are sent ONLY when there is no uuid to send (the
-              // backend then falls back to matching the full command line
-              // against a registered row, for a tab still holding an older
-              // bundle). With a uuid they are redundant, and they put the
-              // command line, including any argument that carries a token or a
-              // path, into a URL that lands in access logs, browser history
-              // and error messages. `env` is deliberately NOT sent either: it
-              // is ignored on arrival and it carries this server's secrets.
-              if (mcpServerUuid) {
-                mcpProxyServerUrl.searchParams.append(
-                  "mcpServerUuid",
-                  mcpServerUuid,
-                );
-              } else {
-                mcpProxyServerUrl.searchParams.append("command", command);
-                mcpProxyServerUrl.searchParams.append("args", args);
-              }
-              transportOptions = {
-                authProvider: attemptAuthProvider,
-                eventSourceInit: {
-                  fetch: (
-                    url: string | URL | globalThis.Request,
-                    init?: RequestInit,
-                  ) =>
-                    fetch(url, {
-                      ...init,
-                      headers,
-                      credentials: "include",
-                    }),
-                },
-                requestInit: {
-                  headers,
-                  credentials: "include",
-                },
-                // Use maxTotalTimeout from database for reconnection delay, with fallback to 30s
-                reconnectionOptions: {
-                  maxReconnectionDelay: mcpMaxTotalTimeout ?? 30000,
-                  initialReconnectionDelay: 1000,
-                  reconnectionDelayGrowFactor: 1.5,
-                  maxRetries: 2,
-                },
-              };
-              break;
-
-            case McpServerTypeEnum.enum.SSE:
-              mcpProxyServerUrl = new URL(`/mcp-proxy/server/sse`, getAppUrl());
-              appendRemoteTarget(mcpProxyServerUrl, mcpServerUuid, url);
-              transportOptions = {
-                eventSourceInit: {
-                  fetch: (
-                    url: string | URL | globalThis.Request,
-                    init?: RequestInit,
-                  ) =>
-                    fetch(url, {
-                      ...init,
-                      headers,
-                      credentials: "include",
-                    }),
-                },
-                requestInit: {
-                  headers,
-                  credentials: "include",
-                },
-                // Use maxTotalTimeout from database for reconnection delay, with fallback to 30s
-                reconnectionOptions: {
-                  maxReconnectionDelay: mcpMaxTotalTimeout ?? 30000,
-                  initialReconnectionDelay: 1000,
-                  reconnectionDelayGrowFactor: 1.5,
-                  maxRetries: 2,
-                },
-              };
-              break;
-
-            case McpServerTypeEnum.enum.STREAMABLE_HTTP:
-              mcpProxyServerUrl = new URL(`/mcp-proxy/server/mcp`, getAppUrl());
-              appendRemoteTarget(mcpProxyServerUrl, mcpServerUuid, url);
-              transportOptions = {
-                authProvider: attemptAuthProvider,
-                eventSourceInit: {
-                  fetch: (
-                    url: string | URL | globalThis.Request,
-                    init?: RequestInit,
-                  ) =>
-                    fetch(url, {
-                      ...init,
-                      headers,
-                      credentials: "include",
-                    }),
-                },
-                requestInit: {
-                  headers,
-                  credentials: "include",
-                },
-                // Use maxTotalTimeout from database for reconnection delay, with fallback to 30s
-                reconnectionOptions: {
-                  maxReconnectionDelay: mcpMaxTotalTimeout ?? 30000,
-                  initialReconnectionDelay: 1000,
-                  reconnectionDelayGrowFactor: 1.5,
-                  maxRetries: 2,
-                },
-              };
-              break;
-
-            default:
-              console.error(`Unsupported transport type: ${transportType}`);
-              setConnectionStatus("error");
-              return;
-          }
-
-          mcpProxyServerUrl.searchParams.append("transportType", transportType);
+          mcpProxyServerUrl = new URL(`/mcp-proxy/server/mcp`, getAppUrl());
+          appendRemoteTarget(mcpProxyServerUrl, mcpServerUuid, url);
+          transportOptions = {
+            authProvider: attemptAuthProvider,
+            requestInit: {
+              headers,
+              credentials: "include",
+            },
+            // Use maxTotalTimeout from database for reconnection delay, with
+            // fallback to 30s
+            reconnectionOptions: {
+              maxReconnectionDelay: mcpMaxTotalTimeout ?? 30000,
+              initialReconnectionDelay: 1000,
+              reconnectionDelayGrowFactor: 1.5,
+              maxRetries: 2,
+            },
+          };
         }
 
         if (onNotification) {
@@ -715,24 +578,12 @@ export function useConnection({
           };
         }
 
-        if (onStdErrNotification) {
-          client.setNotificationHandler(
-            StdErrNotificationSchema,
-            (notification) => {
-              if (isCurrent()) onStdErrNotification(notification);
-            },
-          );
-        }
-
         let capabilities;
         try {
-          const created =
-            transportType === McpServerTypeEnum.enum.STREAMABLE_HTTP
-              ? new StreamableHTTPClientTransport(mcpProxyServerUrl, {
-                  sessionId: undefined,
-                  ...transportOptions,
-                })
-              : new SSEClientTransport(mcpProxyServerUrl, transportOptions);
+          const created = new StreamableHTTPClientTransport(mcpProxyServerUrl, {
+            sessionId: undefined,
+            ...transportOptions,
+          });
           transport = created;
 
           // The only place this hook connects: the traffic tap has to be on
@@ -775,10 +626,10 @@ export function useConnection({
           store?.publishTransportError(error);
 
           // Name the proxy route and the server by uuid. The full URL is not
-          // logged: its query string holds the destination (an address that
-          // can carry credentials) and, for a STDIO server, its arguments.
+          // logged: its query string can hold the destination, an address that
+          // can carry credentials.
           console.error(
-            `Failed to connect to MCP Server via the MCP Inspector Proxy: ${mcpProxyServerUrl.pathname} (server ${mcpServerUuid || "unregistered"}, ${transportType}):`,
+            `Failed to connect to MCP Server via the MCP Inspector Proxy: ${mcpProxyServerUrl.pathname} (server ${mcpServerUuid || "unregistered"}):`,
             error,
           );
 
@@ -895,9 +746,6 @@ export function useConnection({
     };
   }, [
     mcpServerUuid,
-    transportType,
-    command,
-    args,
     url,
     bearerToken,
     headerName,

@@ -6,13 +6,12 @@
  * Real SDK `Client` and `StreamableHTTPClientTransport` with a fake `fetch`
  * (the transport boundary), so the error shapes are the SDK's own. Oracles:
  * RFC 9110 sections 15.5.2 and 15.5.4; the SDK's transport error shapes
- * (client/streamableHttp.js, client/sse.js); and the connect loop's existing
+ * (client/streamableHttp.js); and the connect loop's existing
  * contract that a 5xx retries `maxAttempts` times with backoff.
  */
 import { inspect } from "node:util";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
 import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
@@ -34,12 +33,9 @@ vi.mock("../../db/repositories/index", () => ({
 vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
   oauthSessionsRepository: {},
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    getServerMaxAttempts: vi.fn().mockResolvedValue(3),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-    recordServerCrash: vi.fn(),
-    markSuccess: vi.fn(),
+vi.mock("../config.service", () => ({
+  configService: {
+    getMcpMaxAttempts: vi.fn().mockResolvedValue(3),
   },
 }));
 
@@ -47,7 +43,6 @@ import logger from "@/utils/logger";
 
 import { connectMetaMcpClient } from "./client";
 import { metamcpLogStore } from "./log-store";
-import { serverErrorTracker } from "./server-error-tracker";
 
 const params = {
   uuid: "srv-1",
@@ -122,15 +117,10 @@ function connectWith(
       transport,
     };
   });
-  const promise = connectMetaMcpClient(
-    params,
-    undefined,
-    extra.onTransportDrop,
-    {
-      createClient: createClient as never,
-      onBackendAuthRejected: extra.onBackendAuthRejected,
-    },
-  );
+  const promise = connectMetaMcpClient(params, extra.onTransportDrop, {
+    createClient: createClient as never,
+    onBackendAuthRejected: extra.onBackendAuthRejected,
+  });
   return { promise, createClient, transport: () => transport };
 }
 
@@ -142,7 +132,6 @@ const events = () =>
 
 beforeEach(() => {
   record = vi.spyOn(metamcpLogStore, "record").mockImplementation(() => {});
-  vi.mocked(serverErrorTracker.recordServerCrash).mockClear();
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -177,8 +166,6 @@ describe("connect-time HTTP 401/403", () => {
       // The backend's response text is not part of the event.
       expect(failed[0].error).toBeUndefined();
       expect(JSON.stringify(events())).not.toContain(BODY_SECRET);
-      // A rejection is not a crash: the breaker is never fed.
-      expect(serverErrorTracker.recordServerCrash).not.toHaveBeenCalled();
     },
   );
 
@@ -250,16 +237,6 @@ describe("a 401/403 answer to one POST over a live connection", () => {
       expect(inspect(onTransportDrop.mock.calls)).not.toContain(BODY_SECRET);
       return onTransportDrop;
     }
-
-    it.each([401, 403] as const)(
-      "a refused SSE stream (%s) drops without logging its body",
-      async (status) => {
-        const drop = await dropFor(
-          new SseError(status, BODY_SECRET, {} as never),
-        );
-        expect(drop).toHaveBeenCalledWith("error", expect.any(Error));
-      },
-    );
 
     it.each([401, 403] as const)(
       "a refused stream open (%s) drops without logging its body",

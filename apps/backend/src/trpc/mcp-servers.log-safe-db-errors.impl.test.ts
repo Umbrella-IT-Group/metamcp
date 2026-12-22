@@ -60,9 +60,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
 vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
   clearOverrideCache: vi.fn(),
 }));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: { resetServerErrorState: vi.fn(async () => undefined) },
-}));
 vi.mock("../lib/metamcp/utils", () => ({
   convertDbServerToParams: vi.fn(async () => undefined),
 }));
@@ -73,12 +70,12 @@ import {
 } from "../db/repositories";
 import { mcpServersImplementations } from "./mcp-servers.impl";
 
-// Obviously fake credentials: one in an environment variable, one in a header,
-// one as the bearer token.
-const ENV_SECRET = "fake-env-secret-aaaa1111";
+// Obviously fake credentials: one in the URL, one in a header, one as the
+// bearer token.
+const URL_SECRET = "fake-url-secret-aaaa1111";
 const HEADER_SECRET = "fake-header-secret-bbbb2222";
 const BEARER_SECRET = "fake-bearer-secret-cccc3333";
-const SECRETS = [ENV_SECRET, HEADER_SECRET, BEARER_SECRET];
+const SECRETS = [URL_SECRET, HEADER_SECRET, BEARER_SECRET];
 
 const UUID = "11111111-1111-4111-8111-111111111111";
 
@@ -97,12 +94,12 @@ const ACTOR = {
  */
 function postgresCause(): Error {
   return Object.assign(
-    new Error(`value too long for type character varying(255): ${ENV_SECRET}`),
+    new Error(`value too long for type character varying(255): ${URL_SECRET}`),
     {
       code: "22001",
-      constraint: "mcp_servers_env_len",
+      constraint: "mcp_servers_url_len",
       table: "mcp_servers",
-      detail: `Failing row contains (${ENV_SECRET}, ${HEADER_SECRET}, ${BEARER_SECRET}).`,
+      detail: `Failing row contains (${URL_SECRET}, ${HEADER_SECRET}, ${BEARER_SECRET}).`,
     },
   );
 }
@@ -113,7 +110,7 @@ function failedWrite(statement: string): DrizzleQueryError {
     statement,
     [
       "vendor",
-      JSON.stringify({ UPSTREAM_API_KEY: ENV_SECRET }),
+      `https://mcp.example.test/mcp?key=${URL_SECRET}`,
       JSON.stringify({ Authorization: `Bearer ${HEADER_SECRET}` }),
       BEARER_SECRET,
     ],
@@ -147,13 +144,9 @@ const row = {
   name: "vendor",
   description: null,
   type: "STREAMABLE_HTTP",
-  command: null,
-  args: [],
-  env: {},
   url: "https://mcp.example.test/mcp",
   bearerToken: null,
   headers: {},
-  error_status: "NONE",
   created_at: new Date("2026-11-01T00:00:00Z"),
   user_id: null,
 } as never;
@@ -165,7 +158,7 @@ beforeEach(() => {
 
 describe("mcpServers.create when the insert fails", () => {
   const statement =
-    'insert into "mcp_servers" ("name", "env", "headers", "bearerToken") values ($1, $2, $3, $4)';
+    'insert into "mcp_servers" ("name", "url", "headers", "bearerToken") values ($1, $2, $3, $4)';
 
   it("keeps the credentials, the query text and the database detail out of the log", async () => {
     vi.mocked(mcpServersRepository.create).mockRejectedValue(
@@ -176,8 +169,7 @@ describe("mcpServers.create when the insert fails", () => {
       {
         name: "vendor",
         type: "STREAMABLE_HTTP",
-        url: "https://mcp.example.test/mcp",
-        env: { UPSTREAM_API_KEY: ENV_SECRET },
+        url: `https://mcp.example.test/mcp?key=${URL_SECRET}`,
         headers: { Authorization: `Bearer ${HEADER_SECRET}` },
         bearerToken: BEARER_SECRET,
       } as never,
@@ -199,8 +191,7 @@ describe("mcpServers.create when the insert fails", () => {
       {
         name: "vendor",
         type: "STREAMABLE_HTTP",
-        url: "https://mcp.example.test/mcp",
-        env: { UPSTREAM_API_KEY: ENV_SECRET },
+        url: `https://mcp.example.test/mcp?key=${URL_SECRET}`,
       } as never,
       "admin-1",
       ACTOR,
@@ -210,13 +201,13 @@ describe("mcpServers.create when the insert fails", () => {
     expect(logged).toContain("Error creating MCP server:");
     expect(logged).toContain("DrizzleQueryError");
     expect(logged).toContain("22001");
-    expect(logged).toContain("mcp_servers_env_len");
+    expect(logged).toContain("mcp_servers_url_len");
   });
 });
 
 describe("mcpServers.update when the write fails", () => {
   const statement =
-    'update "mcp_servers" set "env" = $1, "headers" = $2, "bearerToken" = $3 where "mcp_servers"."uuid" = $4';
+    'update "mcp_servers" set "url" = $1, "headers" = $2, "bearerToken" = $3 where "mcp_servers"."uuid" = $4';
 
   it("keeps the credentials, the query text and the database detail out of the log", async () => {
     vi.mocked(mcpServersRepository.updateReportingChange).mockRejectedValue(
@@ -228,8 +219,7 @@ describe("mcpServers.update when the write fails", () => {
         uuid: UUID,
         name: "vendor",
         type: "STREAMABLE_HTTP",
-        url: "https://mcp.example.test/mcp",
-        env: { UPSTREAM_API_KEY: ENV_SECRET },
+        url: `https://mcp.example.test/mcp?key=${URL_SECRET}`,
         headers: { Authorization: `Bearer ${HEADER_SECRET}` },
         bearerToken: BEARER_SECRET,
       } as never,

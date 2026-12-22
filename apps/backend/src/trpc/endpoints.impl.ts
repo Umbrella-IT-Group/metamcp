@@ -305,9 +305,6 @@ export const endpointsImplementations = {
               type: "STREAMABLE_HTTP",
               url: endpointUrl,
               bearerToken: bearerToken,
-              command: "",
-              args: [],
-              env: {},
               user_id: effectiveUserId,
             });
           }

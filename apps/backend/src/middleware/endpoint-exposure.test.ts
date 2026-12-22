@@ -540,28 +540,4 @@ describe("endpoint-name probe rate limiting", () => {
       expect(res.statusCode).toBe(401);
     }
   });
-
-  it("does not throttle the behind-the-gate variant", async () => {
-    // It only runs for a caller who has already proved they are an enabled
-    // administrator, and it answers them honestly.
-    const middleware = createLookupEndpoint({
-      limiter: new AuthRateLimiter(1, 60_000),
-      afterAuthentication: true,
-    });
-    findByNameMock.mockResolvedValue(undefined);
-
-    const first = await lookup({
-      endpointName: "typo-1",
-      auditClientIp: "203.0.113.10",
-      middleware,
-    });
-    const second = await lookup({
-      endpointName: "typo-2",
-      auditClientIp: "203.0.113.10",
-      middleware,
-    });
-
-    expect(first.res.statusCode).toBe(404);
-    expect(second.res.statusCode).toBe(404);
-  });
 });

@@ -3,17 +3,17 @@
  *
  * `getMcpServers` answers the routable servers and swallows a database error
  * into `{}`; tools/call routing, prompts, resources and the OpenAPI bridge
- * rely on that, and it is pinned unchanged here. tools/list must not: an
- * error-gated server it filters out, or a failed read, looked like "this
- * namespace mounts nothing" and produced a successful empty listing.
- * `getNamespaceListingServers` is the tools/list read: it keeps the
- * error-gated servers (apart from the routable ones) and lets a database
- * error propagate.
+ * rely on that. tools/list must not: an unsupported server left out, or a
+ * failed read, looked like "this namespace mounts nothing" and produced a
+ * successful empty listing. `getNamespaceListingServers` is the tools/list
+ * read: it keeps the servers of an unsupported type (apart from the routable
+ * ones) and lets a database error propagate.
  *
  * The database is a chain stub (this fork has no live-database test
  * harness); `eq` and `and` record their arguments so the filters each read
  * applies can be asserted without generating SQL.
  */
+import type { McpServerType } from "@repo/zod-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { whereMock, oauthMock } = vi.hoisted(() => ({
@@ -45,14 +45,10 @@ vi.mock("../../db/schema", () => ({
     name: "mcp_servers.name",
     description: "mcp_servers.description",
     type: "mcp_servers.type",
-    command: "mcp_servers.command",
-    args: "mcp_servers.args",
-    env: "mcp_servers.env",
     url: "mcp_servers.url",
     created_at: "mcp_servers.created_at",
     bearerToken: "mcp_servers.bearerToken",
     headers: "mcp_servers.headers",
-    error_status: "mcp_servers.error_status",
   },
   namespaceServerMappingsTable: {
     namespace_uuid: "mappings.namespace_uuid",
@@ -65,30 +61,25 @@ vi.mock("../../db/repositories/index", () => ({
   oauthSessionsRepository: { findByMcpServerUuid: oauthMock },
 }));
 
-vi.mock("./utils", () => ({
-  getDefaultEnvironment: () => ({ PATH: "/usr/bin" }),
-}));
-
 import { getMcpServers, getNamespaceListingServers } from "./fetch-metamcp";
 
 const NAMESPACE_EQ = { eq: ["mappings.namespace_uuid", "ns-1"] };
 const ACTIVE_EQ = { eq: ["mappings.status", "ACTIVE"] };
-const NOT_GATED_EQ = { eq: ["mcp_servers.error_status", "NONE"] };
 
-const row = (uuid: string, name: string, errorStatus: "NONE" | "ERROR") => ({
+const row = (
+  uuid: string,
+  name: string,
+  type: McpServerType = "STREAMABLE_HTTP",
+) => ({
   uuid,
   name,
   description: null,
-  type: "STREAMABLE_HTTP",
-  command: null,
-  args: [],
-  env: {},
-  url: `http://${name}:3000/mcp`,
+  type,
+  url: type === "STDIO" ? null : `http://${name}:3000/mcp`,
   created_at: new Date("2026-10-21T00:00:00Z"),
   bearerToken: null,
   headers: {},
   status: "ACTIVE",
-  error_status: errorStatus,
 });
 
 beforeEach(() => {
@@ -98,29 +89,31 @@ beforeEach(() => {
 });
 
 describe("getNamespaceListingServers (the tools/list read)", () => {
-  it("keeps error-gated servers, apart from the routable ones", async () => {
+  it("keeps servers of an unsupported type, apart from the routable ones", async () => {
     whereMock.mockResolvedValue([
-      row("s-ninja", "ninja", "ERROR"),
-      row("s-itglue", "itglue", "NONE"),
+      row("s-local", "local", "STDIO"),
+      row("s-legacy", "legacy", "SSE"),
+      row("s-itglue", "itglue"),
     ]);
 
     const listing = await getNamespaceListingServers("ns-1");
 
     expect(Object.keys(listing.routable)).toEqual(["s-itglue"]);
-    expect(Object.keys(listing.errorGated)).toEqual(["s-ninja"]);
-    // Full parameters, built as getMcpServers builds them: the watch needs
-    // them to probe the server once its gate is reset.
-    expect(listing.errorGated["s-ninja"]).toMatchObject({
-      uuid: "s-ninja",
-      name: "ninja",
+    expect(listing.unsupported).toEqual({
+      "s-local": { uuid: "s-local", name: "local" },
+      "s-legacy": { uuid: "s-legacy", name: "legacy" },
+    });
+    // Full parameters for the server the gateway does connect.
+    expect(listing.routable["s-itglue"]).toMatchObject({
+      uuid: "s-itglue",
+      name: "itglue",
       type: "STREAMABLE_HTTP",
-      url: "http://ninja:3000/mcp",
+      url: "http://itglue:3000/mcp",
       status: "active",
-      error_status: "error",
     });
   });
 
-  it("applies the mount filter but not the error gate", async () => {
+  it("applies the mount filter and no other", async () => {
     whereMock.mockResolvedValue([]);
 
     await getNamespaceListingServers("ns-1");
@@ -140,7 +133,7 @@ describe("getNamespaceListingServers (the tools/list read)", () => {
   });
 
   it("lets a failed credential read propagate too", async () => {
-    whereMock.mockResolvedValue([row("s-ninja", "ninja", "NONE")]);
+    whereMock.mockResolvedValue([row("s-ninja", "ninja")]);
     oauthMock.mockRejectedValue(new Error("connection terminated"));
     await expect(getNamespaceListingServers("ns-1")).rejects.toThrow(
       "connection terminated",
@@ -148,25 +141,24 @@ describe("getNamespaceListingServers (the tools/list read)", () => {
   });
 });
 
-describe("getMcpServers (every other caller), unchanged", () => {
-  it("filters the error gate in the query and answers the routable servers", async () => {
-    whereMock.mockResolvedValue([row("s-itglue", "itglue", "NONE")]);
+describe("getMcpServers (every other caller)", () => {
+  it("answers the routable servers only", async () => {
+    whereMock.mockResolvedValue([
+      row("s-local", "local", "STDIO"),
+      row("s-legacy", "legacy", "SSE"),
+      row("s-itglue", "itglue"),
+    ]);
 
     const servers = await getMcpServers("ns-1");
 
     expect(whereMock).toHaveBeenLastCalledWith({
-      and: [NAMESPACE_EQ, ACTIVE_EQ, NOT_GATED_EQ],
+      and: [NAMESPACE_EQ, ACTIVE_EQ],
     });
     expect(Object.keys(servers)).toEqual(["s-itglue"]);
-    expect(servers["s-itglue"]).toMatchObject({
-      status: "active",
-      error_status: "none",
-    });
+    expect(servers["s-itglue"]).toMatchObject({ status: "active" });
 
     await getMcpServers("ns-1", true);
-    expect(whereMock).toHaveBeenLastCalledWith({
-      and: [NAMESPACE_EQ, NOT_GATED_EQ],
-    });
+    expect(whereMock).toHaveBeenLastCalledWith({ and: [NAMESPACE_EQ] });
   });
 
   it("still answers {} when the read fails", async () => {

@@ -34,7 +34,6 @@ const progress = (size = 0): NotificationInput => {
       params: { progressToken: "t", progress: n, pad: "x".repeat(size) },
     } as Notification,
     timestamp: new Date(0),
-    type: "notification",
   };
 };
 
@@ -123,23 +122,6 @@ describe("appendNotification", () => {
       } as Notification,
     });
     expect(history.entries[0]?.truncated).toBe(true);
-  });
-
-  it("keeps the readable text of an oversized stderr line, cut", () => {
-    const history = appendNotification(EMPTY_NOTIFICATION_HISTORY, {
-      ...progress(),
-      type: "stderr",
-      notification: {
-        method: "notifications/stderr",
-        params: { content: "E".repeat(50_000) },
-      } as Notification,
-    });
-    const held = history.entries[0];
-    const content = (held?.notification as { params: { content: string } })
-      .params.content;
-    expect(held?.truncated).toBe(true);
-    expect(content.startsWith("E".repeat(100))).toBe(true);
-    expect(content.length).toBeLessThan(1_100);
   });
 
   it("does not throw on a notification that cannot be serialized", () => {

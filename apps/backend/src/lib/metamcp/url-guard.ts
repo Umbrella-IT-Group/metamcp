@@ -7,11 +7,11 @@ import { Agent, fetch as undiciFetch } from "undici";
 import logger from "@/utils/logger";
 
 /**
- * Destination validation for the mcp-proxy's REMOTE-URL transports (SSE and
- * STREAMABLE_HTTP).
+ * Destination validation for the connections the gateway opens to a tool
+ * server's URL.
  *
- * Those two branches take `url` off the request query and have the backend
- * open a connection to it, forwarding the caller's `Authorization` header and
+ * The mcp-proxy takes `url` off the request query and has the backend open a
+ * connection to it, forwarding the caller's `Authorization` header and
  * the matched server row's stored headers. The route is admin-gated, but the
  * gate is a session cookie, and a `SameSite=Lax` cookie rides along on a
  * top-level GET — so any page an admin visits can name a destination and the
@@ -30,10 +30,8 @@ import logger from "@/utils/logger";
  *  - `assertPublicMcpUrl` runs before the transport is constructed, so a
  *    hostile URL is refused before anything is opened.
  *  - `createGuardedFetch` re-runs the same check on EVERY request the
- *    transport makes, including redirect hops and — for SSE — the POST
- *    endpoint the remote server itself advertises in its `endpoint` event,
- *    which is remote-controlled input that never passes through the route
- *    handler at all.
+ *    transport makes, including redirect hops, which are remote-controlled
+ *    input that never passes through the route handler at all.
  */
 
 /**
@@ -511,8 +509,8 @@ export interface McpUrlGuardOptions {
   /**
    * The ONE origin at which an allowlist entry may apply — the URL the
    * operator typed, already validated by the route. Every other destination
-   * this fetch is asked for (a redirect target, the SSE back-channel endpoint
-   * the remote server names) validates with an EMPTY allowlist.
+   * this fetch is asked for (a redirect target) validates with an EMPTY
+   * allowlist.
    *
    * Without this the allowlist is a hole rather than an exemption: an
    * attacker's public server answers `302 http://host.docker.internal/` and
@@ -1036,11 +1034,9 @@ export const createPinnedAgent = (
  * copy of undici than the `Agent` above comes from.
  *
  * The undici response is re-wrapped in a NATIVE `Response` streaming from the
- * same body, so every consumer downstream — the MCP SDK, the `eventsource`
- * package — sees the global class it type-checks and `instanceof`-checks
- * against. `url` and `redirected` are restored by hand because a constructed
- * `Response` reports an empty url, and `eventsource` resolves a relative SSE
- * endpoint against exactly that.
+ * same body, so the MCP SDK downstream sees the global class it type-checks
+ * and `instanceof`-checks against. `url` and `redirected` are restored by hand
+ * because a constructed `Response` reports an empty url.
  *
  * The dispatcher travels as its OWN argument rather than on the init object.
  * `@types/node` declares `RequestInit.dispatcher` against the undici copy
@@ -1114,10 +1110,9 @@ const FORWARDABLE_ON_ORIGIN_CHANGE = new Set([
  * A `fetch` that validates its destination before every connection, PINS the
  * socket to the address it validated, and re-validates every redirect hop.
  *
- * Handed to both remote transports as their `fetch` implementation, so it
- * covers the requests the route handler never sees: SSE's POST back-channel
- * goes to the endpoint the REMOTE SERVER advertises, and the streamable-HTTP
- * transport reconnects on its own schedule.
+ * Handed to the transport as its `fetch` implementation, so it covers the
+ * requests the route handler never sees: the transport reconnects on its own
+ * schedule.
  *
  * DNS REBINDING IS CLOSED BY PINNING, not narrowed by timing. Validating a
  * NAME and handing the URL onward means the HTTP client resolves it a second
@@ -1208,8 +1203,7 @@ const capResponseBody = (
     statusText: response.statusText,
     headers: response.headers,
   });
-  // A constructed Response reports an empty url and redirected=false; restore
-  // both because `eventsource` resolves a relative SSE endpoint against `url`.
+  // A constructed Response reports an empty url and redirected=false.
   Object.defineProperty(wrapped, "url", { value: response.url });
   Object.defineProperty(wrapped, "redirected", {
     value: response.redirected,

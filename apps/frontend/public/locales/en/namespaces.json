@@ -176,21 +176,14 @@
     "serverStatusUpdatedDescription": "Server status updated successfully",
     "failedToUpdateServerStatus": "Failed to Update Server Status",
     "configuration": "Configuration",
-    "command": "Command",
-    "args": "Args",
     "url": "URL",
-    "env": "Env",
-    "envVars": "{{count}} vars",
     "copyServerUuid": "Copy server UUID",
     "copyServerJson": "Copy server JSON",
     "viewDetails": "View details",
     "openInNewTab": "Open in new tab",
     "toggleStatus": "Toggle {{name}} status",
     "toggleTooFast": "Toggle Too Fast",
-    "toggleTooFastDescription": "Please wait before toggling this server again to prevent conflicts.",
-    "errorStatus": "Error Status",
-    "error": "Error",
-    "noError": "No Error"
+    "toggleTooFastDescription": "Please wait before toggling this server again to prevent conflicts."
   },
   "toolManagement": {
     "toolsOverview": "Tools Overview:",

@@ -1,8 +1,8 @@
 /**
  * The two request variants of `mcpServers.update`, through the real router:
  *
- *  - the full variant is what every caller has always sent (a type plus a URL
- *    or a command, and the rest) and is unchanged;
+ *  - the full variant is what every caller has always sent (a type plus a URL,
+ *    and the rest) and is unchanged;
  *  - the metadata-only variant (`metadata_only: true`, a name and/or a
  *    description, the change reason and run id) is strict: a connection field,
  *    an owner or any unknown key rejects the whole request. It is never
@@ -28,10 +28,6 @@ const impls = {
   delete: okImpl({ success: true }),
   update: okImpl({ success: true }),
   reconnect: okImpl({ success: true }),
-  resetErrors: okImpl({
-    reset: [],
-    recovery: { status: "not_needed", servers: [] },
-  }),
 };
 const router = () => createMcpServersRouter(impls as never);
 const admin = {
@@ -72,9 +68,6 @@ describe("the metadata-only variant", () => {
   it.each([
     ["a URL", { url: "https://vendor.internal/mcp" }],
     ["a type", { type: "STREAMABLE_HTTP" }],
-    ["a command", { command: "/bin/true" }],
-    ["arguments", { args: ["--x"] }],
-    ["an environment", { env: { TOKEN: "x" } }],
     ["headers", { headers: { Authorization: "x" } }],
     ["a bearer token", { bearerToken: "x" }],
     ["a clear-bearer flag", { clearBearerToken: true }],
@@ -169,7 +162,7 @@ describe("the full variant", () => {
     expect(impls.update).toHaveBeenCalledTimes(1);
   });
 
-  it("still needs its type, and its URL or command", async () => {
+  it("still needs its URL", async () => {
     await expect(
       router()
         .createCaller(admin)

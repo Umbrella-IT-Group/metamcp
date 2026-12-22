@@ -6,6 +6,7 @@
  * counts as a secret here) and the brief of the change (an origin at most,
  * never a URL path or query).
  */
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -89,16 +90,9 @@ describe("connectFailureReasonOf", () => {
   const BODY = "backend body text that must not be shown";
 
   it("names an SDK transport HTTP answer by its status, never its body", () => {
-    const streamable = Object.assign(
-      new Error(`Streamable HTTP error: Error POSTing to endpoint: ${BODY}`),
-      { code: 502 },
-    );
-    const sse = Object.assign(new Error(`SSE error: ${BODY}`), { code: 500 });
-    const ssePost = new Error(`Error POSTing to endpoint (HTTP 503): ${BODY}`);
     for (const [error, status] of [
-      [streamable, 502],
-      [sse, 500],
-      [ssePost, 503],
+      [new StreamableHTTPError(502, `Error POSTing to endpoint: ${BODY}`), 502],
+      [new StreamableHTTPError(500, `Failed to open SSE stream: ${BODY}`), 500],
     ] as const) {
       const reason = connectFailureReasonOf(error, "fallback");
       expect(reason).toBe(
@@ -109,7 +103,10 @@ describe("connectFailureReasonOf", () => {
   });
 
   it("finds that error inside a cause chain", () => {
-    const inner = Object.assign(new Error(`SSE error: ${BODY}`), { code: 500 });
+    const inner = new StreamableHTTPError(
+      500,
+      `Error POSTing to endpoint: ${BODY}`,
+    );
     const outer = new Error("connect failed", { cause: inner });
     expect(connectFailureReasonOf(outer, "fallback")).toBe(
       "the backend answered the connect with HTTP 500",
@@ -122,7 +119,7 @@ describe("connectFailureReasonOf", () => {
     );
     expect(connectFailureReasonOf("not an error", "detail")).toBe("detail");
     // A syscall-style numeric code that is not an HTTP status stays as is.
-    const odd = Object.assign(new Error("SSE error: x"), { code: -32000 });
+    const odd = new StreamableHTTPError(-32000, "x");
     expect(connectFailureReasonOf(odd, "detail")).toBe("detail");
   });
 });

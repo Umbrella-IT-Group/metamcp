@@ -12,7 +12,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { type McpServer, McpServerTypeEnum } from "@repo/zod-types";
+import type { McpServer } from "@repo/zod-types";
 import { describe, expect, it } from "vitest";
 
 import { getTranslation, type Translations } from "@/lib/i18n";
@@ -49,16 +49,12 @@ function server(overrides: Partial<McpServer> = {}): McpServer {
     uuid: "11111111-1111-4111-8111-111111111111",
     name: "alpha",
     description: "first server",
-    type: "STDIO",
-    command: "npx",
-    args: ["-y", "@scope/pkg"],
-    env: { TOKEN: "t0" },
-    url: null,
+    type: "STREAMABLE_HTTP",
+    url: "https://alpha.test/mcp",
     created_at: "2026-10-01T00:00:00.000Z",
     bearerToken: null,
     headers: {},
     user_id: null,
-    error_status: "NONE",
     ...overrides,
   };
 }
@@ -136,7 +132,7 @@ describe("resolveInspectorTarget", () => {
       // Not an exact match: a different case of a real uuid.
       NS_A.uuid.toUpperCase(),
       // Things a person or a crafted link could put in the parameter.
-      "../../mcp-proxy/server/stdio",
+      "../../mcp-proxy/server/mcp",
       `${NS_A.uuid}/../${NS_B.uuid}`,
       `${NS_A.uuid}?includeInactiveServers=true`,
       "/etc/passwd",
@@ -248,9 +244,6 @@ describe("resolveInspectorTarget", () => {
 function legacyOptions(selectedServer: McpServer | undefined) {
   return {
     mcpServerUuid: selectedServer?.uuid ?? "",
-    transportType: selectedServer?.type || McpServerTypeEnum.enum.STDIO,
-    command: selectedServer?.command || "",
-    args: selectedServer?.args?.join(" ") || "",
     url: selectedServer?.url || "",
     bearerToken: selectedServer?.bearerToken || undefined,
   };
@@ -260,14 +253,9 @@ describe("inspectorConnectionOptions", () => {
   it("maps a server exactly as the page always did", () => {
     const servers = [
       SERVER,
-      server({
-        command: null,
-        args: undefined,
-        type: "SSE",
-        url: "https://x.test",
-      }),
-      server({ command: "", args: [], bearerToken: "secret" }),
-      server({ type: "STREAMABLE_HTTP", url: "https://x.test/mcp", args: [] }),
+      server({ url: null }),
+      server({ bearerToken: "secret" }),
+      server({ url: "https://x.test/mcp" }),
     ];
     for (const entry of servers) {
       const { targetEnabled, ...options } = inspectorConnectionOptions({
@@ -279,6 +267,17 @@ describe("inspectorConnectionOptions", () => {
     }
   });
 
+  it.each(["STDIO", "SSE"] as const)(
+    "is disabled for a server stored as %s, which the gateway does not connect to",
+    (type) => {
+      const { targetEnabled } = inspectorConnectionOptions({
+        kind: "server",
+        server: server({ type }),
+      });
+      expect(targetEnabled).toBe(false);
+    },
+  );
+
   it("is the admin namespace route for a namespace, as a signed-in session", () => {
     const options = inspectorConnectionOptions({
       kind: "namespace",
@@ -287,9 +286,6 @@ describe("inspectorConnectionOptions", () => {
     });
     expect(options).toEqual({
       mcpServerUuid: NS_A.uuid,
-      transportType: "STREAMABLE_HTTP",
-      command: "",
-      args: "",
       url: `/mcp-proxy/metamcp/${NS_A.uuid}/mcp`,
       isMetaMCP: true,
       includeInactiveServers: false,
@@ -365,9 +361,6 @@ describe("inspectorConnectionOptions", () => {
   it("is disabled, with nothing to connect to, for no target", () => {
     expect(inspectorConnectionOptions({ kind: "none" })).toEqual({
       mcpServerUuid: "",
-      transportType: "STDIO",
-      command: "",
-      args: "",
       url: "",
       targetEnabled: false,
     });
@@ -384,8 +377,8 @@ describe("buildInspectorTargetKey", () => {
   it("keeps a server's key byte for byte", () => {
     for (const entry of [
       SERVER,
-      server({ env: { B: "2", A: "1" }, headers: { Y: "2", X: "1" } }),
-      server({ command: null, args: undefined, url: "https://x.test" }),
+      server({ headers: { Y: "2", X: "1" } }),
+      server({ url: "https://x.test" }),
     ]) {
       expect(buildInspectorTargetKey({ kind: "server", server: entry })).toBe(
         buildInspectorConnectionKey(entry),

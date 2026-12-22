@@ -59,21 +59,22 @@ describe("describeUpdate", () => {
   });
 
   it("treats a structure as unchanged when only its key order differs, and as changed otherwise", () => {
-    const fields = { plain: [], credential: ["env"] };
+    const fields = { plain: [], credential: ["headers"] };
     expect(
       describeUpdate(
-        { env: { A: "1", B: "2" } },
-        { env: { B: "2", A: "1" } },
+        { headers: { A: "1", B: "2" } },
+        { headers: { B: "2", A: "1" } },
         fields,
       ).changed_fields,
     ).toEqual([]);
     expect(
-      describeUpdate({ env: { A: "1" } }, { env: { A: "2" } }, fields)
+      describeUpdate({ headers: { A: "1" } }, { headers: { A: "2" } }, fields)
         .changed_fields,
-    ).toEqual(["env"]);
+    ).toEqual(["headers"]);
     expect(
-      describeUpdate({ env: {} }, { env: { A: "1" } }, fields).changed_fields,
-    ).toEqual(["env"]);
+      describeUpdate({ headers: {} }, { headers: { A: "1" } }, fields)
+        .changed_fields,
+    ).toEqual(["headers"]);
   });
 
   it("names a camelCase column in snake case and sorts the changed fields", () => {
@@ -148,7 +149,15 @@ describe("the update field lists", () => {
       "client_max_rate_strategy_key",
       "use_query_param_auth",
     ],
-    mcp_servers: ["uuid", "created_at", "error_status"],
+    // The last four are no longer read or written at all (db/schema.ts).
+    mcp_servers: [
+      "uuid",
+      "created_at",
+      "command",
+      "args",
+      "env",
+      "error_status",
+    ],
     namespaces: ["uuid", "created_at", "updated_at", "tool_policy"],
     access_groups: ["uuid", "created_at"],
   };
@@ -186,7 +195,7 @@ describe("the update field lists", () => {
     );
     expect(listed).toEqual(columns);
     expect([...MCP_SERVER_UPDATE_FIELDS.credential].sort()).toEqual(
-      ["args", "bearerToken", "command", "env", "headers", "url"].sort(),
+      ["bearerToken", "headers", "url"].sort(),
     );
     for (const plain of MCP_SERVER_UPDATE_FIELDS.plain) {
       expect(["name", "description", "type", "user_id"]).toContain(plain);

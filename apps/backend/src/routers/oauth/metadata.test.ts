@@ -512,7 +512,7 @@ describe("a path suffix is never reflected into the served resource", () => {
     `/metamcp/${OAUTH_ENDPOINT}/message`,
     `/metamcp/${OAUTH_ENDPOINT}/sse`,
     `/metamcp/${OAUTH_ENDPOINT}/api/some_tool`,
-    `/metamcp/${OAUTH_ENDPOINT}/admin/error-status`,
+    `/metamcp/${OAUTH_ENDPOINT}/unknown/route`,
     `/metamcp/${OAUTH_ENDPOINT}/MCP`,
     `/metamcp/${OAUTH_ENDPOINT}/mcp%2Fextra`,
     `//metamcp/${OAUTH_ENDPOINT}/mcp`,

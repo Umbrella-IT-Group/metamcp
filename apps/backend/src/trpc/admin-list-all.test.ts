@@ -62,9 +62,6 @@ vi.mock("../lib/metamcp/mcp-server-pool", () => ({
 vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
   metaMcpServerPool: {},
 }));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: {},
-}));
 vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
   clearOverrideCache: vi.fn(),
   mapOverrideNameToOriginal: vi.fn(),
@@ -134,11 +131,7 @@ const serverRow = (uuid: string, name: string, user_id: string | null) => ({
   name,
   description: null,
   type: "STREAMABLE_HTTP" as const,
-  command: null,
-  args: [],
-  env: {},
   url: `http://${name}:3000/mcp`,
-  error_status: "NONE" as const,
   created_at: CREATED,
   bearerToken: null,
   headers: {},
@@ -250,9 +243,6 @@ describe("mcpServers.listAll", () => {
     if (!privateTemplate) throw new Error("missing private server fixture");
     const privateServer = {
       ...privateTemplate,
-      command: "private-command",
-      args: ["--token", "private-argument"],
-      env: { API_KEY: "private-env-value" },
       headers: { Authorization: "Bearer private-header-value" },
       bearerToken: "private-bearer-value",
     };
@@ -271,14 +261,10 @@ describe("mcpServers.listAll", () => {
     // Inventory visibility does not grant another owner's connection secrets.
     const privateRow = result.data.find((s) => s.uuid === "srv-private");
     expect(privateRow).toMatchObject({
-      command: null,
-      args: [],
-      env: {},
       url: null,
       headers: {},
       bearerToken: null,
     });
-    expect(privateRow?.env).toEqual({});
     expect(privateRow?.headers).toEqual({});
   });
 
@@ -286,7 +272,6 @@ describe("mcpServers.listAll", () => {
     const accessible = SERVERS.filter((s) => s.user_id !== OTHER_USER).map(
       (s) => ({
         ...s,
-        env: { API_KEY: "accessible-env-value" },
         headers: { "X-API-Key": "accessible-header-value" },
         bearerToken: "still-never-returned",
       }),
@@ -298,7 +283,6 @@ describe("mcpServers.listAll", () => {
     expect(result.data).toHaveLength(2);
     for (const row of result.data) {
       expect(row.url).toBe(accessible.find((s) => s.uuid === row.uuid)?.url);
-      expect(row.env).toEqual({ API_KEY: "accessible-env-value" });
       expect(row.headers).toEqual({ "X-API-Key": "accessible-header-value" });
       expect(row.bearerToken).toBeNull();
     }

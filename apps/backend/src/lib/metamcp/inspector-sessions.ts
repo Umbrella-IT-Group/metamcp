@@ -11,11 +11,11 @@
  *
  * A session opened from a registered row also records the row's uuid. Its
  * transport was built from the row as it was when the session opened (the
- * destination, the stored headers, the bearer or OAuth token, the stdio
- * command), so `mcpServers.update` and `.delete` close the row's sessions
- * when the row changes in a way that matters (trpc/mcp-servers.impl.ts). The
- * close is the gateway's own: it does not ask the upstream server to end its
- * session, since the row may be gone or its address unreachable.
+ * destination, the stored headers, the bearer or OAuth token), so
+ * `mcpServers.update` and `.delete` close the row's sessions when the row
+ * changes in a way that matters (trpc/mcp-servers.impl.ts). The close is the
+ * gateway's own: it does not ask the upstream server to end its session, since
+ * the row may be gone or its address unreachable.
  *
  * A row can change while a connection to it is still opening, after the row
  * was read and before the session exists. Each direct open therefore holds an
@@ -146,11 +146,11 @@ export function forgetInspectorSession(sessionId: string): void {
  *
  * Why a bound: the row mutations await these closes after their write commits
  * and before they reply and invalidate the row's pooled connections. A close
- * that never settles (a stdio child that does not exit, an upstream that
- * does not answer) would otherwise hold both for as long as it hangs. A
- * transport close normally settles well within five seconds. A close still
- * running at the limit is no longer awaited and counts as a failed close; its
- * session was detached before it started, so no request can reach it.
+ * that never settles (an upstream that does not answer) would otherwise hold
+ * both for as long as it hangs. A transport close normally settles well within
+ * five seconds. A close still running at the limit is no longer awaited and
+ * counts as a failed close; its session was detached before it started, so no
+ * request can reach it.
  */
 export const INSPECTOR_SESSION_CLOSE_TIMEOUT_MS = 5_000;
 

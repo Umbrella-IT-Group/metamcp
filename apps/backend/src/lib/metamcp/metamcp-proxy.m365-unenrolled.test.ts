@@ -73,15 +73,10 @@ vi.mock("../../trpc/tools.impl", () => ({
   toolsImplementations: { syncFromListing: vi.fn(async () => undefined) },
 }));
 vi.mock("../audit/admin-event", () => ({ emitAdminEvent: vi.fn() }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    getServerMaxAttempts: vi.fn().mockResolvedValue(3),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-  },
-}));
 
 vi.mock("../config.service", () => ({
   configService: {
+    getMcpMaxAttempts: async () => 3,
     getMcpResetTimeoutOnProgress: async () => false,
     getMcpTimeout: async () => 5_000,
     getMcpMaxTotalTimeout: async () => 60_000,
@@ -218,7 +213,6 @@ function poolOver(
     if (!pooled) {
       pooled = connectMetaMcpClient(
         M365_PARAMS as never,
-        undefined,
         (reason, error) => {
           dropped(reason, error);
           invalidateMock(M365);
@@ -243,11 +237,11 @@ beforeEach(() => {
   listingMock.mockReset();
   listingMock.mockResolvedValue({
     routable: { [M365]: M365_PARAMS },
-    errorGated: {},
+    unsupported: {},
   });
   invalidateMock.mockReset();
   serverStateMock.mockReset();
-  serverStateMock.mockResolvedValue({ error_status: "NONE" });
+  serverStateMock.mockResolvedValue({ uuid: "still-registered" });
   for (const level of ["error", "warn", "info", "debug"] as const) {
     vi.mocked(logger[level]).mockClear();
   }

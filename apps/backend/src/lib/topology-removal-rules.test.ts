@@ -40,7 +40,6 @@ const state = (
   version: "1234",
   fields: {
     type: "STREAMABLE_HTTP",
-    error_status: "ERROR",
     created_at: "2026-01-01T00:00:00.000Z",
   },
   blockers: [],
@@ -87,7 +86,6 @@ describe("topologyRemovalFingerprint", () => {
       cascades: [...a.cascades].reverse(),
       fields: {
         created_at: a.fields.created_at,
-        error_status: "ERROR",
         type: "STREAMABLE_HTTP",
       },
     });
@@ -104,7 +102,6 @@ describe("topologyRemovalFingerprint", () => {
       {
         fields: {
           type: "SSE",
-          error_status: "ERROR",
           created_at: "2026-01-01T00:00:00.000Z",
         },
       },
@@ -201,7 +198,6 @@ describe("snapshot and cascades", () => {
       name: "retired",
       owner_user_id: null,
       type: "STREAMABLE_HTTP",
-      error_status: "ERROR",
       created_at: "2026-01-01T00:00:00.000Z",
       cascade_tool_count: 2,
       cascade_oauth_session_count: 1,

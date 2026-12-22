@@ -16,9 +16,9 @@
  * Driven over a real socket through the real router, the real proxy wiring
  * (lib/mcp-proxy), the real SDK server transports and the real session
  * registry. The upstream end is a stand-in client transport that answers each
- * request and counts starts, sends and closes; the destination guard, the
- * database and the pool are faked. The signed-in user is chosen per request by
- * an `x-test-user` header; no header means no user. An `x-test-numeric-user`
+ * request and counts starts, sends and closes; the destination guard and the
+ * database are faked. The signed-in user is chosen per request by an
+ * `x-test-user` header; no header means no user. An `x-test-numeric-user`
  * header signs in a user whose id is a number, which the registry does not
  * accept as a user id.
  */
@@ -103,18 +103,6 @@ const { upstream, UpstreamStandIn } = vi.hoisted(() => {
 vi.mock("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
   StreamableHTTPClientTransport: UpstreamStandIn,
 }));
-vi.mock("@modelcontextprotocol/sdk/client/sse.js", () => ({
-  SSEClientTransport: UpstreamStandIn,
-  SseError: class SseError extends Error {
-    constructor(
-      public code: number | undefined,
-      message: string,
-    ) {
-      super(message);
-    }
-  },
-}));
-
 // The destination guard has its own suites (url-guard.test.ts,
 // server.remote-url.test.ts); here it only has to let the stand-in through.
 vi.mock("@/lib/metamcp/url-guard", async (importOriginal) => ({
@@ -129,9 +117,6 @@ vi.mock("../../db/repositories", () => ({
   },
 }));
 vi.mock("../../db/index", () => ({ db: {}, pool: {} }));
-vi.mock("../../lib/metamcp/mcp-server-pool", () => ({
-  mcpServerPool: { handleServerCrashWithoutNamespace: vi.fn() },
-}));
 vi.mock("../../lib/metamcp/client", () => ({
   transformDockerUrl: (url: string) => url,
   POOL_GUARD_OPTIONS: {},
@@ -154,13 +139,9 @@ const row = (uuid: string, name: string, url: string) => ({
   name,
   description: null,
   type: "STREAMABLE_HTTP",
-  command: null,
-  args: [],
-  env: {},
   url,
   bearerToken: null,
   headers: {},
-  error_status: "NONE",
   created_at: new Date("2026-11-01T00:00:00Z"),
   user_id: null,
 });
@@ -179,23 +160,12 @@ const ROW_BY_URL = row(
   "row-by-url",
   "https://c.example.test/mcp",
 );
-const ROW_SSE = {
-  ...row(
-    "eeeeeeee-5555-4555-8555-eeeeeeeeeeee",
-    "row-sse",
-    "https://e.example.test/sse",
-  ),
-  type: "SSE",
-};
-const ROWS = [ROW_A, ROW_B, ROW_BY_URL, ROW_SSE];
+const ROWS = [ROW_A, ROW_B, ROW_BY_URL];
 const UNREGISTERED_URL = "https://unregistered.example.test/mcp";
 const NEVER_ISSUED = "00000000-0000-4000-8000-000000000000";
 
-const byUuid = (target: { uuid: string }) => ({
-  transportType: "STREAMABLE_HTTP",
-  mcpServerUuid: target.uuid,
-});
-const byUrl = (url: string) => ({ transportType: "STREAMABLE_HTTP", url });
+const byUuid = (target: { uuid: string }) => ({ mcpServerUuid: target.uuid });
+const byUrl = (url: string) => ({ url });
 
 let httpServer: HttpServer;
 let baseUrl = "";
@@ -307,54 +277,27 @@ async function openMcp(
   return sessionId;
 }
 
-/** Read an SSE stream until `predicate` holds for what has arrived. */
-async function readUntil(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  predicate: (text: string) => boolean,
-): Promise<{ text: string; done: boolean }> {
-  const decoder = new TextDecoder();
-  let text = "";
+/** Hold the session's GET stream open and return its reader. */
+async function holdMcpStream(user: string, sessionId: string) {
+  const response = await fetch(`${baseUrl}/mcp-proxy/server/mcp`, {
+    headers: {
+      accept: "text/event-stream",
+      "mcp-session-id": sessionId,
+      "mcp-protocol-version": PROTOCOL_VERSION,
+      ...userHeader(user),
+    },
+  });
+  expect(response.status).toBe(200);
+  return (response.body as ReadableStream<Uint8Array>).getReader();
+}
+
+/** Read a stream to its end; resolves only once the server ends it. */
+async function readToEnd(reader: ReadableStreamDefaultReader<Uint8Array>) {
   for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return { text, done: true };
-    text += decoder.decode(value, { stream: true });
-    if (predicate(text)) return { text, done: false };
+    const { done } = await reader.read();
+    if (done) return;
   }
 }
-
-/** GET /sse: the open stream and the session id its endpoint event names. */
-async function openSse(
-  user: string,
-  query: Record<string, string> = byUuid(ROW_A),
-) {
-  const controller = new AbortController();
-  const response = await fetch(
-    `${baseUrl}/mcp-proxy/server/sse?${new URLSearchParams(query)}`,
-    {
-      headers: { accept: "text/event-stream", ...userHeader(user) },
-      signal: controller.signal,
-    },
-  );
-  expect(response.status).toBe(200);
-  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
-  const { text } = await readUntil(reader, (seen) =>
-    seen.includes("event: endpoint"),
-  );
-  const endpoint = /event: endpoint\ndata: (.+)\n/.exec(text)?.[1] ?? "";
-  const sessionId = new URL(endpoint, baseUrl).searchParams.get("sessionId");
-  expect(sessionId).toBeTruthy();
-  return { controller, reader, sessionId: sessionId as string };
-}
-
-const postMessage = (user: string | null, sessionId: string) =>
-  fetch(
-    `${baseUrl}/mcp-proxy/server/message?${new URLSearchParams({ sessionId })}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json", ...userHeader(user) },
-      body: rpc("ping"),
-    },
-  );
 
 /** Let a close still queued behind a response run before counting. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
@@ -595,46 +538,11 @@ describe("Streamable HTTP session: cleanup", () => {
   });
 });
 
-describe("SSE session: who it answers", () => {
-  it("accepts the opener's messages and answers another user's like a never-issued id", async () => {
-    const pendingBefore = inspectorOpensPending();
-    const { controller, sessionId } = await openSse(USER_A);
-    try {
-      // The stream stays open, but the open itself is over.
-      expect(inspectorOpensPending()).toBe(pendingBefore);
-      await settle();
-      const sentBefore = upstream.sent;
-
-      const foreign = await answerOf(
-        await postMessage(USER_B, sessionId),
-        sessionId,
-      );
-      const unknown = await answerOf(
-        await postMessage(USER_B, NEVER_ISSUED),
-        NEVER_ISSUED,
-      );
-      expect(foreign.status).toBe(404);
-      expect(foreign).toEqual(unknown);
-      expect(
-        await answerOf(await postMessage(null, sessionId), sessionId),
-      ).toEqual(unknown);
-      await settle();
-      expect(upstream.sent).toBe(sentBefore);
-
-      const own = await postMessage(USER_A, sessionId);
-      expect(own.status).toBe(202);
-      await own.text();
-      await vi.waitFor(() => expect(upstream.sent).toBe(sentBefore + 1));
-    } finally {
-      controller.abort();
-    }
-  });
-});
-
 describe("closing a row's sessions", () => {
-  it("ends the row's Streamable HTTP and SSE sessions and leaves another row's working", async () => {
+  it("ends every session of the row, with an open stream or without, and leaves another row's working", async () => {
     const mcpA = await openMcp(USER_A, byUuid(ROW_A));
-    const sseA = await openSse(USER_A, byUuid(ROW_A));
+    const streamingA = await openMcp(USER_B, byUuid(ROW_A));
+    const stream = await holdMcpStream(USER_B, streamingA);
     const mcpB = await openMcp(USER_A, byUuid(ROW_B));
     await settle();
     const closedBefore = upstream.closed;
@@ -647,27 +555,14 @@ describe("closing a row's sessions", () => {
     const afterMcp = await ping(USER_A, mcpA);
     expect(afterMcp.status).toBe(404);
     await afterMcp.text();
-    expect((await readUntil(sseA.reader, () => false)).done).toBe(true);
-    const afterSse = await postMessage(USER_A, sseA.sessionId);
-    expect(afterSse.status).toBe(404);
-    await afterSse.text();
+    await readToEnd(stream);
+    const afterStream = await ping(USER_B, streamingA);
+    expect(afterStream.status).toBe(404);
+    await afterStream.text();
 
     const other = await ping(USER_A, mcpB);
     expect(other.status).toBe(200);
     await other.text();
-  });
-
-  it("ends a session whose upstream is an SSE row", async () => {
-    const sessionId = await openMcp(USER_A, {
-      transportType: "SSE",
-      mcpServerUuid: ROW_SSE.uuid,
-    });
-
-    expect(await closeInspectorSessionsForServer(ROW_SSE.uuid)).toBe(1);
-
-    const after = await ping(USER_A, sessionId);
-    expect(after.status).toBe(404);
-    await after.text();
   });
 
   it("ends a session opened by a url that matches the row", async () => {
@@ -700,12 +595,9 @@ describe("a row change while a connection is opening", () => {
     before: typeof upstream,
     pendingBefore: number,
   ) {
-    // Status first: a usable SSE session's body never ends.
     expect(response.status).toBe(409);
     expect(response.headers.get("mcp-session-id")).toBeNull();
-    const body = await response.text();
-    expect(body).not.toContain("event: endpoint");
-    expect(JSON.parse(body)).toEqual({
+    expect(JSON.parse(await response.text())).toEqual({
       jsonrpc: "2.0",
       error: {
         code: -32000,
@@ -770,23 +662,6 @@ describe("a row change while a connection is opening", () => {
       await expectNothingUsable(await opening, before, pendingBefore);
     },
   );
-
-  it("GET /sse: a change committed while the transport starts leaves no usable session", async () => {
-    const gate = deferred();
-    upstream.startGate = gate.promise;
-    const before = { ...upstream };
-    const pendingBefore = inspectorOpensPending();
-
-    const opening = fetch(
-      `${baseUrl}/mcp-proxy/server/sse?${new URLSearchParams(byUuid(ROW_A))}`,
-      { headers: { accept: "text/event-stream", ...userHeader(USER_A) } },
-    );
-    await vi.waitFor(() => expect(upstream.started).toBe(before.started + 1));
-    await closeInspectorSessionsForServer(ROW_A.uuid);
-    gate.resolve();
-
-    await expectNothingUsable(await opening, before, pendingBefore);
-  });
 
   it("POST /mcp: a change committed while the initialize body is still arriving leaves no usable session", async () => {
     // The change lands after the check that follows the transport open, so
@@ -898,37 +773,29 @@ describe("a row change while a connection is opening", () => {
 
 describe("an open by a request with no usable user id", () => {
   it.each([
-    ["GET /sse", "no signed-in user", {}, 400, 0],
-    ["GET /sse", "a user whose id is a number", NUMERIC_USER, 409, 1],
-    ["POST /mcp", "no signed-in user", {}, 400, 0],
-    ["POST /mcp", "a user whose id is a number", NUMERIC_USER, 404, 1],
+    ["no signed-in user", {}, 400, 0],
+    ["a user whose id is a number", NUMERIC_USER, 404, 1],
   ])(
-    "%s with %s issues no session id and leaves nothing open",
-    async (route, _label, headers, status, started) => {
+    "POST /mcp with %s issues no session id and leaves nothing open",
+    async (_label, headers, status, started) => {
       const before = { ...upstream };
       const pendingBefore = inspectorOpensPending();
       const infoBefore = vi.mocked(logger.info).mock.calls.length;
       const query = new URLSearchParams(byUuid(ROW_A));
 
-      const response =
-        route === "GET /sse"
-          ? await fetch(`${baseUrl}/mcp-proxy/server/sse?${query}`, {
-              headers: { accept: "text/event-stream", ...headers },
-            })
-          : await fetch(`${baseUrl}/mcp-proxy/server/mcp?${query}`, {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                accept: "application/json, text/event-stream",
-                ...headers,
-              },
-              body: initializeBody(),
-            });
+      const response = await fetch(`${baseUrl}/mcp-proxy/server/mcp?${query}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...headers,
+        },
+        body: initializeBody(),
+      });
 
-      // Status first: a usable SSE session's body never ends.
       expect(response.status).toBe(status);
       expect(response.headers.get("mcp-session-id")).toBeNull();
-      expect(await response.text()).not.toContain("event: endpoint");
+      await response.text();
       expect(upstream.started - before.started).toBe(started);
       await vi.waitFor(() =>
         expect(inspectorOpensPending()).toBe(pendingBefore),
@@ -990,48 +857,31 @@ describe("what a refused open logs", () => {
 });
 
 describe("an open that ends early", () => {
-  it.each([
-    ["POST /mcp", "mcp"],
-    ["GET /sse", "sse"],
-  ])(
-    "%s: a request that disconnects while opening releases its open, and the transport that finishes afterwards closes unregistered",
-    async (_label, route) => {
-      const gate = deferred();
-      upstream.startGate = gate.promise;
-      const before = { ...upstream };
-      const pendingBefore = inspectorOpensPending();
-      const controller = new AbortController();
+  it("a request that disconnects while opening releases its open, and the transport that finishes afterwards closes unregistered", async () => {
+    const gate = deferred();
+    upstream.startGate = gate.promise;
+    const before = { ...upstream };
+    const pendingBefore = inspectorOpensPending();
+    const controller = new AbortController();
 
-      const opening =
-        route === "mcp"
-          ? postMcp(USER_A, {
-              query: byUuid(ROW_A),
-              signal: controller.signal,
-            })
-          : fetch(
-              `${baseUrl}/mcp-proxy/server/sse?${new URLSearchParams(byUuid(ROW_A))}`,
-              {
-                headers: { accept: "text/event-stream", ...userHeader(USER_A) },
-                signal: controller.signal,
-              },
-            );
-      await vi.waitFor(() => expect(upstream.started).toBe(before.started + 1));
-      expect(inspectorOpensPending()).toBe(pendingBefore + 1);
+    const opening = postMcp(USER_A, {
+      query: byUuid(ROW_A),
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(upstream.started).toBe(before.started + 1));
+    expect(inspectorOpensPending()).toBe(pendingBefore + 1);
 
-      controller.abort();
-      await expect(opening).rejects.toThrow();
-      await vi.waitFor(() =>
-        expect(inspectorOpensPending()).toBe(pendingBefore),
-      );
+    controller.abort();
+    await expect(opening).rejects.toThrow();
+    await vi.waitFor(() => expect(inspectorOpensPending()).toBe(pendingBefore));
 
-      gate.resolve();
-      await vi.waitFor(() =>
-        expect(upstream.closed).toBeGreaterThan(before.closed),
-      );
-      await settle();
-      expect(await closeInspectorSessionsForServer(ROW_A.uuid)).toBe(0);
-    },
-  );
+    gate.resolve();
+    await vi.waitFor(() =>
+      expect(upstream.closed).toBeGreaterThan(before.closed),
+    );
+    await settle();
+    expect(await closeInspectorSessionsForServer(ROW_A.uuid)).toBe(0);
+  });
 
   it("an open the resolver refuses releases its open", async () => {
     const pendingBefore = inspectorOpensPending();

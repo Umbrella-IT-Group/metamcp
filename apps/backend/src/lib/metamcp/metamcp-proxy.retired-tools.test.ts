@@ -115,12 +115,12 @@ vi.mock("./fetch-metamcp", () => {
   }));
   return {
     getMcpServers,
-    // tools/list reads the routable set (and the error-gated servers, none
+    // tools/list reads the routable set (and the unsupported servers, none
     // here) through getNamespaceListingServers. Derived from getMcpServers so
     // a case that sets the routable set drives the listing too.
     getNamespaceListingServers: vi.fn(async () => ({
       routable: await getMcpServers(),
-      errorGated: {},
+      unsupported: {},
     })),
     // No additional mounted owner was omitted from the routable set.
     getNamespaceServerStates: vi.fn(async () => []),
@@ -211,8 +211,7 @@ import logger from "@/utils/logger";
 
 import {
   describeListingFailure,
-  ERROR_GATED_CAUSE,
-  SEPARATOR_CAUSE,
+  UNSUPPORTED_TYPE_CAUSE,
 } from "./audit-listing-log";
 import { getMcpServers, getNamespaceListingServers } from "./fetch-metamcp";
 import { setAuditRecorderForTesting } from "./metamcp-middleware/auditing.functional";
@@ -795,7 +794,7 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
       await gate;
       return {
         routable: await getMcpServers("ns-1", false),
-        errorGated: {},
+        unsupported: {},
       };
     });
     return release;
@@ -1163,7 +1162,7 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
       // The cause the warning leaves out: one line for the unlistable server,
       // saying the pool had no session for it. Nothing for the one that listed.
       expect(causesOf(info)).toEqual([
-        "Audit listing for session sess-1 in namespace ns-1 did not list server down: the pool returned no session (server gated, at the connection cap, or backend unreachable)",
+        "Audit listing for session sess-1 in namespace ns-1 did not list server down: the pool returned no session (at the connection cap, or backend unreachable)",
       ]);
       expect(causesOf(info)[0]).not.toMatch(PANEL_WORDS);
     } finally {
@@ -1276,17 +1275,16 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
     }
   });
 
-  describe("an audit listing explains an error-gated server (#239)", () => {
-    // A server whose mcp_servers.error_status is set is mounted but never
-    // connected to, so it is absent from the snapshot. The audit lines
-    // explained every other absent server; this one read as unexplained. The
-    // fake is the namespace read (getNamespaceListingServers): the transport
-    // below it is real in-memory MCP.
+  describe("an audit listing explains a server of an unsupported type (#239)", () => {
+    // A server stored as STDIO or SSE is mounted but never connected to, so
+    // it is absent from the snapshot. The fake is the namespace read
+    // (getNamespaceListingServers): the transport below it is real in-memory
+    // MCP.
     const original = listings.getMockImplementation();
-    const gating = (gated: Record<string, { name?: string }>) =>
+    const mountUnsupported = (unsupported: Record<string, { name?: string }>) =>
       listings.mockImplementation((async () => ({
         routable: await getMcpServers("ns-1", false),
-        errorGated: gated,
+        unsupported,
       })) as never);
     const auditLines = () =>
       causesOf(vi.mocked(logger.info).mock.calls.map(([l]) => String(l)));
@@ -1312,15 +1310,15 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
       if (original) listings.mockImplementation(original);
     });
 
-    it("logs exactly one cause line for the gated server and none for the listed one", async () => {
-      gating({ "server-axcient": { name: "axcient" } });
+    it("logs exactly one cause line for the unsupported server and none for the listed one", async () => {
+      mountUnsupported({ "server-axcient": { name: "axcient" } });
 
       await auditedCall();
 
       expect(auditLines()).toEqual([
-        `Audit listing for session sess-1 in namespace ns-1 did not list server axcient: ${ERROR_GATED_CAUSE}`,
+        `Audit listing for session sess-1 in namespace ns-1 did not list server axcient: ${UNSUPPORTED_TYPE_CAUSE}`,
       ]);
-      // Never connected to: the pool is not asked for the gated server.
+      // Never connected to: the pool is not asked for the unsupported server.
       expect(getSessionMock).not.toHaveBeenCalledWith(
         expect.anything(),
         "server-axcient",
@@ -1329,8 +1327,8 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
       );
     });
 
-    it("counts the gated server in the one WARN so the count matches the cause lines", async () => {
-      gating({ "server-axcient": { name: "axcient" } });
+    it("counts the unsupported server in the one WARN so the count matches the cause lines", async () => {
+      mountUnsupported({ "server-axcient": { name: "axcient" } });
 
       const { recorder } = await auditedCall();
 
@@ -1345,27 +1343,17 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
     });
 
     it("keeps the cause line clear of the words the log panels count", async () => {
-      gating({ "server-axcient": { name: "axcient" } });
+      mountUnsupported({ "server-axcient": { name: "axcient" } });
 
       await auditedCall();
 
       expect(auditLines()).toHaveLength(1);
       expect(auditLines()[0]).not.toMatch(PANEL_WORDS);
-      expect(ERROR_GATED_CAUSE).not.toMatch(PANEL_WORDS);
+      expect(UNSUPPORTED_TYPE_CAUSE).not.toMatch(PANEL_WORDS);
     });
 
-    it("names the separator, not the gate, for a gated server whose name cannot round-trip", async () => {
-      gating({ "server-bad": { name: "bad__name" } });
-
-      await auditedCall();
-
-      expect(auditLines()).toEqual([
-        `Audit listing for session sess-1 in namespace ns-1 did not list server bad__name: ${SEPARATOR_CAUSE}`,
-      ]);
-    });
-
-    it("logs one line per gated server, and none for this proxy's own instance", async () => {
-      gating({
+    it("logs one line per unsupported server, and none for this proxy's own instance", async () => {
+      mountUnsupported({
         "server-axcient": { name: "axcient" },
         "server-dropsuite": { name: "dropsuite" },
         "server-self": { name: "metamcp-unified-ns-1" },
@@ -1374,8 +1362,8 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
       await auditedCall();
 
       expect(auditLines()).toEqual([
-        `Audit listing for session sess-1 in namespace ns-1 did not list server axcient: ${ERROR_GATED_CAUSE}`,
-        `Audit listing for session sess-1 in namespace ns-1 did not list server dropsuite: ${ERROR_GATED_CAUSE}`,
+        `Audit listing for session sess-1 in namespace ns-1 did not list server axcient: ${UNSUPPORTED_TYPE_CAUSE}`,
+        `Audit listing for session sess-1 in namespace ns-1 did not list server dropsuite: ${UNSUPPORTED_TYPE_CAUSE}`,
       ]);
       expect(auditWarnings()).toEqual([
         expect.stringContaining(
@@ -1384,8 +1372,8 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
       ]);
     });
 
-    it("says nothing about gating when no server is gated", async () => {
-      gating({});
+    it("says nothing when every server is supported", async () => {
+      mountUnsupported({});
 
       await auditedCall();
 
@@ -1479,7 +1467,7 @@ describe("argument schemas for a caller that never lists on its proxy", () => {
         vi.mocked(logger.info).mock.calls.map(([l]) => String(l)),
       ).filter((line) => line.includes("server down:"));
       expect(lines).toEqual([
-        "Audit listing for session sess-1 in namespace ns-1 did not list server down: the pool returned no session (server gated, at the connection cap, or backend unreachable) (the session was closed when this was logged)",
+        "Audit listing for session sess-1 in namespace ns-1 did not list server down: the pool returned no session (at the connection cap, or backend unreachable) (the session was closed when this was logged)",
       ]);
       expect(lines[0]).not.toContain("had closed before");
     } finally {

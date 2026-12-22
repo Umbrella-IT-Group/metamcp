@@ -55,17 +55,13 @@ const UNREADABLE = "the reason could not be read";
 
 // Server-side reasons that carry no error object.
 export const NO_SESSION_CAUSE =
-  "the pool returned no session (server gated, at the connection cap, or backend unreachable)";
+  "the pool returned no session (at the connection cap, or backend unreachable)";
 export const SEPARATOR_CAUSE =
   "the server name contains the tool-name separator";
-// A mounted server whose mcp_servers.error_status is set. A listing never
-// connects to it, so it is absent from every listing until the gate is reset
-// (by the pool's half-open probe or an operator). The row stores no time and
-// no reason for the gate, so the line cannot say "since when" or why. Worded
-// without the words the panels count: the status name is `error_status`, never
-// the bare word, and "gated" carries the meaning (#239).
-export const ERROR_GATED_CAUSE =
-  "the server is gated (mcp_servers.error_status is set); left out of listings until its gate is reset";
+// A mounted server stored as STDIO or SSE. A listing never connects to it, so
+// it is absent from every listing until an administrator switches its type.
+export const UNSUPPORTED_TYPE_CAUSE =
+  "the server's stored connection type is no longer supported; switch it to Streamable HTTP or remove it";
 // Only for a listing that knows its session had already closed when it asked
 // the pool for a backend session (metamcp-proxy.ts).
 export const CLOSED_BEFORE_ACQUIRE_CAUSE =
@@ -126,8 +122,8 @@ const NAME_SEPARATOR = new RegExp(
   `(?<![${ID}])([${ID}]+)["']?\\s*[:=,]\\s*`,
   "g",
 );
-// A failed stdio launch can echo its command and arguments, and remote
-// failures can carry XML bodies. Neither uses a name=value separator.
+// A failure can echo a command line ("--token value") or carry an XML body.
+// Neither uses a name=value separator.
 const FLAG_VALUE = new RegExp(`(?<![${ID}])(--?[${ID}]+)\\s+`, "g");
 const XML_TAG = /<([A-Za-z0-9_:.-]+)(?=[\s/>])/g;
 // A sensitive word anywhere in the identifier, in any case or separator style

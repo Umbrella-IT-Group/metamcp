@@ -81,12 +81,6 @@ const buildMcpServersRouter = () => {
     delete: okImpl({ success: true } as never),
     update: okImpl({ success: true } as never),
     reconnect: okImpl({ success: true } as never),
-    // TEST-EDIT (key powers): the router's new resetErrors
-    // implementation, stubbed like its siblings so the router type-checks.
-    resetErrors: okImpl({
-      reset: [],
-      recovery: { status: "not_needed", servers: [] },
-    } as never),
     // TEST-EDIT (REFACTOR, topology removal): the router's new leaf-only
     // removal implementations, stubbed like their siblings.
     removalImpact: okImpl({} as never),

@@ -17,24 +17,23 @@ import {
  * WHY BOUNDS AT ALL. A `gateway_events` row is immutable for 30 days, so its
  * SIZE is exactly as permanent as its contents for that whole window: nothing
  * can trim an oversized row, and the retention sweeper cannot reach it early.
- * Events are built from backend stderr, transport error text and connection
- * detail — none of which this gateway authors, and some of which an upstream
- * server can make arbitrarily long. Clamping at the writer is what stops one
- * event from costing the archive an unbounded amount.
+ * Events are built from transport error text and connection detail — none of
+ * which this gateway authors, and some of which an upstream server can make
+ * arbitrarily long. Clamping at the writer is what stops one event from costing
+ * the archive an unbounded amount.
  *
  * WHAT THESE BOUNDS DO NOT DO, stated plainly because the distinction is easy
  * to lose: they bound the size of a row, not the RATE of rows. A backend stuck
- * in a reconnect loop emits on every attempt, and a chatty STDIO backend emits
- * per stderr line, so row COUNT inside the 30-day window is bounded only by
- * how badly something upstream is behaving. Nothing here samples, dedupes or
- * throttles, and by design nothing can delete what it writes for 30 days. The
- * mitigations that do exist are indirect: retention caps total history at
- * `GATEWAY_EVENTS_RETENTION_DAYS`, and a backend flapping for weeks is a
- * failure an operator sees by other means long before storage is the symptom.
- * A sink-side rate limit is the obvious next step and is deliberately NOT here
- * — silently dropping events is the exact failure this table was added to end,
- * so which events may be dropped is a policy decision rather than an
- * implementation detail.
+ * in a reconnect loop emits on every attempt, so row COUNT inside the 30-day
+ * window is bounded only by how badly something upstream is behaving. Nothing
+ * here samples, dedupes or throttles, and by design nothing can delete what it
+ * writes for 30 days. The mitigations that do exist are indirect: retention
+ * caps total history at `GATEWAY_EVENTS_RETENTION_DAYS`, and a backend flapping
+ * for weeks is a failure an operator sees by other means long before storage is
+ * the symptom. A sink-side rate limit is the obvious next step and is
+ * deliberately NOT here — silently dropping events is the exact failure this
+ * table was added to end, so which events may be dropped is a policy decision
+ * rather than an implementation detail.
  */
 
 /**
@@ -44,8 +43,8 @@ import {
  * attempts", "Transport closed unexpectedly (backend drop, 4m12s)" — and the
  * longest realistic one is a connect failure carrying an unwrapped undici
  * cause, which lands comfortably under 300 characters. 1024 keeps every real
- * message whole while capping the pathological case: a backend that writes a
- * megabyte of stderr in one line reaches `log-store.addLog` verbatim today.
+ * message whole while capping the pathological case: an upstream can put an
+ * error text of any length in its answer.
  */
 export const GATEWAY_EVENT_MESSAGE_MAX = 1024;
 

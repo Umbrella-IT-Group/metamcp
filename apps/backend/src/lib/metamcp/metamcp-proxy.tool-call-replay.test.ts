@@ -288,8 +288,9 @@ describe("metamcp-proxy tools/call: no replay once the call may have run", () =>
       502,
       "Error POSTing to endpoint: Bad Gateway (HTTP 404): Session not found",
     ),
-    new Error(
-      "Error POSTing to endpoint (HTTP 500): Bad Gateway (HTTP 404): Session not found",
+    new StreamableHTTPError(
+      500,
+      'Error POSTing to endpoint: Bad Gateway {"error":{"message":"Session not found"}}',
     ),
   ])("does not replay a 5xx answer to the POST: %s", async (failure) => {
     const stale = staleSession(failure);

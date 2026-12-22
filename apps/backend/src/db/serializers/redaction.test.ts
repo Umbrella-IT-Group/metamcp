@@ -27,13 +27,10 @@ import { McpServersSerializer } from "./mcp-servers.serializer";
 import { NamespacesSerializer } from "./namespaces.serializer";
 
 // Shaped like a real row: the internal Docker URL is the connection-URL leak, the
-// bearer token / env / headers are #98.
+// bearer token / headers are #98.
 const SECRET_URL = "http://internal-backend:3000";
 const SECRET_TOKEN = "sk_live_do_not_disclose";
-const SECRET_ENV = { BACKEND_API_KEY: "at_secret_value" };
 const SECRET_HEADERS = { "X-Tenant": "umbrella-internal" };
-const SECRET_COMMAND = "/usr/local/bin/internal-backend";
-const SECRET_ARGS = ["--tenant", "umbrella", "--token", "arg_secret"];
 
 const CREATED_AT = new Date("2026-08-13T12:00:00.000Z");
 
@@ -42,11 +39,7 @@ const dbServer = {
   name: "internal-backend",
   description: "Internal PSA bridge",
   type: "STREAMABLE_HTTP",
-  command: SECRET_COMMAND,
-  args: SECRET_ARGS,
-  env: SECRET_ENV,
   url: SECRET_URL,
-  error_status: undefined,
   created_at: CREATED_AT,
   bearerToken: SECRET_TOKEN,
   headers: SECRET_HEADERS,
@@ -64,15 +57,7 @@ const dbNamespace = {
 } as never;
 
 /** Every value that must never reach a non-admin. */
-const SECRETS = [
-  SECRET_URL,
-  SECRET_TOKEN,
-  "at_secret_value",
-  "BACKEND_API_KEY",
-  "umbrella-internal",
-  SECRET_COMMAND,
-  "arg_secret",
-];
+const SECRETS = [SECRET_URL, SECRET_TOKEN, "X-Tenant", "umbrella-internal"];
 
 /** Fields a member still needs for the dashboard to be usable. */
 const expectMetadataIntact = (server: {
@@ -88,16 +73,13 @@ const expectMetadataIntact = (server: {
 };
 
 describe("McpServersSerializer — non-admin", () => {
-  it("redacts url, command, args, env, bearerToken and headers", () => {
+  it("redacts url, bearerToken and headers", () => {
     const server = McpServersSerializer.serializeMcpServer(
       dbServer,
       "redacted",
     );
 
     expect(server.url).toBeNull();
-    expect(server.command).toBeNull();
-    expect(server.args).toEqual([]);
-    expect(server.env).toEqual({});
     expect(server.bearerToken).toBeNull();
     expect(server.headers).toEqual({});
   });
@@ -139,7 +121,7 @@ describe("McpServersSerializer — non-admin", () => {
     for (const server of servers) {
       expect(server.url).toBeNull();
       expect(server.bearerToken).toBeNull();
-      expect(server.env).toEqual({});
+      expect(server.headers).toEqual({});
     }
     expect(JSON.stringify(servers)).not.toContain(SECRET_URL);
   });
@@ -150,9 +132,6 @@ describe("McpServersSerializer — admin", () => {
     const server = McpServersSerializer.serializeMcpServer(dbServer, "full");
 
     expect(server.url).toBe(SECRET_URL);
-    expect(server.command).toBe(SECRET_COMMAND);
-    expect(server.args).toEqual(SECRET_ARGS);
-    expect(server.env).toEqual(SECRET_ENV);
     // bearerToken is the one field an admin no longer gets back: it is redacted
     // to null on EVERY response now, because the value
     // at rest is an encrypted envelope read only server-side to build the
@@ -186,9 +165,6 @@ describe("NamespacesSerializer — embedded servers follow the same rule", () =>
     const [server] = namespace.servers;
 
     expect(server.url).toBeNull();
-    expect(server.command).toBeNull();
-    expect(server.args).toEqual([]);
-    expect(server.env).toEqual({});
     expect(server.bearerToken).toBeNull();
     expect(server.headers).toEqual({});
   });
@@ -229,9 +205,6 @@ describe("NamespacesSerializer — embedded servers follow the same rule", () =>
     // Never returned, even to an admin, through the namespace route either
     // same posture as the mcpServers route above.
     expect(server.bearerToken).toBeNull();
-    expect(server.env).toEqual(SECRET_ENV);
-    expect(server.command).toBe(SECRET_COMMAND);
-    expect(server.args).toEqual(SECRET_ARGS);
     expect(server.headers).toEqual(SECRET_HEADERS);
   });
 });
@@ -240,16 +213,12 @@ describe("NamespacesSerializer — embedded servers follow the same rule", () =>
  * Full-management reply shape: an admin-plane API key (either scope) reads
  * server objects at the `names_only` level. Every stored connection value is
  * withheld, whatever field it sits in; what stays is what the tooling works
- * from (uuid, name, description, type, error status) and the NAMES of the
- * environment variables and headers that are configured, each with an empty
- * value. Canary values are distinct per field, so a value that survives
- * under another field's name is still caught.
+ * from (uuid, name, description, type) and the NAMES of the headers that are
+ * configured, each with an empty value. Canary values are distinct per field,
+ * so a value that survives under another field's name is still caught.
  */
 describe("names_only level (admin-plane callers)", () => {
   const CANARY = {
-    command: "canary-command-3f2a91",
-    arg: "canary-arg-71be04",
-    envValue: "canary-env-value-c05d17",
     headerValue: "canary-header-value-9a44e2",
     userinfo: "canary-user:canary-pass-5be8d3",
     path: "canary-path-d1f60b",
@@ -261,11 +230,7 @@ describe("names_only level (admin-plane callers)", () => {
     name: "vendor-bridge",
     description: "Vendor bridge",
     type: "STREAMABLE_HTTP",
-    command: CANARY.command,
-    args: ["--flag", CANARY.arg],
-    env: { VENDOR_TOKEN: CANARY.envValue, REGION: "region-value-12ab" },
     url: `https://${CANARY.userinfo}@vendor.internal:8443/${CANARY.path}/mcp?k=${CANARY.query}#${CANARY.fragment}`,
-    error_status: "NONE",
     created_at: CREATED_AT,
     bearerToken: "enc:v1:canary-bearer-ciphertext",
     headers: {
@@ -274,23 +239,15 @@ describe("names_only level (admin-plane callers)", () => {
     },
     user_id: null,
   } as unknown as DatabaseMcpServer;
-  const values = [
-    ...Object.values(CANARY),
-    "region-value-12ab",
-    "org-value-77c1",
-    "canary-bearer",
-  ];
+  const values = [...Object.values(CANARY), "org-value-77c1", "canary-bearer"];
 
-  it("keeps env and header names with empty values and withholds the command, arguments and the whole URL", () => {
+  it("keeps header names with empty values and withholds the whole URL", () => {
     const server = McpServersSerializer.serializeMcpServer(
       credentialed,
       "names_only",
     );
 
-    expect(server.env).toEqual({ VENDOR_TOKEN: "", REGION: "" });
     expect(server.headers).toEqual({ Authorization: "", "X-Org": "" });
-    expect(server.command).toBeNull();
-    expect(server.args).toEqual([]);
     expect(server.url).toBeNull();
     expect(server.bearerToken).toBeNull();
   });
@@ -307,7 +264,6 @@ describe("names_only level (admin-plane callers)", () => {
       description: "Vendor bridge",
       type: "STREAMABLE_HTTP",
       user_id: null,
-      error_status: "NONE",
       created_at: CREATED_AT.toISOString(),
     });
   });
@@ -351,27 +307,20 @@ describe("names_only level (admin-plane callers)", () => {
       uuid: credentialed.uuid,
       name: "vendor-bridge",
       status: "INACTIVE",
-      env: { VENDOR_TOKEN: "", REGION: "" },
       headers: { Authorization: "", "X-Org": "" },
-      command: null,
-      args: [],
       url: null,
       bearerToken: null,
     });
   });
 
-  it("treats an empty or missing env and headers as empty", () => {
+  it("treats missing headers as empty", () => {
     const bare = {
       ...credentialed,
-      env: undefined,
       headers: null,
-      args: null,
     } as unknown as DatabaseMcpServer;
     const server = McpServersSerializer.serializeMcpServer(bare, "names_only");
 
-    expect(server.env).toEqual({});
     expect(server.headers).toEqual({});
-    expect(server.args).toEqual([]);
   });
 
   it.each([
@@ -387,11 +336,8 @@ describe("names_only level (admin-plane callers)", () => {
         level as never,
       );
 
-      expect(server.env).toEqual({});
       expect(server.headers).toEqual({});
-      expect(server.command).toBeNull();
       expect(server.url).toBeNull();
-      expect(server.args).toEqual([]);
       const embed = NamespacesSerializer.serializeNamespaceWithServers(
         {
           ...(dbNamespace as object),
@@ -399,8 +345,38 @@ describe("names_only level (admin-plane callers)", () => {
         } as never,
         level as never,
       );
-      expect(JSON.stringify(embed)).not.toContain(CANARY.envValue);
-      expect(JSON.stringify(embed)).not.toContain("VENDOR_TOKEN");
+      expect(JSON.stringify(embed)).not.toContain(CANARY.headerValue);
+      expect(JSON.stringify(embed)).not.toContain("X-Org");
     },
   );
+});
+
+/**
+ * A server stored as STDIO or SSE is still listed, on its own and in the
+ * namespace that mounts it, with its type, so it can be found and deleted.
+ */
+describe("a server of an unsupported type still serializes", () => {
+  it.each(["STDIO", "SSE"] as const)("%s, at every level", (type) => {
+    const stored = {
+      ...dbServer,
+      type,
+      url: type === "STDIO" ? null : SECRET_URL,
+    } as unknown as DatabaseMcpServer;
+
+    for (const level of ["full", "names_only", "redacted"] as const) {
+      const identity = { uuid: dbServer.uuid, name: dbServer.name, type };
+      expect(
+        McpServersSerializer.serializeMcpServerList([stored], level),
+      ).toMatchObject([identity]);
+      expect(
+        NamespacesSerializer.serializeNamespaceWithServers(
+          {
+            ...(dbNamespace as object),
+            servers: [{ ...stored, status: "ACTIVE" }],
+          } as never,
+          level,
+        ).servers,
+      ).toMatchObject([{ ...identity, status: "ACTIVE" }]);
+    }
+  });
 });

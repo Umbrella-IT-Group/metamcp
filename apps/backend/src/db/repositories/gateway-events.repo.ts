@@ -58,14 +58,14 @@ export interface GatewayEventListFilters {
  * `record()` writes through `gatewayEventsDb` — a deliberately tiny
  * two-connection pool with a 1s checkout timeout (`../gateway-events-db`).
  * Every non-tool-call entry that reaches the Live Logs ring buffer is also
- * written here, and the busiest of those are the connection retry loop and
- * backend stderr: a crash-looping backend is a write firehose. Sharing the
- * main pool would let that churn contend for the same ten connections the
- * request path uses. Sharing the AUDIT pool would be worse still — read
- * `../gateway-events-db` for why an operational firehose must not be able to
- * cost the gateway a security-audit row. Under saturation the write fails fast
- * and the caller drops it — see `lib/gateway-events/sink`, which is the only
- * thing that should ever call this method.
+ * written here, and the busiest of those is the connection retry loop: a
+ * flapping backend is a write firehose. Sharing the main pool would let that
+ * churn contend for the same ten connections the request path uses. Sharing the
+ * AUDIT pool would be worse still — read `../gateway-events-db` for why an
+ * operational firehose must not be able to cost the gateway a security-audit
+ * row. Under saturation the write fails fast and the caller drops it — see
+ * `lib/gateway-events/sink`, which is the only thing that should ever call this
+ * method.
  *
  * `pruneOlderThan()`, `list()` and `listServerNames()` use the MAIN pool.
  * None of them belongs on a two-connection budget: the prune is a bounded

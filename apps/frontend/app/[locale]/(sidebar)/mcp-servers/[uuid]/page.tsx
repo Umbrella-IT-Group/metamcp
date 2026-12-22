@@ -1,10 +1,6 @@
 "use client";
 
-import {
-  McpServer,
-  McpServerErrorStatusEnum,
-  McpServerTypeEnum,
-} from "@repo/zod-types";
+import { isSupportedMcpServerType, McpServer } from "@repo/zod-types";
 import {
   ArrowLeft,
   Edit,
@@ -33,6 +29,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { UnsupportedServerTypeBadge } from "@/components/unsupported-server-type-badge";
 import { useConnection } from "@/hooks/useConnection";
 import { useTranslations } from "@/hooks/useTranslations";
 import { trpc } from "@/lib/trpc";
@@ -54,9 +51,6 @@ export default function McpServerDetailPage({
   const { t } = useTranslations();
 
   // State to track which sensitive fields are revealed
-  const [revealedEnvVars, setRevealedEnvVars] = useState<Set<string>>(
-    new Set(),
-  );
   const [revealedHeaders, setRevealedHeaders] = useState<Set<string>>(
     new Set(),
   );
@@ -64,19 +58,6 @@ export default function McpServerDetailPage({
     useState<boolean>(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState<boolean>(false);
   const [editDialogOpen, setEditDialogOpen] = useState<boolean>(false);
-
-  // Function to toggle env var visibility
-  const toggleEnvVarVisibility = (key: string) => {
-    setRevealedEnvVars((prev) => {
-      const newSet = new Set(prev);
-      if (newSet.has(key)) {
-        newSet.delete(key);
-      } else {
-        newSet.add(key);
-      }
-      return newSet;
-    });
-  };
 
   // Function to toggle header visibility
   const toggleHeaderVisibility = (key: string) => {
@@ -140,36 +121,34 @@ export default function McpServerDetailPage({
     ? serverResponse.data
     : undefined;
 
-  // MCP Connection setup - only enable when server data is loaded and not in error state
+  // A server of a connection type the gateway no longer opens is shown, and is
+  // not connected to.
+  const supportedType =
+    server !== undefined && isSupportedMcpServerType(server.type);
+
+  // MCP Connection setup - only enable when server data is loaded and its type
+  // is supported
   const connection = useConnection({
     mcpServerUuid: uuid,
-    transportType: server?.type || McpServerTypeEnum.enum.STDIO,
-    command: server?.command || "",
-    args: server?.args?.join(" ") || "",
     url: server?.url || "",
     bearerToken: server?.bearerToken || undefined,
-    // No onNotification / onStdErrNotification: this page shows no
-    // notifications, and what an upstream server sends (tool output, stderr)
-    // does not belong in the browser console. The Inspector page has the panel.
-    enabled: Boolean(
-      server &&
-        !isLoading &&
-        server.error_status !== McpServerErrorStatusEnum.enum.ERROR,
-    ),
+    // No onNotification: this page shows no notifications, and what an upstream
+    // server sends does not belong in the browser console. The Inspector page
+    // has the panel.
+    enabled: supportedType && !isLoading,
   });
 
   // Auto-connect when hook is enabled and not already connected
   useEffect(() => {
     if (
       connection &&
-      server &&
+      supportedType &&
       !isLoading &&
-      server.error_status !== McpServerErrorStatusEnum.enum.ERROR &&
       connection.connectionStatus === "disconnected"
     ) {
       connection.connect();
     }
-  }, [server, connection, isLoading]);
+  }, [supportedType, connection, isLoading]);
 
   // Handle delete server
   const handleDeleteServer = async () => {
@@ -185,10 +164,6 @@ export default function McpServerDetailPage({
 
   // Handle manual connect/disconnect
   const handleConnectionToggle = () => {
-    if (server?.error_status === McpServerErrorStatusEnum.enum.ERROR) {
-      // Don't allow connection if server is in error state
-      return;
-    }
     if (connection.connectionStatus === "connected") {
       connection.disconnect();
     } else {
@@ -198,15 +173,6 @@ export default function McpServerDetailPage({
 
   // Get connection status display info
   const getConnectionStatusInfo = () => {
-    // If server is in error state, show error status
-    if (server?.error_status === McpServerErrorStatusEnum.enum.ERROR) {
-      return {
-        text: t("mcp-servers:detail.serverError"),
-        color: "text-destructive",
-        icon: Server,
-      };
-    }
-
     switch (connection.connectionStatus) {
       case "connected":
         return {
@@ -323,10 +289,7 @@ export default function McpServerDetailPage({
 
   const connectionInfo = getConnectionStatusInfo();
   const ConnectionIcon = connectionInfo.icon;
-  const toolsView = toolsPanelView(
-    server.error_status === McpServerErrorStatusEnum.enum.ERROR,
-    connection.connectionStatus,
-  );
+  const toolsView = toolsPanelView(supportedType, connection.connectionStatus);
 
   return (
     <div className="space-y-6">
@@ -339,16 +302,18 @@ export default function McpServerDetailPage({
           </Button>
         </Link>
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              router.push(`/mcp-inspector?server=${encodeURIComponent(uuid)}`)
-            }
-          >
-            <SearchCode className="h-4 w-4 mr-2" />
-            {t("mcp-servers:list.inspect")}
-          </Button>
+          {supportedType && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                router.push(`/mcp-inspector?server=${encodeURIComponent(uuid)}`)
+              }
+            >
+              <SearchCode className="h-4 w-4 mr-2" />
+              {t("mcp-servers:list.inspect")}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -430,8 +395,8 @@ export default function McpServerDetailPage({
             )}
           </div>
           <div className="flex-shrink-0">
-            {/* MCP Connection Status - only show if server exists */}
-            {server && (
+            {/* MCP Connection Status - only for a server the page connects to */}
+            {supportedType && (
               <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
                 <div className="flex items-center space-x-2">
                   <span className="text-sm font-medium whitespace-nowrap">
@@ -481,8 +446,9 @@ export default function McpServerDetailPage({
                   <span className="text-sm font-medium text-muted-foreground">
                     {t("mcp-servers:detail.type")}:
                   </span>
-                  <div className="flex-1 ml-6 flex justify-end">
+                  <div className="flex-1 ml-6 flex justify-end gap-1">
                     <Badge variant="info">{server.type.toUpperCase()}</Badge>
+                    {!supportedType && <UnsupportedServerTypeBadge t={t} />}
                   </div>
                 </div>
                 <div className="flex justify-between items-center">
@@ -494,26 +460,6 @@ export default function McpServerDetailPage({
                     {new Date(server.created_at).toLocaleTimeString()}
                   </p>
                 </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm font-medium text-muted-foreground">
-                    {t("mcp-servers:detail.errorStatus")}:
-                  </span>
-                  <div className="flex-1 ml-6 flex justify-end">
-                    <Badge
-                      variant={
-                        server.error_status ===
-                        McpServerErrorStatusEnum.enum.ERROR
-                          ? "destructive"
-                          : "success"
-                      }
-                    >
-                      {server.error_status ===
-                      McpServerErrorStatusEnum.enum.ERROR
-                        ? t("mcp-servers:detail.error")
-                        : t("mcp-servers:detail.noError")}
-                    </Badge>
-                  </div>
-                </div>
               </div>
             </div>
 
@@ -523,26 +469,6 @@ export default function McpServerDetailPage({
                 {t("mcp-servers:detail.configuration")}
               </h3>
               <div className="space-y-4">
-                {server.command && (
-                  <div className="space-y-2">
-                    <span className="text-sm font-medium text-muted-foreground">
-                      {t("mcp-servers:detail.command")}:
-                    </span>
-                    <p className="text-sm font-mono bg-muted p-2 rounded break-all">
-                      {server.command}
-                    </p>
-                  </div>
-                )}
-                {server.args.length > 0 && (
-                  <div className="space-y-2">
-                    <span className="text-sm font-medium text-muted-foreground">
-                      {t("mcp-servers:detail.arguments")}:
-                    </span>
-                    <p className="text-sm font-mono bg-muted p-2 rounded break-all">
-                      {server.args.join(" ")}
-                    </p>
-                  </div>
-                )}
                 {server.url && (
                   <div className="space-y-2">
                     <span className="text-sm font-medium text-muted-foreground">
@@ -636,53 +562,6 @@ export default function McpServerDetailPage({
                 )}
               </div>
             </div>
-
-            {/* Environment Variables */}
-            {Object.keys(server.env).length > 0 && (
-              <div className="rounded-lg border p-6 md:col-span-2">
-                <h3 className="text-lg font-semibold mb-4">
-                  {t("mcp-servers:detail.environmentVariables")}
-                </h3>
-                <div className="space-y-3">
-                  {Object.entries(server.env).map(([key, value]) => {
-                    const isRevealed = revealedEnvVars.has(key);
-                    const displayValue = isRevealed
-                      ? value
-                      : maskSensitiveValue(value);
-
-                    return (
-                      <div key={key} className="p-3 bg-muted rounded space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-mono font-medium">
-                            {key}
-                          </span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 w-6 p-0 flex-shrink-0"
-                            onClick={() => toggleEnvVarVisibility(key)}
-                            title={
-                              isRevealed
-                                ? t("mcp-servers:detail.hideValue")
-                                : t("mcp-servers:detail.showValue")
-                            }
-                          >
-                            {isRevealed ? (
-                              <EyeOff className="h-3 w-3" />
-                            ) : (
-                              <Eye className="h-3 w-3" />
-                            )}
-                          </Button>
-                        </div>
-                        <div className="text-sm font-mono text-muted-foreground break-all">
-                          {displayValue}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
         ) : (
           <ServerDetailsSkeleton />
@@ -694,21 +573,16 @@ export default function McpServerDetailPage({
             <h3 className="text-lg font-semibold mb-4">
               {t("mcp-servers:detail.toolsManagement")}
             </h3>
-            {toolsView === "server-error" ? (
-              <div className="space-y-4">
-                <div className="rounded-lg border border-dashed p-8 text-center">
-                  <div className="flex flex-col items-center justify-center mx-auto max-w-md">
-                    <Server className="size-12 text-red-400" />
-                    <h4 className="mt-4 text-lg font-semibold">
-                      {t("mcp-servers:detail.serverErrorTitle")}
-                    </h4>
-                    <p className="mt-2 text-sm text-muted-foreground">
-                      {t("mcp-servers:detail.serverErrorDescription")}
-                    </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {t("mcp-servers:detail.fixServerErrorToManageTools")}
-                    </p>
-                  </div>
+            {toolsView === "unsupported" ? (
+              <div className="rounded-lg border border-dashed p-8 text-center">
+                <div className="flex flex-col items-center justify-center mx-auto max-w-md">
+                  <Server className="size-12 text-red-400" />
+                  <h4 className="mt-4 text-lg font-semibold">
+                    {t("mcp-servers:unsupportedType.badge")}
+                  </h4>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {t("mcp-servers:unsupportedType.detail")}
+                  </p>
                 </div>
               </div>
             ) : toolsView === "tools" ? (

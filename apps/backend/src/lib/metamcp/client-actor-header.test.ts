@@ -113,7 +113,6 @@ import { createMetaMcpClient } from "./client";
 
 const ACTOR = "tech.one@example.com";
 const INTERNAL_URL = "http://10.0.0.5:3000/mcp";
-const INTERNAL_SSE_URL = "http://10.0.0.5:3000/sse";
 const PUBLIC_URL = "http://93.184.216.34:3000/mcp";
 const ORIGINAL_TRANSFORM = process.env.TRANSFORM_LOCALHOST_TO_DOCKER_INTERNAL;
 
@@ -132,11 +131,6 @@ type InstalledFetch = (url: URL, init?: RequestInit) => Promise<Response>;
 /** The request fetch each transport was built with (an SDK private, as in client.test.ts). */
 const installedFetch = (transport: unknown): InstalledFetch =>
   (transport as { _fetch: InstalledFetch })._fetch;
-
-/** The SSE transport's stream fetch (`eventSourceInit.fetch`). */
-const streamFetch = (transport: unknown): InstalledFetch =>
-  (transport as { _eventSourceInit: { fetch: InstalledFetch } })
-    ._eventSourceInit.fetch;
 
 beforeEach(() => {
   undiciFetch.mockClear();
@@ -168,30 +162,18 @@ describe("X-MCP-Actor on the pooled transports", () => {
     expect(seen[0].authorization).toBe("Bearer row");
   });
 
-  it("SSE: the back-channel POST carries the caller's actor", async () => {
-    const { transport } = createMetaMcpClient(
-      asParams({ name: "s2", type: "SSE", url: INTERNAL_SSE_URL }),
-    );
-    await runWithCallerContext({ assertedActor: ACTOR }, () =>
-      installedFetch(transport)(new URL("http://10.0.0.5:3000/messages"), {
-        method: "POST",
-        headers: { authorization: "Bearer row" },
-      }),
-    );
-    expect(seen).toHaveLength(1);
-    expect(seen[0].actor).toBe(ACTOR);
-  });
-
-  it("SSE: the stream fetch goes through the same wrapper, so a stored value cannot ride it", async () => {
+  it("STREAMABLE_HTTP: a stored value cannot ride a request made for no caller", async () => {
     const { transport } = createMetaMcpClient(
       asParams({
         name: "s3",
-        type: "SSE",
-        url: INTERNAL_SSE_URL,
+        type: "STREAMABLE_HTTP",
+        url: INTERNAL_URL,
         headers: { "X-MCP-Actor": "stored@example.com" },
       }),
     );
-    await streamFetch(transport)(new URL(INTERNAL_SSE_URL), {});
+    await installedFetch(transport)(new URL(INTERNAL_URL), {
+      headers: { "X-MCP-Actor": "stored@example.com" },
+    });
     expect(seen).toHaveLength(1);
     expect(seen[0].actor).toBeNull();
   });

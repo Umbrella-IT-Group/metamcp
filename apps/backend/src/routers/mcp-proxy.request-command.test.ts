@@ -3,9 +3,10 @@
  * proxy are run by the gateway. The published request, driven through the real
  * gate chain and the real server router, must never start what it names.
  *
- * Only the session lookup, the user and server rows, and the ways a process
- * could be started are replaced; each of those records and refuses. Nothing
- * here imports the stdio code itself.
+ * The route it was sent to is gone, with everything that started a tool server
+ * as a process. Only the session lookup, the user and server rows, and the
+ * ways a process could be started are replaced; each of those records and
+ * refuses.
  */
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -28,14 +29,6 @@ const h = vi.hoisted(() => {
   };
 });
 
-vi.mock("../lib/stdio-transport/process-managed-transport", () => ({
-  ProcessManagedStdioTransport: class {
-    constructor(params: { command: string }) {
-      h.start(params.command);
-    }
-  },
-}));
-vi.mock("cross-spawn", () => ({ default: h.start }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   spawn: h.start,
@@ -83,30 +76,28 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  vi.unstubAllEnvs();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
 });
 
 describe("CVE-2026-79538: a command named in the request", () => {
   it("never runs, whoever sends it", async () => {
-    // The opt-in that lets registered stdio servers run, so that the policy
-    // refusal is not what keeps the named command from running.
-    vi.stubEnv("ALLOW_STDIO_SERVERS", "true");
     const query = new URLSearchParams({
       transportType: "STDIO",
       command: "/bin/touch",
       args: "/tmp/named-in-the-request",
     });
-    const send = (role?: string) =>
-      fetch(`${baseUrl}/mcp-proxy/server/stdio?${query}`, {
+    const send = (role?: string, path = "stdio") =>
+      fetch(`${baseUrl}/mcp-proxy/server/${path}?${query}`, {
+        method: path === "stdio" ? "GET" : "POST",
         headers: role ? { cookie: `session=${role}` } : {},
       });
 
     expect((await send()).status).toBe(401);
     expect((await send("member")).status).toBe(403);
-    // Refused, with whatever status.
-    expect((await send("admin")).status).toBeGreaterThanOrEqual(400);
+    expect((await send("admin")).status).toBe(404);
+    // The route that is left takes no command either.
+    expect((await send("admin", "mcp")).status).toBeGreaterThanOrEqual(400);
 
     expect(h.started).toEqual([]);
   });

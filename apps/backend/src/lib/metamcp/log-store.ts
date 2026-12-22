@@ -7,7 +7,7 @@ import logger from "@/utils/logger";
 //   connection — gateway↔backend connect attempt / success / transport drop
 //   client     — a CONSUMER (claude.ai/n8n/agents) opened a session at an endpoint
 //   tool_call  — a tools/call proxied to a backend (name, duration, ok/fail)
-//   server     — backend-emitted output (stderr) or a server config error
+//   server     — a server config error
 //   system     — gateway lifecycle / pool events
 export type MetaMcpLogCategory =
   | "connection"
@@ -161,8 +161,8 @@ class MetaMcpLogStore {
 
   /**
    * Legacy positional entry point. Retained for existing call sites; defaults
-   * the category to "server" (these were all backend-emitted stderr / config
-   * errors). New code should call record().
+   * the category to "server" (these are all server config errors). New code
+   * should call record().
    */
   addLog(
     serverName: string,

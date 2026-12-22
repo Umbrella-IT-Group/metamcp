@@ -128,8 +128,18 @@ async function map(
 async function seed() {
   await truncate();
   await db.insert(schema.mcpServersTable).values([
-    { uuid: SERVER_A, name: "toolsync-a", type: "STDIO", command: "true" },
-    { uuid: SERVER_B, name: "toolsync-b", type: "STDIO", command: "true" },
+    {
+      uuid: SERVER_A,
+      name: "toolsync-a",
+      type: "STREAMABLE_HTTP",
+      url: "http://192.0.2.10:9/mcp",
+    },
+    {
+      uuid: SERVER_B,
+      name: "toolsync-b",
+      type: "STREAMABLE_HTTP",
+      url: "http://192.0.2.10:9/mcp",
+    },
   ]);
   await db.insert(schema.namespacesTable).values([
     { uuid: CURATED_NS, name: "toolsync-curated", user_id: null },

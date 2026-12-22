@@ -17,9 +17,9 @@ import { ConnectedClient } from "../../../lib/metamcp";
 import {
   describeListingFailure,
   describeListingLabel,
-  ERROR_GATED_CAUSE,
   NO_SESSION_CAUSE,
   SEPARATOR_CAUSE,
+  UNSUPPORTED_TYPE_CAUSE,
 } from "../../../lib/metamcp/audit-listing-log";
 import {
   backendErrorForLogging,
@@ -30,6 +30,7 @@ import { CallerContext } from "../../../lib/metamcp/caller-context";
 import {
   getMcpServers,
   getNamespaceListingServers,
+  type NamespaceListingServers,
 } from "../../../lib/metamcp/fetch-metamcp";
 import { mcpServerPool } from "../../../lib/metamcp/mcp-server-pool";
 import { createAuditingMiddleware } from "../../../lib/metamcp/metamcp-middleware/auditing.functional";
@@ -124,29 +125,26 @@ export const createOriginalListToolsHandler = (
     if (!audit) logger.error(...line);
   };
   return async (request, context) => {
-    // A served listing keeps `getMcpServers`: it leaves an error-gated server
-    // out, which is what an openapi.json reader has always been served. An
-    // audit listing also needs to know which servers were left out that way,
-    // to say why each is absent (#239), so it reads `getNamespaceListingServers`
-    // (the routable set is the same one, the gated servers come apart from it).
-    // That read throws on a database error where `getMcpServers` answered `{}`:
-    // the audit refresher reports the throw and keeps the count-only args_shape,
-    // which is better than an empty snapshot replacing the real one.
-    let serverParams: Awaited<ReturnType<typeof getMcpServers>>;
-    let errorGated: Awaited<ReturnType<typeof getMcpServers>> = {};
-    if (audit) {
-      const listing = await getNamespaceListingServers(
+    // On a database error an openapi.json reader is served what the reachable
+    // servers list, which is nothing, as it always has been. An audit listing
+    // throws instead: the refresher reports it and keeps the count-only
+    // args_shape, which is better than an empty snapshot replacing the real
+    // one.
+    let listing: NamespaceListingServers;
+    try {
+      listing = await getNamespaceListingServers(
         context.namespaceUuid,
         includeInactiveServers,
       );
-      serverParams = listing.routable;
-      errorGated = listing.errorGated;
-    } else {
-      serverParams = await getMcpServers(
-        context.namespaceUuid,
-        includeInactiveServers,
+    } catch (error) {
+      if (audit) throw error;
+      logger.error(
+        `OpenAPI bridge: could not read the servers of namespace ${context.namespaceUuid} for tools/list:`,
+        describeDbError(error),
       );
+      listing = { routable: {}, unsupported: {} };
     }
+    const serverParams = listing.routable;
     // An audit listing's cause for each server it could not list, one INFO
     // line each (audit-listing-log.ts). The WARN below names the servers;
     // this says why. The cause is a function so a client-facing listing, which
@@ -180,19 +178,13 @@ export const createOriginalListToolsHandler = (
           params.name ? sanitizeName(params.name) : undefined,
         );
       }
-      // An error-gated server is never connected to, so it lists nothing and
-      // is absent from the snapshot like any other unlisted server. One cause
-      // line each (the separator when its name cannot round-trip, the gate
-      // otherwise), and counted in failedServers so the WARN's "could not
-      // list N" matches the cause lines (#239). A served listing is unchanged.
-      for (const [uuid, params] of Object.entries(errorGated)) {
-        const separator =
-          params.name && sanitizeName(params.name).includes("__");
-        noteAuditSkip(params.name || uuid, () =>
-          separator ? SEPARATOR_CAUSE : ERROR_GATED_CAUSE,
-        );
-        failedServers.push(params.name || uuid);
-      }
+    }
+    // A server stored with a connection type the gateway no longer opens is
+    // never connected to, so it is a failed one like any unreachable server.
+    const unsupported = Object.values(listing.unsupported);
+    for (const { uuid, name } of unsupported) {
+      noteAuditSkip(name || uuid, () => UNSUPPORTED_TYPE_CAUSE);
+      failedServers.push(name || uuid);
     }
 
     const listingOutcomes = await Promise.allSettled(
@@ -205,7 +197,7 @@ export const createOriginalListToolsHandler = (
         );
         if (!session) {
           reportFailure(
-            `OpenAPI bridge: No session for server ${params.name || mcpServerUuid} (${mcpServerUuid}) during tools/list — pool returned null (ERROR-gated, at cap, or connect failed); server excluded from namespace response`,
+            `OpenAPI bridge: No session for server ${params.name || mcpServerUuid} (${mcpServerUuid}) during tools/list — pool returned null (at cap, or connect failed); server excluded from namespace response`,
           );
           noteAuditSkip(params.name || mcpServerUuid, () => NO_SESSION_CAUSE);
           failedServers.push(params.name || mcpServerUuid);
@@ -379,12 +371,25 @@ export const createOriginalListToolsHandler = (
     }
 
     if (failedServers.length > 0) {
+      // An empty schema would tell readers to discard every operation after
+      // an upgrade that left the namespace's servers on an unsupported type.
+      const refuseEmpty = allTools.length === 0 && unsupported.length > 0;
+      const outcome = refuseEmpty
+        ? "refusing to publish an empty schema"
+        : `returning ${allTools.length} tools`;
       // Same log shape as metamcp-proxy.ts so the Grafana alert rule
       // (`|= "DEGRADED for namespace"`) catches both consumer paths;
       // the "OpenAPI bridge" suffix splits them when investigating.
       logger.error(
-        `tools/list DEGRADED for namespace ${context.namespaceUuid} (OpenAPI bridge): ${failedServers.length}/${allServerEntries.length} backend server(s) failed (${failedServers.join(", ")}); returning ${allTools.length} tools`,
+        `tools/list DEGRADED for namespace ${context.namespaceUuid} (OpenAPI bridge): ${failedServers.length}/${allServerEntries.length + unsupported.length} backend server(s) failed (${failedServers.join(", ")}); ${outcome}`,
       );
+      if (refuseEmpty) {
+        throw new McpError(
+          ErrorCode.InternalError,
+          "No tools could be listed because a mounted server uses an unsupported connection type.",
+          { code: "backend_unavailable", servers: failedServers },
+        );
+      }
     }
 
     return { tools: allTools };

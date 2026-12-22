@@ -8,18 +8,18 @@ import { isMcpErrorShape } from "./session-error";
  * layer.
  *
  * WHY. The text of a transport failure belongs to something that is not the
- * caller's business: a connect error names the address the gateway dialled, a
- * spawn error names the command, and an upstream 401, 403 or 5xx answer carries
- * whatever body the server (or a proxy in front of it) chose to write. The
- * caller gets a fixed sentence and the status class; the raw text stays in the
- * gateway log, which redacts it (`backendErrorForLogging`).
+ * caller's business: a connect error names the address the gateway dialled, and
+ * an upstream 401, 403 or 5xx answer carries whatever body the server (or a
+ * proxy in front of it) chose to write. The caller gets a fixed sentence and
+ * the status class; the raw text stays in the gateway log, which redacts it
+ * (`backendErrorForLogging`).
  *
  * WHAT IS NOT REPLACED. A backend's own answer to the tool call is the
  * caller's to read: a JSON-RPC error (an `McpError`: a validation refusal, a
  * "not found", the SDK's timeout and connection-closed rejections) and an
  * `isError` result both pass through unchanged, because agents read that text
  * to correct their next call. Only the failures below are replaced, and each
- * is matched by the SDK transports' own error shapes (a numeric status plus
+ * is matched by the SDK transport's own error shapes (a numeric status plus
  * the message prefix the SDK writes, or a Node system error code), never by a
  * substring of free text, the same discipline as `backend-auth-rejection.ts`.
  * The gateway's own errors (an unknown tool, an unavailable backend, a typed
@@ -40,8 +40,6 @@ export interface CallerFacingFailure {
 const MAX_CHAIN_DEPTH = 8;
 
 const STREAMABLE_PREFIX = "Streamable HTTP error: ";
-const SSE_ERROR_PREFIX = "SSE error: ";
-const SSE_POST_PATTERN = /^Error POSTing to endpoint \(HTTP (\d{3})\): /;
 
 // Node system error codes that mean "the connection to the backend could not
 // be made or was lost", as undici and the net stack report them.
@@ -78,39 +76,23 @@ function chainOf(error: unknown): Error[] {
 
 /**
  * The HTTP status the SDK transport recorded for a failed request, taken only
- * from the transport's own shapes: a numeric `.code` beside the Streamable
- * prefix or the SSE prefix, or the SSE POST failure's message prefix.
+ * from the transport's own shape: a numeric `.code` beside its message prefix.
  */
 function transportHttpStatus(link: Error): number | undefined {
   const code = (link as { code?: unknown }).code;
-  if (typeof code === "number") {
-    return link.message.startsWith(STREAMABLE_PREFIX) ||
-      link.message.startsWith(SSE_ERROR_PREFIX)
-      ? code
-      : undefined;
-  }
-  if (code === undefined) {
-    const match = SSE_POST_PATTERN.exec(link.message);
-    if (match) return Number(match[1]);
-  }
-  return undefined;
+  return typeof code === "number" && link.message.startsWith(STREAMABLE_PREFIX)
+    ? code
+    : undefined;
 }
 
 function isNetworkFailure(link: Error): boolean {
-  const { code, syscall } = link as { code?: unknown; syscall?: unknown };
+  const { code } = link as { code?: unknown };
   if (typeof code === "string") {
     if (NETWORK_ERRNO.has(code) || code.startsWith("UND_ERR_")) return true;
   }
-  // `spawn <command> ENOENT` and its kin: a STDIO command that cannot start.
-  if (typeof syscall === "string" && syscall.startsWith("spawn")) return true;
   // undici's wrapper, whose own message says nothing but whose cause names
   // the address.
-  if (link.name === "TypeError" && link.message === "fetch failed") return true;
-  // An SSE stream that failed with no HTTP status (a connect or read error).
-  if (link.message.startsWith(SSE_ERROR_PREFIX) && typeof code !== "number") {
-    return true;
-  }
-  return false;
+  return link.name === "TypeError" && link.message === "fetch failed";
 }
 
 function failureText(failureClass: BackendFailureClass): string {

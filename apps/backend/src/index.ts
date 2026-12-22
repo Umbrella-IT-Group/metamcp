@@ -17,7 +17,6 @@ import { convergeM365Envelopes } from "./lib/m365/envelope-converge";
 import { initializeRetiredTools } from "./lib/metamcp/retired-tools";
 import { convergeServerBearerTokens } from "./lib/metamcp/server-bearer-converge";
 import { autoNukeStaleSessions } from "./lib/metamcp/session-auto-nuke";
-import { warnIfStdioServersAllowed } from "./lib/metamcp/stdio-policy";
 import { warnIfGatewayBackendSecretUnset } from "./lib/metamcp/url-guard";
 import { assertVerifiedCallerConfig } from "./lib/metamcp/verified-caller";
 import { logOriginPolicyBootState } from "./lib/origin-policy";
@@ -289,11 +288,6 @@ async function start(): Promise<void> {
   // looks enforced is not.
   warnIfApiKeyIpPolicyDisabled();
 
-  // One boot-time signal when stdio MCP servers have been enabled with
-  // ALLOW_STDIO_SERVERS=true, so a deployment that can start child processes
-  // in this container says so in its boot log (see lib/metamcp/stdio-policy).
-  warnIfStdioServersAllowed();
-
   // One boot-time line for the Origin policy on /metamcp (MCP_ORIGIN_POLICY:
   // off | audit | enforce, default audit), so the posture is legible from the
   // boot log. An unrecognised value is an ERROR line here and runs as audit,
@@ -341,7 +335,6 @@ start().catch((err) => {
 });
 
 // Graceful shutdown: clean up MCP server pools on SIGTERM/SIGINT
-// Prevents orphaned STDIO child processes when backend restarts
 const gracefulShutdown = async (signal: string) => {
   console.log(`${signal} received, cleaning up MCP server pools...`);
   try {

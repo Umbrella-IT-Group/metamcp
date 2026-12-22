@@ -20,12 +20,9 @@ vi.mock("../../db/repositories/index", () => ({
 vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
   oauthSessionsRepository: {},
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    getServerMaxAttempts: vi.fn().mockResolvedValue(3),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-    recordServerCrash: vi.fn(),
-    markSuccess: vi.fn(),
+vi.mock("../config.service", () => ({
+  configService: {
+    getMcpMaxAttempts: vi.fn().mockResolvedValue(3),
   },
 }));
 
@@ -93,7 +90,7 @@ function connectWith(
       fetch: fakeFetch(answer),
     }),
   }));
-  const promise = connectMetaMcpClient(params, undefined, undefined, {
+  const promise = connectMetaMcpClient(params, undefined, {
     createClient: createClient as never,
     onConnectAttemptFailed,
   });

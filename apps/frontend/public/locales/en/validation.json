@@ -12,13 +12,8 @@
     "consecutiveUnderscores": "Server name cannot contain consecutive underscores",
     "alreadyExists": "Server name already exists. Server names must be unique within your scope."
   },
-  "command": {
-    "required": "Command is required for stdio servers",
-    "invalidCommand": "Please enter a valid command"
-  },
   "url": {
-    "required": "URL is required for SSE and Streamable HTTP types",
-    "invalidUrl": "URL must be valid for SSE and Streamable HTTP types"
+    "required": "A valid URL is required"
   },
   "namespaceName": {
     "required": "Namespace name is required",

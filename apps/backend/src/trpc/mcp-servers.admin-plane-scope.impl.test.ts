@@ -18,7 +18,7 @@
  * stand-in database transport (a transaction that records begin, commit and
  * rollback, and an audit table that records the rows it is given).
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { order, deniedRows, auditRows } = vi.hoisted(() => ({
   order: [] as string[],
@@ -104,9 +104,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
 vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
   clearOverrideCache: vi.fn(),
 }));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: { resetServerErrorState: vi.fn(async () => undefined) },
-}));
 vi.mock("../lib/metamcp/inspector-sessions", () => ({
   closeInspectorSessionsForServer: vi.fn(async () => undefined),
 }));
@@ -120,7 +117,6 @@ import {
   ServerNameTakenError,
 } from "../db/repositories/mcp-server-name-rule";
 import { closeInspectorSessionsForServer } from "../lib/metamcp/inspector-sessions";
-import { serverErrorTracker } from "../lib/metamcp/server-error-tracker";
 import { mcpServersImplementations } from "./mcp-servers.impl";
 import { OPERATOR_SERVER_REFUSALS } from "./mcp-servers.impl";
 
@@ -145,8 +141,6 @@ const actorOf = (scope: "sync" | "operator" | null) => ({
 });
 
 const CANARY = {
-  command: "canary-command-3f2a91",
-  envValue: "canary-env-value-c05d17",
   headerValue: "canary-header-value-9a44e2",
   url: "https://canary-user:canary-pass@vendor.internal/canary-path-d1f60b?q=canary-query-47c3aa#canary-fragment-e82b59",
 };
@@ -156,13 +150,9 @@ const row = (overrides: Record<string, unknown> = {}) =>
     name: "vendor",
     description: null,
     type: "STREAMABLE_HTTP",
-    command: CANARY.command,
-    args: ["canary-arg-71be04"],
-    env: { TOKEN: CANARY.envValue },
     url: CANARY.url,
     bearerToken: "enc:v1:canary",
     headers: { Authorization: CANARY.headerValue },
-    error_status: "NONE",
     created_at: new Date("2026-11-01T00:00:00Z"),
     user_id: null,
     ...overrides,
@@ -172,7 +162,7 @@ const createInput = {
   name: "vendor",
   type: "STREAMABLE_HTTP",
   url: CANARY.url,
-  env: { TOKEN: CANARY.envValue },
+  headers: { Authorization: CANARY.headerValue },
 } as never;
 const fullUpdate = {
   uuid: UUID,
@@ -208,8 +198,6 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => vi.unstubAllEnvs());
-
 describe("an operator-scope key and server create", () => {
   it("is refused with its rule, a denied row, and no write", async () => {
     await expect(
@@ -234,13 +222,12 @@ describe("an operator-scope key and server create", () => {
     });
   });
 
-  it("is refused before the stdio and identity-header gates, so the rule is the answer whatever else is wrong", async () => {
+  it("is refused before the server-type and identity-header gates, so the rule is the answer whatever else is wrong", async () => {
     await expect(
       mcpServersImplementations.create(
         {
           name: "x",
           type: "STDIO",
-          command: "/bin/true",
           headers: { "X-Umbrella-User-Id": "x" },
         } as never,
         "owner-1",
@@ -262,11 +249,8 @@ describe("an operator-scope key and server create", () => {
     expect(deniedRows).toHaveLength(0);
     expect(auditRows).toHaveLength(1);
     expect(result.data).toMatchObject({
-      env: { TOKEN: "" },
       headers: { Authorization: "" },
-      command: null,
       url: null,
-      args: [],
     });
     expect(JSON.stringify(result)).not.toContain("canary-");
   });
@@ -280,7 +264,7 @@ describe("an operator-scope key and server create", () => {
 
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({
-      env: { TOKEN: CANARY.envValue },
+      headers: { Authorization: CANARY.headerValue },
       url: CANARY.url,
     });
     expect(deniedRows).toHaveLength(0);
@@ -342,7 +326,10 @@ describe("an operator-scope key and the full update", () => {
     expect(result.success).toBe(true);
     expect(mcpServersRepository.updateReportingChange).toHaveBeenCalledTimes(1);
     expect(deniedRows).toHaveLength(0);
-    expect(result.data).toMatchObject({ env: { TOKEN: "" }, url: null });
+    expect(result.data).toMatchObject({
+      headers: { Authorization: "" },
+      url: null,
+    });
     expect(JSON.stringify(result)).not.toContain("canary-");
   });
 
@@ -355,7 +342,7 @@ describe("an operator-scope key and the full update", () => {
 
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({
-      env: { TOKEN: CANARY.envValue },
+      headers: { Authorization: CANARY.headerValue },
       url: CANARY.url,
     });
   });
@@ -363,23 +350,16 @@ describe("an operator-scope key and the full update", () => {
 
 describe("the metadata-only update", () => {
   it.each(["operator", "sync", null] as const)(
-    "does not recover an error-gated stdio server or close its Inspector sessions for a %s actor",
+    "renames a stdio server and keeps its type and its Inspector sessions, for a %s actor",
     async (scope) => {
-      // Renaming remains available with stdio disabled, but must leave the
-      // error gate intact. Recovery is a separate, explicitly audited act.
-      vi.stubEnv("ALLOW_STDIO_SERVERS", "false");
-      const previous = row({ type: "STDIO", error_status: "ERROR" });
+      const previous = row({ type: "STDIO", url: null });
       vi.mocked(mcpServersRepository.findByUuid).mockResolvedValue(previous);
       vi.mocked(
         mcpServersRepository.updateMetadataReportingChange,
       ).mockResolvedValue({
         kind: "updated",
         previous,
-        server: row({
-          type: "STDIO",
-          error_status: "ERROR",
-          name: "vendor-renamed",
-        }),
+        server: row({ type: "STDIO", url: null, name: "vendor-renamed" }),
       });
 
       const result = await mcpServersImplementations.update(
@@ -391,34 +371,11 @@ describe("the metadata-only update", () => {
       expect(result.success).toBe(true);
       expect(result.data).toMatchObject({
         name: "vendor-renamed",
-        error_status: "ERROR",
+        type: "STDIO",
       });
-      expect(serverErrorTracker.resetServerErrorState).not.toHaveBeenCalled();
       expect(closeInspectorSessionsForServer).not.toHaveBeenCalled();
     },
   );
-
-  it("keeps recovery and Inspector invalidation for a full stdio update", async () => {
-    vi.stubEnv("ALLOW_STDIO_SERVERS", "true");
-    const previous = row({ type: "STDIO", error_status: "ERROR" });
-    vi.mocked(mcpServersRepository.findByUuid).mockResolvedValue(previous);
-    vi.mocked(mcpServersRepository.updateReportingChange).mockResolvedValue({
-      server: previous,
-      previous,
-      destinationOrCredentialChanged: false,
-      ownershipChanged: false,
-    });
-
-    const result = await mcpServersImplementations.update(
-      { uuid: UUID, name: "vendor", type: "STDIO", command: "test-command" },
-      "owner-1",
-      actorOf("sync"),
-    );
-
-    expect(result.success).toBe(true);
-    expect(serverErrorTracker.resetServerErrorState).toHaveBeenCalledWith(UUID);
-    expect(closeInspectorSessionsForServer).toHaveBeenCalledWith(UUID);
-  });
 
   it.each(["operator", "sync"] as const)(
     "reaches only the metadata write for a %s-scope key, and the reply carries names only",
@@ -446,10 +403,8 @@ describe("the metadata-only update", () => {
       });
       expect(result.data).toMatchObject({
         name: "vendor-renamed",
-        env: { TOKEN: "" },
         headers: { Authorization: "" },
         url: null,
-        command: null,
       });
       expect(JSON.stringify(result)).not.toContain("canary-");
     },
@@ -498,7 +453,10 @@ describe("a reply with no actor", () => {
     for (const result of [created, updated]) {
       expect(result.success).toBe(true);
       expect(JSON.stringify(result)).not.toContain("canary-");
-      expect(result.data).toMatchObject({ env: { TOKEN: "" }, url: null });
+      expect(result.data).toMatchObject({
+        headers: { Authorization: "" },
+        url: null,
+      });
     }
   });
 });
@@ -517,17 +475,22 @@ describe("the listings", () => {
     ]);
 
     const names = await mcpServersImplementations.list("owner-1", "names_only");
-    expect(names.data[0]).toMatchObject({ env: { TOKEN: "" }, url: null });
+    expect(names.data[0]).toMatchObject({
+      headers: { Authorization: "" },
+      url: null,
+    });
 
     const full = await mcpServersImplementations.list("owner-1", "full");
-    expect(full.data[0]).toMatchObject({ env: { TOKEN: CANARY.envValue } });
+    expect(full.data[0]).toMatchObject({
+      headers: { Authorization: CANARY.headerValue },
+    });
 
     for (const level of ["full", "names_only"] as const) {
       const all = await mcpServersImplementations.listAll("owner-1", level);
       const foreign = all.data.find(
         (server) => server.user_id === "someone-else",
       );
-      expect(foreign).toMatchObject({ env: {}, headers: {}, url: null });
+      expect(foreign).toMatchObject({ headers: {}, url: null });
     }
   });
 });

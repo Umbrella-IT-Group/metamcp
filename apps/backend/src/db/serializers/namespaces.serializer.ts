@@ -34,10 +34,10 @@ export class NamespacesSerializer {
    * McpServersSerializer.serializeMcpServer — required, no default — because
    * the embedded server objects are the SAME disclosure surface by another
    * route. `namespaces.get` is protectedProcedure, so redacting only the
-   * mcpServers router would have left `env`, `bearerToken`, `headers`,
-   * `command`, `args` and the internal `url` reachable to any member who
-   * asked for the namespace that contains the server, and to an admin-plane
-   * key that asked for the connection it was never to be shown.
+   * mcpServers router would have left `bearerToken`, `headers` and the internal
+   * `url` reachable to any member who asked for the namespace that contains the
+   * server, and to an admin-plane key that asked for the connection it was
+   * never to be shown.
    *
    * The embed is hand-rolled here (rather than delegating to
    * McpServersSerializer) because NamespaceServer adds the per-namespace
@@ -69,7 +69,6 @@ export class NamespacesSerializer {
         // header, so no response echoes it, same posture as
         // McpServersSerializer.
         bearerToken: null,
-        error_status: server.error_status,
         created_at: server.created_at.toISOString(),
         user_id: server.user_id,
         status: server.status,

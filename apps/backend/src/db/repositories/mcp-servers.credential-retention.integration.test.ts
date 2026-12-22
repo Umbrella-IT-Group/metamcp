@@ -437,15 +437,20 @@ describeIfDb(
     });
 
     it("a type change deletes the session", async () => {
+      // The only one left: a row kept from the SSE type becomes supported.
       const seeded = await seed();
+      await db
+        .update(schema.mcpServersTable)
+        .set({ type: "SSE" })
+        .where(eq(schema.mcpServersTable.uuid, seeded.uuid));
       await seedSession(seeded.uuid);
 
       await repo.updateReportingChange({
         uuid: seeded.uuid,
-        type: "SSE",
+        type: "STREAMABLE_HTTP",
       });
 
-      expect((await read(seeded.uuid)).type).toBe("SSE");
+      expect((await read(seeded.uuid)).type).toBe("STREAMABLE_HTTP");
       expect(await sessionRows(seeded.uuid)).toEqual([]);
     });
 

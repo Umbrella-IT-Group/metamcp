@@ -1,6 +1,7 @@
 import {
-  McpServerErrorStatusEnum,
+  isSupportedMcpServerType,
   McpServerStatusEnum,
+  type McpServerType,
   ServerParameters,
 } from "@repo/zod-types";
 import { and, eq } from "drizzle-orm";
@@ -11,28 +12,24 @@ import logger from "@/utils/logger";
 import { db } from "../../db/index";
 import { oauthSessionsRepository } from "../../db/repositories/index";
 import { mcpServersTable, namespaceServerMappingsTable } from "../../db/schema";
-import { getDefaultEnvironment } from "./utils";
 
-// Define IOType for stderr handling
-export type IOType = "overlapped" | "pipe" | "ignore" | "inherit";
-
-/** One server mounted in a namespace, whatever its mount status and error gate. */
+/** One server mounted in a namespace, whatever its mount status and type. */
 export interface NamespaceServerState {
   uuid: string;
   name: string;
   /** namespace_server_mappings.status: ACTIVE or INACTIVE. */
   mountStatus: string;
-  /** mcp_servers.error_status: NONE, or ERROR when the server is error-gated. */
-  errorStatus: string;
+  /** mcp_servers.type: a STDIO or SSE server is mounted but never connected. */
+  type: McpServerType;
 }
 
 /**
- * Every server mounted in the namespace, INCLUDING the error-gated ones
- * `getMcpServers` leaves out, with each one's mount status and error gate.
+ * Every server mounted in the namespace, INCLUDING the ones of an unsupported
+ * type `getMcpServers` leaves out, with each one's mount status and type.
  *
  * tools/call routing uses it only after a miss, to tell a name whose server is
- * mounted but error-gated (a transient "backend unavailable") from a name no
- * mounted server carries ("Unknown tool"); see tool-call-routing.ts.
+ * mounted but not connectable ("backend unavailable") from a name no mounted
+ * server carries ("Unknown tool"); see tool-call-routing.ts.
  *
  * Unlike `getMcpServers`, a database error is NOT caught: it must stay
  * distinguishable from "no such server", so the caller can refuse to call a
@@ -46,7 +43,7 @@ export async function getNamespaceServerStates(
       uuid: mcpServersTable.uuid,
       name: mcpServersTable.name,
       mountStatus: namespaceServerMappingsTable.status,
-      errorStatus: mcpServersTable.error_status,
+      type: mcpServersTable.type,
     })
     .from(mcpServersTable)
     .innerJoin(
@@ -58,86 +55,35 @@ export async function getNamespaceServerStates(
 
 /**
  * The servers one tools/list covers. `routable` is exactly the set
- * `getMcpServers` answers; `errorGated` holds the servers mounted the same way
- * (ACTIVE unless inactive mounts are included) whose error gate is set.
+ * `getMcpServers` answers; `unsupported` holds the servers mounted the same way
+ * (ACTIVE unless inactive mounts are included) whose stored type the gateway no
+ * longer connects.
  */
 export interface NamespaceListingServers {
   routable: Record<string, ServerParameters>;
   /**
-   * Mounted, but mcp_servers.error_status is ERROR. The listing does not
-   * connect to them; it counts them as unreachable, so a namespace whose
-   * only server is gated answers a retryable error rather than an empty
-   * list, and the session is owed a re-notify once the gate is reset.
+   * Mounted, but stored as STDIO or SSE. The listing never connects to them; it
+   * counts them as unreachable, so a namespace whose only server is one of them
+   * answers an error rather than an empty list.
    */
-  errorGated: Record<string, ServerParameters>;
+  unsupported: Record<string, { uuid: string; name: string }>;
 }
 
 /**
  * The tools/list read of what a namespace mounts.
  *
- * WHY NOT `getMcpServers`. It leaves error-gated servers out and answers `{}`
- * on a database error, and the listing read either as "this namespace mounts
- * nothing": a successful empty tools/list, which a client that re-lists on
- * list_changed takes as its new tool set, and every re-notify the session
+ * WHY NOT `getMcpServers`. It leaves the unsupported servers out and answers
+ * `{}` on a database error, and the listing read either as "this namespace
+ * mounts nothing": a successful empty tools/list, which a client that re-lists
+ * on list_changed takes as its new tool set, and every re-notify the session
  * was owed cancelled as if its server had left the namespace. Here the
- * gated servers are kept (apart from the routable ones) and a database error
- * propagates, so the listing can answer a retryable error instead.
+ * unsupported servers are kept (apart from the routable ones) and a database
+ * error propagates, so the listing can answer a retryable error instead.
  */
 export async function getNamespaceListingServers(
   namespaceUuid: string,
   includeInactiveServers: boolean = false,
 ): Promise<NamespaceListingServers> {
-  const listing: NamespaceListingServers = { routable: {}, errorGated: {} };
-  const servers = await readNamespaceServers(
-    namespaceUuid,
-    includeInactiveServers,
-    true,
-  );
-  for (const { params, errorGated } of servers) {
-    (errorGated ? listing.errorGated : listing.routable)[params.uuid] = params;
-  }
-  return listing;
-}
-
-/**
- * The routable servers of a namespace: mounted, ACTIVE unless
- * `includeInactiveServers`, and not error-gated. A database error is logged
- * and answered as `{}`; tools/list reads `getNamespaceListingServers`
- * instead, which does not hide either.
- */
-export async function getMcpServers(
-  namespaceUuid: string,
-  includeInactiveServers: boolean = false,
-): Promise<Record<string, ServerParameters>> {
-  try {
-    const serverDict: Record<string, ServerParameters> = {};
-    const servers = await readNamespaceServers(
-      namespaceUuid,
-      includeInactiveServers,
-      false,
-    );
-    for (const { params } of servers) {
-      serverDict[params.uuid] = params;
-    }
-    return serverDict;
-  } catch (error) {
-    logger.error(
-      "Error fetching active MCP servers from database:",
-      describeDbError(error),
-    );
-    return {};
-  }
-}
-
-/**
- * One query for both reads above, and the parameters built from each row.
- * Throws on a database error; each caller decides what that means.
- */
-async function readNamespaceServers(
-  namespaceUuid: string,
-  includeInactiveServers: boolean,
-  includeErrorGated: boolean,
-): Promise<Array<{ params: ServerParameters; errorGated: boolean }>> {
   // Build the where conditions based on includeInactiveServers flag
   const whereConditions = [
     eq(namespaceServerMappingsTable.namespace_uuid, namespaceUuid),
@@ -150,14 +96,6 @@ async function readNamespaceServers(
     );
   }
 
-  // Exclude servers with ERROR status (these are crashed servers), unless
-  // the caller keeps them apart itself (getNamespaceListingServers).
-  if (!includeErrorGated) {
-    whereConditions.push(
-      eq(mcpServersTable.error_status, McpServerErrorStatusEnum.enum.NONE),
-    );
-  }
-
   // Fetch MCP servers for the specific namespace using a join query
   const servers = await db
     .select({
@@ -165,15 +103,11 @@ async function readNamespaceServers(
       name: mcpServersTable.name,
       description: mcpServersTable.description,
       type: mcpServersTable.type,
-      command: mcpServersTable.command,
-      args: mcpServersTable.args,
-      env: mcpServersTable.env,
       url: mcpServersTable.url,
       created_at: mcpServersTable.created_at,
       bearerToken: mcpServersTable.bearerToken,
       headers: mcpServersTable.headers,
       status: namespaceServerMappingsTable.status,
-      error_status: mcpServersTable.error_status,
     })
     .from(mcpServersTable)
     .innerJoin(
@@ -182,8 +116,22 @@ async function readNamespaceServers(
     )
     .where(and(...whereConditions));
 
-  const result: Array<{ params: ServerParameters; errorGated: boolean }> = [];
+  const listing: NamespaceListingServers = { routable: {}, unsupported: {} };
   for (const server of servers) {
+    if (!isSupportedMcpServerType(server.type)) {
+      listing.unsupported[server.uuid] = {
+        uuid: server.uuid,
+        name: server.name,
+      };
+      continue;
+    }
+    if (!server.url) {
+      logger.warn(
+        `MCP server ${server.name} (${server.uuid}) is missing url field, skipping`,
+      );
+      continue;
+    }
+
     // Fetch OAuth tokens from OAuth sessions table
     const oauthSession = await oauthSessionsRepository.findByMcpServerUuid(
       server.uuid,
@@ -200,50 +148,41 @@ async function readNamespaceServers(
       };
     }
 
-    const params: ServerParameters = {
+    listing.routable[server.uuid] = {
       uuid: server.uuid,
       name: server.name,
       description: server.description || "",
-      type: server.type || "STDIO",
-      command: server.command,
-      args: server.args || [],
-      env: server.env || {},
+      type: server.type,
       url: server.url,
       headers: server.headers || {},
       created_at: server.created_at?.toISOString() || new Date().toISOString(),
       status: server.status.toLowerCase(),
-      error_status: server.error_status?.toLowerCase(),
-      stderr: "inherit" as IOType,
       oauth_tokens: oauthTokens,
       bearerToken: server.bearerToken,
     };
-
-    // Process based on server type
-    if (params.type === "STDIO") {
-      if ("args" in params && !params.args) {
-        params.args = undefined;
-      }
-
-      params.env = {
-        ...getDefaultEnvironment(),
-        ...(params.env || {}),
-      };
-    } else if (params.type === "SSE" || params.type === "STREAMABLE_HTTP") {
-      // For SSE or STREAMABLE_HTTP servers, ensure url is present
-      if (!params.url) {
-        logger.warn(
-          `${params.type} server ${params.uuid} is missing url field, skipping`,
-        );
-        continue;
-      }
-    }
-
-    result.push({
-      params,
-      // error_status is NOT NULL, so this split matches the query filter
-      // getMcpServers applies (`error_status = 'NONE'`) row for row.
-      errorGated: server.error_status !== McpServerErrorStatusEnum.enum.NONE,
-    });
   }
-  return result;
+  return listing;
+}
+
+/**
+ * The routable servers of a namespace: mounted, ACTIVE unless
+ * `includeInactiveServers`, and of the supported type. A database error is
+ * logged and answered as `{}`; tools/list reads `getNamespaceListingServers`
+ * instead, which does not hide either.
+ */
+export async function getMcpServers(
+  namespaceUuid: string,
+  includeInactiveServers: boolean = false,
+): Promise<Record<string, ServerParameters>> {
+  try {
+    return (
+      await getNamespaceListingServers(namespaceUuid, includeInactiveServers)
+    ).routable;
+  } catch (error) {
+    logger.error(
+      "Error fetching active MCP servers from database:",
+      describeDbError(error),
+    );
+    return {};
+  }
 }

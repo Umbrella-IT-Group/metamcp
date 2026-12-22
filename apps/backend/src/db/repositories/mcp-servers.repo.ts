@@ -1,15 +1,12 @@
 import {
   DatabaseMcpServer,
   McpServerCreateInput,
-  McpServerErrorStatusEnum,
   McpServerUpdateInput,
 } from "@repo/zod-types";
 import {
   and,
-  asc,
   desc,
   eq,
-  inArray,
   isNotNull,
   isNull,
   like,
@@ -18,7 +15,6 @@ import {
   sql,
 } from "drizzle-orm";
 import { DatabaseError } from "pg";
-import { z } from "zod";
 
 import { ClientSafeError } from "@/lib/client-safe-error";
 import { describeDbError } from "@/lib/db-error-summary";
@@ -45,9 +41,23 @@ import {
   ServerNotOwnedError,
 } from "./ownership-invariant";
 
+// What a server row is read as: every column but the ones schema.ts marks as no
+// longer read.
+const serverColumns = () => ({
+  uuid: mcpServersTable.uuid,
+  name: mcpServersTable.name,
+  description: mcpServersTable.description,
+  type: mcpServersTable.type,
+  url: mcpServersTable.url,
+  created_at: mcpServersTable.created_at,
+  bearerToken: mcpServersTable.bearerToken,
+  headers: mcpServersTable.headers,
+  user_id: mcpServersTable.user_id,
+});
+
 // Encrypt a bearer token at the CREATE boundary. A
 // non-empty value is stored as an `enc:v1:` envelope; empty/undefined is left
-// as-is (STDIO servers and credential-less HTTP servers carry no bearer). This
+// as-is (a credential-less server carries no bearer). This
 // is the single write choke for both the endpoint auto-mint and the admin
 // create paths, so neither caller changes. Throws (fail-closed) when no KEK is
 // configured, see encryptServerBearerToken.
@@ -190,7 +200,7 @@ export class McpServersRepository {
         const [createdServer] = await tx
           .insert(mcpServersTable)
           .values(withEncryptedBearerToken(input))
-          .returning();
+          .returning(serverColumns());
 
         return createdServer;
       });
@@ -203,7 +213,7 @@ export class McpServersRepository {
 
   async findAll(): Promise<DatabaseMcpServer[]> {
     return await db
-      .select()
+      .select(serverColumns())
       .from(mcpServersTable)
       .orderBy(desc(mcpServersTable.created_at));
   }
@@ -211,7 +221,7 @@ export class McpServersRepository {
   // Find servers accessible to a specific user (public + user's own servers)
   async findAllAccessibleToUser(userId: string): Promise<DatabaseMcpServer[]> {
     return await db
-      .select()
+      .select(serverColumns())
       .from(mcpServersTable)
       .where(
         or(
@@ -225,7 +235,7 @@ export class McpServersRepository {
   // Find only public servers (no user ownership)
   async findPublicServers(): Promise<DatabaseMcpServer[]> {
     return await db
-      .select()
+      .select(serverColumns())
       .from(mcpServersTable)
       .where(isNull(mcpServersTable.user_id))
       .orderBy(desc(mcpServersTable.created_at));
@@ -234,7 +244,7 @@ export class McpServersRepository {
   // Find servers owned by a specific user
   async findByUserId(userId: string): Promise<DatabaseMcpServer[]> {
     return await db
-      .select()
+      .select(serverColumns())
       .from(mcpServersTable)
       .where(eq(mcpServersTable.user_id, userId))
       .orderBy(desc(mcpServersTable.created_at));
@@ -242,7 +252,7 @@ export class McpServersRepository {
 
   async findByUuid(uuid: string): Promise<DatabaseMcpServer | undefined> {
     const [server] = await db
-      .select()
+      .select(serverColumns())
       .from(mcpServersTable)
       .where(eq(mcpServersTable.uuid, uuid))
       .limit(1);
@@ -252,7 +262,7 @@ export class McpServersRepository {
 
   async findByName(name: string): Promise<DatabaseMcpServer | undefined> {
     const [server] = await db
-      .select()
+      .select(serverColumns())
       .from(mcpServersTable)
       .where(eq(mcpServersTable.name, name))
       .limit(1);
@@ -266,7 +276,7 @@ export class McpServersRepository {
     userId: string | null,
   ): Promise<DatabaseMcpServer | undefined> {
     const [server] = await db
-      .select()
+      .select(serverColumns())
       .from(mcpServersTable)
       .where(
         and(
@@ -285,7 +295,7 @@ export class McpServersRepository {
     const [deletedServer] = await db
       .delete(mcpServersTable)
       .where(eq(mcpServersTable.uuid, uuid))
-      .returning();
+      .returning(serverColumns());
 
     return deletedServer;
   }
@@ -307,7 +317,7 @@ export class McpServersRepository {
   ): Promise<DatabaseMcpServer | undefined> {
     return await db.transaction(async (tx) => {
       const [current] = await tx
-        .select()
+        .select(serverColumns())
         .from(mcpServersTable)
         .where(eq(mcpServersTable.uuid, uuid))
         .for("update");
@@ -318,7 +328,7 @@ export class McpServersRepository {
       const [deleted] = await tx
         .delete(mcpServersTable)
         .where(eq(mcpServersTable.uuid, uuid))
-        .returning();
+        .returning(serverColumns());
       return deleted;
     });
   }
@@ -412,7 +422,7 @@ export class McpServersRepository {
             : undefined);
         if (lockedName !== undefined) await lockMcpServerName(tx, lockedName);
         const [current] = await tx
-          .select()
+          .select(serverColumns())
           .from(mcpServersTable)
           .where(eq(mcpServersTable.uuid, uuid))
           .for("update");
@@ -461,7 +471,7 @@ export class McpServersRepository {
           .update(mcpServersTable)
           .set(planned)
           .where(eq(mcpServersTable.uuid, uuid))
-          .returning();
+          .returning(serverColumns());
         if (!updatedServer) return undefined;
 
         // Stored upstream OAuth tokens belong to the destination they were
@@ -506,9 +516,8 @@ export class McpServersRepository {
   /**
    * Rename a server and/or change its description, and nothing else: the
    * write behind the metadata-only variant of `mcpServers.update`. The SET
-   * holds only the fields given, so no connection field (type, URL, command,
-   * arguments, environment, bearer token, headers, owner) can change here and
-   * none is read from the request.
+   * holds only the fields given, so no connection field (type, URL, bearer
+   * token, headers, owner) can change here and none is read from the request.
    *
    * The row is locked (FOR UPDATE) first and the owner rule is judged on the
    * locked row, in the same transaction as the write (a savepoint of the
@@ -541,7 +550,7 @@ export class McpServersRepository {
       return await (executor ?? db).transaction(async (tx) => {
         if (input.name !== undefined) await lockMcpServerName(tx, input.name);
         const [current] = await tx
-          .select()
+          .select(serverColumns())
           .from(mcpServersTable)
           .where(eq(mcpServersTable.uuid, input.uuid))
           .for("update");
@@ -565,7 +574,7 @@ export class McpServersRepository {
               : {}),
           })
           .where(eq(mcpServersTable.uuid, input.uuid))
-          .returning();
+          .returning(serverColumns());
         if (!server) return { kind: "not_found" as const };
         return { kind: "updated" as const, server, previous: current };
       });
@@ -582,7 +591,7 @@ export class McpServersRepository {
       return await db
         .insert(mcpServersTable)
         .values(servers.map(withEncryptedBearerToken))
-        .returning();
+        .returning(serverColumns());
     } catch (error: unknown) {
       rethrowKekMissing(error, "bulk create");
       // For bulk operations, we don't have a specific server name to report
@@ -626,91 +635,6 @@ export class McpServersRepository {
         "Failed to bulk create MCP servers. Please check your input and try again.",
       );
     }
-  }
-
-  async updateServerErrorStatus(input: {
-    serverUuid: string;
-    errorStatus: z.infer<typeof McpServerErrorStatusEnum>;
-  }) {
-    const [updatedServer] = await db
-      .update(mcpServersTable)
-      .set({
-        error_status: input.errorStatus,
-      })
-      .where(eq(mcpServersTable.uuid, input.serverUuid))
-      .returning();
-
-    return updatedServer;
-  }
-
-  /**
-   * Clear the ERROR status of one server, or of every server in ERROR, inside
-   * the caller's transaction: the write `mcpServers.resetErrors` and the REST
-   * reset route share (lib/metamcp/reset-server-errors), so the status change
-   * and its audit row commit or roll back together. The rows are read FOR
-   * UPDATE first, in uuid order, so two concurrent resets queue on the same
-   * row instead of locking a set in different orders. With `serverUuid` an
-   * unknown uuid is `not_found`, and a server that is not in ERROR is left
-   * alone (an empty `reset`). Returns the servers changed, by name, in a
-   * stable order; failures propagate.
-   */
-  async clearErrorStatus(
-    tx: DbTransaction,
-    selection: { serverUuid?: string },
-  ): Promise<
-    | { status: "not_found" }
-    | { status: "ok"; reset: Array<{ uuid: string; name: string }> }
-  > {
-    const ERROR = McpServerErrorStatusEnum.enum.ERROR;
-    const locked = await tx
-      .select({
-        uuid: mcpServersTable.uuid,
-        error_status: mcpServersTable.error_status,
-      })
-      .from(mcpServersTable)
-      .where(
-        selection.serverUuid !== undefined
-          ? eq(mcpServersTable.uuid, selection.serverUuid)
-          : eq(mcpServersTable.error_status, ERROR),
-      )
-      .orderBy(asc(mcpServersTable.uuid))
-      .for("update");
-    if (selection.serverUuid !== undefined && locked.length === 0) {
-      return { status: "not_found" };
-    }
-    // Judged on the rows as locked: a row another writer moved out of ERROR
-    // while this waited is left alone.
-    const inError = locked
-      .filter((row) => row.error_status === ERROR)
-      .map((row) => row.uuid);
-    if (inError.length === 0) return { status: "ok", reset: [] };
-    const reset = await tx
-      .update(mcpServersTable)
-      .set({ error_status: McpServerErrorStatusEnum.enum.NONE })
-      .where(inArray(mcpServersTable.uuid, inError))
-      .returning({ uuid: mcpServersTable.uuid, name: mcpServersTable.name });
-    reset.sort(
-      (a, b) => a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid),
-    );
-    return { status: "ok", reset };
-  }
-
-  /**
-   * Reset error_status to NONE for all servers that are currently in ERROR state.
-   * Used on startup to give servers a fresh chance.
-   */
-  async resetAllErrorStatuses(): Promise<number> {
-    const updated = await db
-      .update(mcpServersTable)
-      .set({
-        error_status: McpServerErrorStatusEnum.enum.NONE,
-      })
-      .where(
-        eq(mcpServersTable.error_status, McpServerErrorStatusEnum.enum.ERROR),
-      )
-      .returning();
-
-    return updated.length;
   }
 
   // ===== Bearer-token converge =====

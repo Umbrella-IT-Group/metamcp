@@ -41,16 +41,6 @@ vi.mock("../config.service", () => ({
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("./server-error-tracker", () => ({
-  serverErrorTracker: {
-    recordServerCrash: vi.fn(),
-    resetServerAttempts: vi.fn(),
-    markSuccess: vi.fn(),
-    getServerAttempts: vi.fn().mockReturnValue(0),
-    isServerInErrorState: vi.fn().mockResolvedValue(false),
-    resetServerErrorState: vi.fn(),
-  },
-}));
 
 import { McpServerPool } from "./mcp-server-pool";
 

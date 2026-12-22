@@ -39,14 +39,6 @@ vi.mock("../db/repositories/endpoints.repo", () => ({
 vi.mock("./public-metamcp/openapi", async () => ({
   openApiRouter: (await import("express")).Router(),
 }));
-// The real admin router carries a router-level JSON parser, which sees every
-// path that reaches it. The stub keeps that, so the ordering is pinned.
-vi.mock("./public-metamcp/admin", async () => {
-  const express = (await import("express")).default;
-  const router = express.Router();
-  router.use(express.json());
-  return { default: router };
-});
 vi.mock("./public-metamcp/streamable-http", async () => ({
   default: (await import("express")).Router(),
 }));

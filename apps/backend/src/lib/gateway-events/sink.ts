@@ -14,11 +14,11 @@ import {
  * THE SAFETY PROPERTY, and it outranks everything else in this file: a history
  * write must NEVER block, delay, or fail the thing it describes. The single
  * caller is `lib/metamcp/log-store.record()`, which runs on the connect path,
- * the transport error handler, the client-session open, and every backend
- * stderr line. A throw escaping `recordGatewayEvent()` would not lose a log
- * line — it would take down a reconnect handler, or a session initialiser, or
- * the gateway itself. So this returns `void`, never a promise a caller can
- * await into a hot path, and swallows every failure at every layer:
+ * the transport error handler and the client-session open. A throw escaping
+ * `recordGatewayEvent()` would not lose a log line — it would take down a
+ * reconnect handler, or a session initialiser, or the gateway itself. So this
+ * returns `void`, never a promise a caller can await into a hot path, and
+ * swallows every failure at every layer:
  *
  *   1. building the row is inside the try — a malformed entry must not throw
  *      at the call site;

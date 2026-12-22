@@ -173,8 +173,8 @@ export const createConfigRouter = (implementations: {
     //
     // The MCP RUNTIME is unaffected: the backend never goes through tRPC for
     // these. `metamcp-proxy.ts`, `mcp-server-pool.ts`, `metamcp-server-pool.ts`,
-    // `server-error-tracker.ts`, `session-lifetime-manager.ts` and the OpenAPI
-    // handlers all call `configService.*` directly.
+    // `session-lifetime-manager.ts` and the OpenAPI handlers all call
+    // `configService.*` directly.
     getMcpResetTimeoutOnProgress: protectedProcedure.query(async () => {
       return await implementations.getMcpResetTimeoutOnProgress();
     }),

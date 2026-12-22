@@ -422,22 +422,22 @@ describe("allowlist policy: nothing is routed without an ACTIVE row", () => {
 });
 
 describe("a mounted server that cannot be used is never reported as an unknown tool", () => {
-  it("an error-gated server answers backend unavailable (error_gated)", async () => {
-    // getMcpServers leaves an error-gated server out of the routable set.
+  it("a server of an unsupported type answers backend unavailable (unsupported_connection_type)", async () => {
+    // getMcpServers leaves a STDIO or SSE server out of the routable set.
     mount("alpha", "beta");
     serverStatesMock.mockResolvedValue([
       {
         uuid: SERVERS.gamma.uuid,
         name: "gamma",
         mountStatus: "ACTIVE",
-        errorStatus: "ERROR",
+        type: "STDIO",
       },
     ]);
 
     const error = await rejectionOf(call(await connectConsumer()));
 
     expect(error.message).toBe(
-      `MCP error -32603: ${unavailableText("error_gated")}`,
+      `MCP error -32603: ${unavailableText("unsupported_connection_type")}`,
     );
     expect(getSessionMock).not.toHaveBeenCalled();
   });
@@ -449,7 +449,7 @@ describe("a mounted server that cannot be used is never reported as an unknown t
         uuid: SERVERS.gamma.uuid,
         name: "gamma",
         mountStatus: "INACTIVE",
-        errorStatus: "NONE",
+        type: "STREAMABLE_HTTP",
       },
     ]);
 
@@ -458,7 +458,7 @@ describe("a mounted server that cannot be used is never reported as an unknown t
     expect(error.message).toBe(`MCP error -32603: Unknown tool: ${TOOL}`);
   });
 
-  it("an error-gated server the filter did not judge stays an unknown tool", async () => {
+  it("an unsupported server the filter did not judge stays an unknown tool", async () => {
     mount("alpha", "beta");
     filterState.allowed = ["server-other"];
     serverStatesMock.mockResolvedValue([
@@ -466,7 +466,7 @@ describe("a mounted server that cannot be used is never reported as an unknown t
         uuid: SERVERS.gamma.uuid,
         name: "gamma",
         mountStatus: "ACTIVE",
-        errorStatus: "ERROR",
+        type: "STDIO",
       },
     ]);
 
@@ -477,14 +477,14 @@ describe("a mounted server that cannot be used is never reported as an unknown t
 
   it("a routable server the first read missed answers backend unavailable (routing_lookup_failed)", async () => {
     // getMcpServers answers an empty set on a database error rather than
-    // throwing; the second read finds the server mounted, ACTIVE, not gated.
+    // throwing; the second read finds the server mounted, ACTIVE, supported.
     vi.mocked(getMcpServers).mockResolvedValue({});
     serverStatesMock.mockResolvedValue([
       {
         uuid: SERVERS.gamma.uuid,
         name: "gamma",
         mountStatus: "ACTIVE",
-        errorStatus: "NONE",
+        type: "STREAMABLE_HTTP",
       },
     ]);
 
@@ -542,7 +542,7 @@ describe("same-named mounted servers: every possible owner must be accounted for
         uuid,
         name: "gamma",
         mountStatus: "ACTIVE",
-        errorStatus: "NONE",
+        type: "STREAMABLE_HTTP",
       })),
     );
 
@@ -598,11 +598,11 @@ describe("same-named mounted servers: every possible owner must be accounted for
   });
 
   it.each([
-    ["ERROR", "error_gated"],
-    ["NONE", "routing_lookup_failed"],
+    ["SSE", "unsupported_connection_type"],
+    ["STREAMABLE_HTTP", "routing_lookup_failed"],
   ])(
     "checks an omitted peer (%s) after the reachable owner lists without the tool",
-    async (errorStatus, reason) => {
+    async (type, reason) => {
       mount("gamma");
       const first = fakeBackend({ tools: ["inspect_user"] });
       getSessionMock.mockResolvedValue(first.session);
@@ -611,13 +611,13 @@ describe("same-named mounted servers: every possible owner must be accounted for
           uuid: SERVERS.gamma.uuid,
           name: "gamma",
           mountStatus: "ACTIVE",
-          errorStatus: "NONE",
+          type: "STREAMABLE_HTTP",
         },
         {
           uuid: peerUuid,
           name: "gamma",
           mountStatus: "ACTIVE",
-          errorStatus,
+          type,
         },
       ]);
 

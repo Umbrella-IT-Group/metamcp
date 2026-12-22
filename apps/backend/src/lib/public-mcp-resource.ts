@@ -37,9 +37,8 @@ export const PUBLIC_MCP_MOUNT = "/metamcp";
  * The transports a public endpoint is served on, and therefore the only final
  * segments a protected resource can have: `/:endpoint_name/mcp`
  * (Streamable HTTP) and `/:endpoint_name/api` (the base address of the OpenAPI
- * bridge). `/api/<tool>` and `/admin/*` are deliberately absent:
- * they are follow-on calls under one of these resources, or not OAuth
- * resources at all, and they keep the unscoped challenge they had before.
+ * bridge). `/api/<tool>` is deliberately absent: it is a follow-on call under
+ * one of these resources, and it keeps the unscoped challenge it had before.
  */
 export const PUBLIC_MCP_TRANSPORTS = ["mcp", "api"] as const;
 

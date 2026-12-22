@@ -2,10 +2,9 @@
  * `mcpServers.update` and `.delete` close the Inspector sessions opened from
  * the row they change, through the real session registry:
  *   - an update closes them when it changed where the gateway connects or
- *     what it presents there, when the row is a stdio row (its command, args
- *     and env are not in that report), or when the locked write changed the
- *     row's owner; a re-save that changed none of this (the sync's routine
- *     one) leaves them open;
+ *     what it presents there, or when the locked write changed the row's
+ *     owner; a re-save that changed none of this (the sync's routine one)
+ *     leaves them open;
  *   - a delete closes the deleted row's sessions;
  *   - a refused, missing, denied, failed or rolled-back mutation closes
  *     nothing and leaves a connection that is still opening alone;
@@ -74,9 +73,6 @@ vi.mock("../lib/metamcp/metamcp-server-pool", () => ({
 vi.mock("../lib/metamcp/metamcp-middleware/tool-overrides.functional", () => ({
   clearOverrideCache: vi.fn(),
 }));
-vi.mock("../lib/metamcp/server-error-tracker", () => ({
-  serverErrorTracker: { resetServerErrorState: vi.fn(async () => undefined) },
-}));
 vi.mock("../lib/metamcp/utils", () => ({
   convertDbServerToParams: vi.fn(async () => undefined),
 }));
@@ -122,13 +118,9 @@ const row = (overrides: Record<string, unknown> = {}) =>
     name: "vendor",
     description: null,
     type: "STREAMABLE_HTTP",
-    command: null,
-    args: [],
-    env: {},
     url: "http://mcp-vendor:3000/mcp",
     bearerToken: "enc:v1:stored",
     headers: {},
-    error_status: "NONE",
     created_at: new Date("2026-11-01T00:00:00Z"),
     user_id: null,
     ...overrides,
@@ -190,7 +182,6 @@ const stillOpen = (sessionId: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.unstubAllEnvs();
   order.length = 0;
   audit.fail = false;
   vi.mocked(mcpServersRepository.findByUuid).mockResolvedValue(row());
@@ -198,7 +189,6 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const sessionId of boundIds.splice(0)) forgetInspectorSession(sessionId);
-  vi.unstubAllEnvs();
 });
 
 describe("mcpServers.update closes the row's Inspector sessions", () => {
@@ -236,32 +226,6 @@ describe("mcpServers.update closes the row's Inspector sessions", () => {
     expect(result.success).toBe(true);
     expect(mine.close).not.toHaveBeenCalled();
     expect(stillOpen(mine.sessionId)).toBe(true);
-  });
-
-  it("when a stdio row is updated, whatever the report says", async () => {
-    vi.stubEnv("ALLOW_STDIO_SERVERS", "true");
-    const stdioRow = row({
-      type: "STDIO",
-      url: null,
-      bearerToken: null,
-      command: "npx",
-      args: ["vendor-mcp"],
-    });
-    vi.mocked(mcpServersRepository.findByUuid).mockResolvedValue(stdioRow);
-    const mine = openSession(UUID);
-    vi.mocked(mcpServersRepository.updateReportingChange).mockResolvedValue(
-      reported(stdioRow),
-    );
-
-    const result = await update({
-      type: "STDIO",
-      url: undefined,
-      command: "npx",
-      args: ["vendor-mcp", "--verbose"],
-    });
-
-    expect(result.success).toBe(true);
-    expect(mine.close).toHaveBeenCalledTimes(1);
   });
 
   it("when the locked write changed the owner, even though the earlier read shows the final owner", async () => {
