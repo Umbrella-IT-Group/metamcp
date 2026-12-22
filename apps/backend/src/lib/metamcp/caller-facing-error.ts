@@ -1,6 +1,7 @@
-import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { classifyBackendAuthRejection } from "./backend-auth-rejection";
+import { gatewayTimeoutHint } from "./metamcp-middleware/timeout-hint.functional";
 import { isMcpErrorShape } from "./session-error";
 
 /**
@@ -16,14 +17,22 @@ import { isMcpErrorShape } from "./session-error";
  *
  * WHAT IS NOT REPLACED. A backend's own answer to the tool call is the
  * caller's to read: a JSON-RPC error (an `McpError`: a validation refusal, a
- * "not found", the SDK's timeout and connection-closed rejections) and an
- * `isError` result both pass through unchanged, because agents read that text
- * to correct their next call. Only the failures below are replaced, and each
- * is matched by the SDK transport's own error shapes (a numeric status plus
- * the message prefix the SDK writes, or a Node system error code), never by a
- * substring of free text, the same discipline as `backend-auth-rejection.ts`.
- * The gateway's own errors (an unknown tool, an unavailable backend, a typed
+ * "not found", the SDK's timeout rejections) and an `isError` result both pass
+ * through unchanged, because agents read that text to correct their next call.
+ * The SDK's connection-closed rejection of a sent call only gains a sentence
+ * (below). Only the failures below are replaced, and each is matched by the
+ * SDK transport's own error shapes (a numeric status plus the message prefix
+ * the SDK writes, or a Node system error code), never by a substring of free
+ * text, the same discipline as `backend-auth-rejection.ts`. The gateway's own
+ * errors (an unknown tool, an unavailable backend, a typed
  * enrollment refusal) are not transport failures and pass through too.
+ *
+ * AFTER A tools/call WAS SENT. A lost connection or a 5xx answer does not say
+ * whether the tool ran, so the text says the outcome is unknown, in the words
+ * of the timeout answer: "could not be reached" reads as "nothing happened",
+ * and an agent then repeats a write. Only an error noted at the send
+ * (`noteToolCallSendFailure`) says so, because a failed listing or reconnect
+ * never sent a call, and neither did a refused connection or an unknown name.
  *
  * PURE and DB-free, so the audit middleware's static graph stays so.
  */
@@ -55,6 +64,30 @@ const NETWORK_ERRNO = new Set([
   "EPIPE",
   "EADDRNOTAVAIL",
 ]);
+
+// The failures thrown by the send of a tools/call itself. Held by identity, so
+// the error stays as it was for the replay check, the audit and the logs.
+const toolCallSendFailures = new WeakSet<object>();
+
+/** Record that `error` came out of sending a tools/call to a backend. */
+export function noteToolCallSendFailure(error: unknown): void {
+  if (error instanceof Error) toolCallSendFailures.add(error);
+}
+
+// A certificate is checked during the handshake, before any request is sent.
+const CERTIFICATE_ERRNO =
+  /^(ERR_TLS_CERT_|CERT_|SELF_SIGNED_CERT|DEPTH_ZERO_SELF_SIGNED|UNABLE_TO_)/;
+
+/** The failure shows that no request reached the backend. */
+function failedBeforeSending(link: Error): boolean {
+  const { code, syscall } = link as { code?: unknown; syscall?: unknown };
+  // Node names the step that failed: the name lookup or the connect.
+  if (syscall === "connect" || syscall === "getaddrinfo") return true;
+  return (
+    typeof code === "string" &&
+    (code === "UND_ERR_CONNECT_TIMEOUT" || CERTIFICATE_ERRNO.test(code))
+  );
+}
 
 /** Every error of a `.cause` chain, following an AggregateError's members. */
 function chainOf(error: unknown): Error[] {
@@ -95,15 +128,21 @@ function isNetworkFailure(link: Error): boolean {
   return link.name === "TypeError" && link.message === "fetch failed";
 }
 
-function failureText(failureClass: BackendFailureClass): string {
+function failureText(
+  failureClass: BackendFailureClass,
+  mayHaveRun: boolean,
+): string {
+  const outcome = mayHaveRun ? ` ${gatewayTimeoutHint()}` : "";
   switch (failureClass) {
     case "401":
     case "403":
       return `The backend refused the request (HTTP ${failureClass}). Details are in the gateway log.`;
     case "5xx":
-      return "The backend failed the request (HTTP 5xx). Details are in the gateway log.";
+      return `The backend failed the request (HTTP 5xx).${outcome} Details are in the gateway log.`;
     case "transport":
-      return "The backend could not be reached, or the connection to it failed. Details are in the gateway log.";
+      return mayHaveRun
+        ? `The connection to the backend failed during the call.${outcome} Details are in the gateway log.`
+        : "The backend could not be reached, or the connection to it failed. Details are in the gateway log.";
   }
 }
 
@@ -120,9 +159,13 @@ export function classifyBackendFailureForCaller(
   // an unavailable backend carries fixed text and its own code.
   if (isMcpErrorShape(error)) return undefined;
 
-  const make = (failureClass: BackendFailureClass): CallerFacingFailure => ({
+  const sent = toolCallSendFailures.has(error);
+  const make = (
+    failureClass: BackendFailureClass,
+    mayHaveRun = false,
+  ): CallerFacingFailure => ({
     failureClass,
-    message: failureText(failureClass),
+    message: failureText(failureClass, mayHaveRun),
   });
 
   const refusal = classifyBackendAuthRejection(error);
@@ -132,16 +175,42 @@ export function classifyBackendFailureForCaller(
   for (const link of links) {
     const status = transportHttpStatus(link);
     if (status !== undefined && status >= 500 && status <= 599) {
-      return make("5xx");
+      return make("5xx", sent);
     }
   }
-  if (links.some(isNetworkFailure)) return make("transport");
+  if (links.some(isNetworkFailure)) {
+    return make("transport", sent && !links.some(failedBeforeSending));
+  }
   return undefined;
+}
+
+const CLOSED_MESSAGE = /^(?:MCP error -32000: )?Connection closed$/;
+
+/**
+ * The SDK's rejection of a sent tools/call whose connection closed while it
+ * waited (a cut answer stream): the same code, `data` and first sentence, with
+ * the unknown outcome added. Undefined for anything else.
+ */
+function closedUnderCall(error: unknown): McpError | undefined {
+  if (!(error instanceof Error) || !toolCallSendFailures.has(error)) {
+    return undefined;
+  }
+  const { code, data } = error as { code?: unknown; data?: unknown };
+  if (code !== ErrorCode.ConnectionClosed) return undefined;
+  if (!CLOSED_MESSAGE.test(error.message)) return undefined;
+  return new McpError(
+    ErrorCode.ConnectionClosed,
+    `Connection closed. ${gatewayTimeoutHint()}`,
+    data,
+  );
 }
 
 /** The fixed caller text for `error`, or undefined when it passes unchanged. */
 export function callerFacingBackendMessage(error: unknown): string | undefined {
-  return classifyBackendFailureForCaller(error)?.message;
+  return (
+    closedUnderCall(error)?.message ??
+    classifyBackendFailureForCaller(error)?.message
+  );
 }
 
 /**
@@ -169,6 +238,8 @@ export class CallerFacingBackendError extends Error {
  * every other failure keeps its answer.
  */
 export function toCallerFacingError(error: unknown): unknown {
+  const closed = closedUnderCall(error);
+  if (closed) return closed;
   const failure = classifyBackendFailureForCaller(error);
   return failure ? new CallerFacingBackendError(failure) : error;
 }

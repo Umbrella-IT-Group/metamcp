@@ -27,6 +27,7 @@ import {
   classifyBackendAuthRejection,
 } from "../../../lib/metamcp/backend-auth-rejection";
 import { CallerContext } from "../../../lib/metamcp/caller-context";
+import { noteToolCallSendFailure } from "../../../lib/metamcp/caller-facing-error";
 import {
   getMcpServers,
   getNamespaceListingServers,
@@ -578,6 +579,7 @@ export const createOriginalCallToolHandler = (): CallToolHandler => {
         );
       } catch (error) {
         if (cancelOn) cancelAfterTotalTimeout(error, abortController);
+        noteToolCallSendFailure(error);
         throw error;
       }
     };

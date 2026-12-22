@@ -23,6 +23,7 @@ import {
   CallerFacingBackendError,
   callerFacingBackendMessage,
   classifyBackendFailureForCaller,
+  noteToolCallSendFailure,
   toCallerFacingError,
 } from "./caller-facing-error";
 
@@ -219,5 +220,96 @@ describe("toCallerFacingError", () => {
     expect(carrier.message).not.toContain("upstream-body-text");
     // Not an McpError: the SDK would prefix its message a second time.
     expect(carrier).not.toBeInstanceOf(McpError);
+  });
+});
+
+describe("a failure from sending a tools/call", () => {
+  const UNKNOWN = "The outcome is unknown";
+
+  /** What `error` reads as after the send of a tools/call threw it. */
+  function sent(error: Error): string {
+    noteToolCallSendFailure(error);
+    return callerFacingBackendMessage(error) ?? "";
+  }
+
+  /** undici's wrapper around a Node system error. */
+  function fetchFailed(cause: Partial<NodeJS.ErrnoException>): Error {
+    return new TypeError("fetch failed", {
+      cause: Object.assign(new Error("network"), cause),
+    });
+  }
+
+  it("does not claim a refused connection may have run", async () => {
+    const message = sent(await refusedConnection());
+    expect(message).toContain("could not be reached");
+    expect(message).not.toContain(UNKNOWN);
+  });
+
+  it.each([
+    [
+      "a name that does not resolve",
+      { code: "ENOTFOUND", syscall: "getaddrinfo" },
+    ],
+    ["an unreachable host", { code: "EHOSTUNREACH", syscall: "connect" }],
+    ["a connect timeout", { code: "UND_ERR_CONNECT_TIMEOUT" }],
+    ["a certificate the gateway rejects", { code: "CERT_HAS_EXPIRED" }],
+  ])("does not claim %s may have run", (_label, cause) => {
+    expect(sent(fetchFailed(cause))).not.toContain(UNKNOWN);
+  });
+
+  it("does not claim a connect tried on several addresses may have run", () => {
+    const attempts = new AggregateError([
+      Object.assign(new Error("a"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+      }),
+    ]);
+    const error = new TypeError("fetch failed", { cause: attempts });
+    expect(sent(error)).not.toContain(UNKNOWN);
+  });
+
+  it.each([
+    ["a reset while reading", { code: "ECONNRESET", syscall: "read" }],
+    ["a socket the server closed", { code: "UND_ERR_SOCKET" }],
+    ["no answer headers in time", { code: "UND_ERR_HEADERS_TIMEOUT" }],
+  ])("says the outcome is unknown after %s", (_label, cause) => {
+    expect(sent(fetchFailed(cause))).toContain(UNKNOWN);
+  });
+
+  it.each([401, 403])(
+    "says nothing of the outcome for a %s",
+    async (status) => {
+      expect(sent(await postError(status))).not.toContain(UNKNOWN);
+    },
+  );
+
+  it("claims nothing for a failure that did not come from a send", async () => {
+    // A listing or a reconnect: no call was put on the wire.
+    for (const error of [
+      await postError(503),
+      fetchFailed({ code: "UND_ERR_SOCKET" }),
+    ]) {
+      expect(callerFacingBackendMessage(error)).not.toContain(UNKNOWN);
+    }
+    const closed = new McpError(
+      ErrorCode.ConnectionClosed,
+      "Connection closed",
+    );
+    expect(toCallerFacingError(closed)).toBe(closed);
+  });
+
+  it("keeps the code and data of a connection closed under the call", () => {
+    const closed = new McpError(
+      ErrorCode.ConnectionClosed,
+      "Connection closed",
+      { server: "kept" },
+    );
+    noteToolCallSendFailure(closed);
+    const answer = toCallerFacingError(closed) as McpError;
+    expect(answer.code).toBe(ErrorCode.ConnectionClosed);
+    expect(answer.data).toEqual({ server: "kept" });
+    expect(answer.message).toContain(
+      `MCP error -32000: Connection closed. ${UNKNOWN}`,
+    );
   });
 });

@@ -23,7 +23,10 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  connectHttpBackend,
+  type HttpCallFate,
   makeBackend,
+  makeHttpBackend,
   makeHttpRefusingBackend,
   sleep,
 } from "../../../lib/metamcp/tool-call-harness.test-util";
@@ -89,6 +92,7 @@ vi.mock(
 
 import logger from "@/utils/logger";
 
+import { connectMetaMcpClient } from "../../../lib/metamcp/client";
 import {
   MetaMcpLogEntry,
   metamcpLogStore,
@@ -98,6 +102,10 @@ import { resetBridgeAuditSchemasForTesting } from "./handlers";
 import { executeToolWithMiddleware } from "./tool-execution";
 
 const BODY_SECRET = "backend-body-text-that-must-not-be-logged";
+// The words for a failure the tool may have run behind.
+const UNKNOWN =
+  "The outcome is unknown: the tool may have applied the change, partly applied it, or still be finishing. If this tool changes anything, read the target's current state before retrying: a repeat call can apply the change twice. A read-only call is safe to retry.";
+const FAILED_5XX = `The backend failed the request (HTTP 5xx). ${UNKNOWN} Details are in the gateway log.`;
 const cleanups: Array<() => Promise<unknown>> = [];
 
 function makeRes() {
@@ -239,9 +247,7 @@ describe("OpenAPI route: what the consumer reads for other backend failures", ()
     );
 
     expect(sent.status).toBe(500);
-    expect(sent.body?.message).toBe(
-      "The backend failed the request (HTTP 5xx). Details are in the gateway log.",
-    );
+    expect(sent.body?.message).toBe(FAILED_5XX);
   });
 
   it.each([500, 502, 503])(
@@ -250,9 +256,7 @@ describe("OpenAPI route: what the consumer reads for other backend failures", ()
       const { sent } = await callThroughRoute(refusingWith(status));
 
       expect(sent.status).toBe(500);
-      expect(sent.body?.message).toBe(
-        "The backend failed the request (HTTP 5xx). Details are in the gateway log.",
-      );
+      expect(sent.body?.message).toBe(FAILED_5XX);
       expect(JSON.stringify(sent.body)).not.toContain(BODY_SECRET);
     },
   );
@@ -281,6 +285,39 @@ describe("OpenAPI route: what the consumer reads for other backend failures", ()
     // The raw failure is still in the log for the operator.
     expect(seen.logs).toContain("fetch failed");
   });
+
+  it.each([
+    [
+      "closes the connection without answering",
+      "no_answer",
+      `The connection to the backend failed during the call. ${UNKNOWN} Details are in the gateway log.`,
+    ],
+    [
+      "cuts its answer stream",
+      "cut_stream",
+      `MCP error -32000: Connection closed. ${UNKNOWN}`,
+    ],
+  ] as const)(
+    "says the outcome is unknown when the server %s",
+    async (_label, fate: HttpCallFate, message) => {
+      const backend = await makeHttpBackend(fate);
+      cleanups.push(() => backend.stop());
+      const session = await connectHttpBackend(
+        connectMetaMcpClient,
+        backend.url,
+      );
+
+      const { sent } = await callThroughRoute(async () => ({
+        session,
+        close: () => session.cleanup(),
+      }));
+
+      expect(backend.calls).toEqual(["slow_job"]);
+      expect(sent.status).toBe(500);
+      expect(sent.body).toMatchObject({ error: "Tool execution failed" });
+      expect(sent.body?.message).toBe(message);
+    },
+  );
 
   it("passes a backend's own JSON-RPC error through unchanged", async () => {
     const seen = await callThroughRoute(() =>

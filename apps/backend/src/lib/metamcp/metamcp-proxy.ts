@@ -40,7 +40,10 @@ import {
   classifyBackendAuthRejection,
   describeBackendAuthRejection,
 } from "./backend-auth-rejection";
-import { toCallerFacingError } from "./caller-facing-error";
+import {
+  noteToolCallSendFailure,
+  toCallerFacingError,
+} from "./caller-facing-error";
 import { ConnectedClient } from "./client";
 import { resolveColdConnectBrokerFallback } from "./cold-connect-broker-fallback";
 import {
@@ -1345,6 +1348,7 @@ export const createServer = async (
           // The SDK sends the backend no cancel when the total cap rejects a
           // call; close that gap (tool-call-extra.ts).
           if (cancelOn) cancelAfterTotalTimeout(error, abortController);
+          noteToolCallSendFailure(error);
           throw error;
         }
       };
