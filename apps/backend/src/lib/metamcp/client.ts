@@ -24,6 +24,7 @@ import {
 import { describeConnectError, formatConnectionAge } from "./connect-error";
 import { connectFailureReasonOf } from "./connect-failure-reason";
 import { metamcpLogStore } from "./log-store";
+import { releaseRefusedRequests } from "./release-refused-requests";
 import { resolveServerBearerToken } from "./server-bearer-crypto";
 import { createGuardedFetch, type McpUrlGuardOptions } from "./url-guard";
 import {
@@ -417,6 +418,7 @@ export const createMetaMcpClient = (
       capabilities: {},
     },
   );
+  releaseRefusedRequests(client);
   return { client, transport };
 };
 

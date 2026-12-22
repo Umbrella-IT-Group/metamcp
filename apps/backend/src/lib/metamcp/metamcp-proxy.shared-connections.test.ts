@@ -141,6 +141,8 @@ interface Consumer {
   progress: number[];
   /** Requests or notifications this consumer has no handler for. */
   stray: ReturnType<typeof vi.fn>;
+  /** The proxy instance's own cleanup, with its client still attached. */
+  cleanup: () => Promise<void>;
   /** What the router does when the client ends its session. */
   endSession: () => Promise<void>;
 }
@@ -169,11 +171,11 @@ async function openConnection(
 }
 
 async function consumer(sessionId: string): Promise<Consumer> {
-  let endSession = async () => {};
+  let cleanup = async () => {};
   const made = await connectGateway(
     async (namespaceUuid, id) => {
       const instance = await createServer(namespaceUuid, id);
-      endSession = instance.cleanup;
+      cleanup = instance.cleanup;
       return instance;
     },
     { sessionId },
@@ -198,9 +200,10 @@ async function consumer(sessionId: string): Promise<Consumer> {
     listChanged,
     progress,
     stray,
+    cleanup: () => cleanup(),
     endSession: async () => {
       await made.close();
-      await endSession();
+      await cleanup();
     },
   };
 }
@@ -255,6 +258,22 @@ function heldCalls() {
       if (!found) throw new Error(`the tool server never got ${id}`);
       return found;
     });
+}
+
+/** Hold every tools/list the tool server answers on one connection. */
+function holdListings(connection: Connection) {
+  let finish = () => {};
+  const gate = new Promise<void>((resolve) => (finish = resolve));
+  let arrived = () => {};
+  const reached = new Promise<void>((resolve) => (arrived = resolve));
+  connection.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    arrived();
+    await gate;
+    return {
+      tools: [{ name: "long_job", inputSchema: { type: "object" } }],
+    };
+  });
+  return { reached, finish };
 }
 
 /** Two sessions that both listed, so both hold a connection. */
@@ -326,6 +345,37 @@ describe("two sessions on one connection", () => {
     await b.endSession();
     expect(connections[0].cleanup).toHaveBeenCalledTimes(1);
     expect(connections[1].cleanup).not.toHaveBeenCalled();
+  });
+
+  it("a session that leaves during a tool lookup leaves no listener on the connection", async () => {
+    const { a } = await twoSessions();
+    const shared = held("session-a");
+    expect(shared?.listChangedSubscribers.size).toBe(2);
+
+    // This one never listed, so its call has to look the tool up first. It
+    // leaves while the tool server is still answering that lookup.
+    const leaver = await consumer("session-leaver");
+    const release = holdListings(connections[0]);
+    const lost = call(leaver, "lost").catch(() => undefined);
+    await release.reached;
+    expect(held("session-leaver")).toBe(shared);
+    await leaver.endSession();
+    release.finish();
+    await lost;
+    await flush();
+
+    expect(shared?.listChangedSubscribers.size).toBe(2);
+    expect(await list(a)).toEqual([TOOL]);
+  });
+
+  it("cleanup alone takes a session's listener off the connection", async () => {
+    // An instance with no transport never closes, so cleanup is all it gets.
+    const { a, b } = await twoSessions();
+    const shared = held("session-a");
+    expect(shared?.listChangedSubscribers.size).toBe(2);
+    await b.cleanup();
+    expect(shared?.listChangedSubscribers.size).toBe(1);
+    expect(await list(a)).toEqual([TOOL]);
   });
 
   it("a call whose own session ended runs to its end without disturbing the other session", async () => {
