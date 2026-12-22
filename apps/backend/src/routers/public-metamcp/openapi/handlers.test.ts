@@ -928,7 +928,10 @@ describe("OpenAPI bridge: which empty listings are answered as empty", () => {
       } as never);
       getSessionMock.mockResolvedValue(null);
 
-      await expect(list()).resolves.toEqual({ tools: [] });
+      await expect(list()).resolves.toEqual({
+        tools: [],
+        _meta: { "gateway/unavailable": [name] },
+      });
 
       expect(getSessionMock).not.toHaveBeenCalled();
       expect(loggerErrorMock).toHaveBeenCalledWith(
@@ -953,6 +956,29 @@ describe("OpenAPI bridge: which empty listings are answered as empty", () => {
     const result = await list();
 
     expect(result.tools.map((t) => t.name)).toEqual(["autotask__x"]);
+  });
+
+  it("names the servers a short listing lacks, sorted and safe in a header", async () => {
+    vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+      routable: {
+        "server-up": { name: "up" },
+        "server-z": { name: "z down" },
+        "server-b": { name: "b\r\nSet-Cookie: x" },
+      },
+      unsupported: { "server-old": { uuid: "server-old", name: "a-old" } },
+    } as never);
+    getSessionMock.mockImplementation(async (_sid: string, uuid: string) =>
+      uuid === "server-up"
+        ? lists([{ name: "x", inputSchema: { type: "object" } }])
+        : null,
+    );
+
+    const result = await list();
+
+    expect(result.tools.map((t) => t.name)).toEqual(["up__x"]);
+    expect(result._meta).toEqual({
+      "gateway/unavailable": ["a-old", "bSet-Cookiex", "zdown"],
+    });
   });
 
   it("refuses when one server is down and the others list nothing", async () => {
