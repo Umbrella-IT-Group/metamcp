@@ -9,6 +9,7 @@ import {
   authRateLimiter,
   getAuthRateLimitIdentifier,
   getPublicOAuthRateLimitIdentifier,
+  MAX_DISTINCT_IDENTIFIERS,
 } from "./auth-rate-limiter";
 
 /**
@@ -381,5 +382,70 @@ describe("the failed-auth budget as the middleware actually spends it", () => {
     for (let attempt = 1; attempt <= 50; attempt += 1) {
       expect(limiter.isCurrentlyLimited(identifier)).toBe(true);
     }
+  });
+});
+
+/**
+ * The count behind the endpoint-name limiter: different values, not requests.
+ * middleware/endpoint-exposure.test.ts drives it over HTTP.
+ */
+describe("recordDistinctFailure", () => {
+  const WINDOW_MS = 60 * 1000;
+
+  it("counts a repeated value once and each different value once", () => {
+    const limiter = new AuthRateLimiter(3, WINDOW_MS);
+    for (let i = 0; i < 50; i += 1) limiter.recordDistinctFailure("a", "same");
+    limiter.recordDistinctFailure("a", "second");
+    expect(limiter.isCurrentlyLimited("a")).toBe(false);
+
+    limiter.recordDistinctFailure("a", "third");
+    expect(limiter.isCurrentlyLimited("a")).toBe(true);
+    expect(limiter.isCurrentlyLimited("b")).toBe(false);
+  });
+
+  it("starts from nothing in the next window, and refuses in it again", () => {
+    vi.useFakeTimers();
+    try {
+      const limiter = new AuthRateLimiter(2, WINDOW_MS);
+      limiter.recordDistinctFailure("a", "one");
+      vi.advanceTimersByTime(WINDOW_MS - 1);
+      // Late in the window, and it does not extend it.
+      limiter.recordDistinctFailure("a", "two");
+      expect(limiter.isCurrentlyLimited("a")).toBe(true);
+
+      vi.advanceTimersByTime(2);
+      expect(limiter.isCurrentlyLimited("a")).toBe(false);
+      limiter.recordDistinctFailure("a", "one");
+      expect(limiter.isCurrentlyLimited("a")).toBe(false);
+      // The new window counts and refuses like the first one.
+      limiter.recordDistinctFailure("a", "two");
+      expect(limiter.isCurrentlyLimited("a")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds a bounded number of values and identifiers, dropping the oldest", () => {
+    const limiter = new AuthRateLimiter(2, WINDOW_MS);
+    const { attempts } = limiter as unknown as {
+      attempts: Map<string, { seen: Set<string> }>;
+    };
+    for (let i = 0; i < 10; i += 1) {
+      limiter.recordDistinctFailure("first", "x".repeat(10_000) + i);
+    }
+    const kept = [...(attempts.get("first")?.seen ?? [])];
+    expect(kept).toHaveLength(2);
+    // A digest, so a long value costs what a short one does.
+    expect(kept[0]).toHaveLength(43);
+
+    for (let i = 1; i < MAX_DISTINCT_IDENTIFIERS; i += 1) {
+      limiter.recordDistinctFailure(`caller-${i}`, "x");
+    }
+    expect(limiter.isCurrentlyLimited("first")).toBe(true);
+
+    limiter.recordDistinctFailure("one-more", "x");
+    expect(attempts.size).toBe(MAX_DISTINCT_IDENTIFIERS);
+    expect(attempts.has("first")).toBe(false);
+    expect(attempts.has("caller-1")).toBe(true);
   });
 });

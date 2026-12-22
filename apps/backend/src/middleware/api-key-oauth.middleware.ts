@@ -116,6 +116,11 @@ const apiKeysRepository = new ApiKeysRepository();
  *      Accepted for now — it needs a live credential, and the audit rows make
  *      it visible — but it is the thing to bound if disable is ever used on an
  *      account with a busy machine client.
+ *
+ * A failed read is not caught here. It reaches the catch in
+ * `authenticateApiKey`, which answers the 500 a failed key read gets. Calling
+ * it an invalid token would answer 401, and a client that gets a 401 drops its
+ * token or starts a new sign-in for a fault that was ours.
  */
 async function validateOAuthToken(token: string): Promise<{
   valid: boolean;
@@ -123,46 +128,43 @@ async function validateOAuthToken(token: string): Promise<{
   client_id?: string;
   family_id?: string;
   scopes?: string[];
+  /** The row exists and only its time is up: the client can renew it. */
+  expired?: boolean;
   error?: string;
 }> {
-  try {
-    // Check if this is our MCP OAuth token format
-    if (token.startsWith("mcp_token_")) {
-      const tokenData = await oauthRepository.getAccessToken(token);
+  // Check if this is our MCP OAuth token format
+  if (token.startsWith("mcp_token_")) {
+    const tokenData = await oauthRepository.getAccessToken(token);
 
-      if (!tokenData) {
-        return { valid: false, error: "Token is not active" };
-      }
-
-      if (Date.now() > tokenData.expires_at.getTime()) {
-        return { valid: false, error: "Token is not active" };
-      }
-
-      return {
-        valid: true,
-        user_id: tokenData.user_id,
-        // The client this token was issued to, from the same row. Stamped as
-        // `oauthClientId` by both OAuth branches below.
-        client_id: tokenData.client_id,
-        // The refresh-token family of this token, from the same row. Stamped
-        // as `oauthTokenFamilyId` by both OAuth branches below.
-        family_id: tokenData.family_id,
-        // Fall back to the scope this server grants, not "admin". Nothing
-        // reads `scopes` for an authorization decision today (the gate is
-        // the better-auth session role), but a write-only field that says
-        // "admin" is the exact string a future reader would trust.
-        scopes: tokenData.scope
-          ? tokenData.scope.split(" ")
-          : [GRANTED_OAUTH_SCOPE],
-      };
+    if (!tokenData) {
+      return { valid: false, error: "Token is not active" };
     }
 
-    // Token is not a recognized MCP token format
-    return { valid: false, error: "Unsupported token format" };
-  } catch (error) {
-    logger.error("Error validating OAuth token:", describeDbError(error));
-    return { valid: false, error: "OAuth validation failed" };
+    if (Date.now() > tokenData.expires_at.getTime()) {
+      return { valid: false, expired: true, error: "Token is not active" };
+    }
+
+    return {
+      valid: true,
+      user_id: tokenData.user_id,
+      // The client this token was issued to, from the same row. Stamped as
+      // `oauthClientId` by both OAuth branches below.
+      client_id: tokenData.client_id,
+      // The refresh-token family of this token, from the same row. Stamped
+      // as `oauthTokenFamilyId` by both OAuth branches below.
+      family_id: tokenData.family_id,
+      // Fall back to the scope this server grants, not "admin". Nothing
+      // reads `scopes` for an authorization decision today (the gate is
+      // the better-auth session role), but a write-only field that says
+      // "admin" is the exact string a future reader would trust.
+      scopes: tokenData.scope
+        ? tokenData.scope.split(" ")
+        : [GRANTED_OAUTH_SCOPE],
+    };
   }
+
+  // Token is not a recognized MCP token format
+  return { valid: false, error: "Unsupported token format" };
 }
 
 /** The shared identity check bound to this plane's users repository. */
@@ -206,6 +208,51 @@ function extractAuthToken(req: express.Request): {
   }
 
   return { source: "none", isOAuthLikeToken: false };
+}
+
+/**
+ * What the presented credential is on its own, with no endpoint in the
+ * question: `live`, `expired` (a token whose client only has to renew it) or
+ * `none` (nothing presented, or nothing this gateway accepts).
+ *
+ * For `lookup-endpoint-middleware`, which has to know this before it may look
+ * at the endpoint name. It admits nobody: `live` says nothing about which
+ * endpoints the credential opens, and `authenticateApiKey` still decides.
+ *
+ * The key's IP policy is evaluated, so a key refused for its address counts as
+ * `none` and is not stamped as used. No endpoint is known yet, so an audit row
+ * written from here names none.
+ *
+ * A credential that is not accepted leaves the row the limiter's 429 always
+ * leaves. Without it, someone holding a list of keys could use up the name
+ * limit first and then try the list here unseen.
+ */
+export async function identifyCredential(
+  req: express.Request,
+): Promise<"live" | "expired" | "none"> {
+  const { token } = extractAuthToken(req);
+  if (!token) return "none";
+
+  const oauthResult = await validateOAuthToken(token);
+  if (oauthResult.valid) return "live";
+  if (oauthResult.expired) return "expired";
+
+  const apiKeyResult = await apiKeysRepository.validateApiKey(token, {
+    clientIp: resolveClientIp(req.headers),
+    surface: "data_plane",
+    audit: auditRequestContext(req),
+  });
+  if (apiKeyResult?.valid) return "live";
+  // The caller is answered 429, so the row says that. A key refused for its
+  // address already has its own.
+  if (!apiKeyResult?.ip_denied) {
+    emitMcpAuthDenial(req, undefined, {
+      httpStatus: 429,
+      reason: "too_many_failed_attempts",
+      presentedToken: token,
+    });
+  }
+  return "none";
 }
 
 /**
