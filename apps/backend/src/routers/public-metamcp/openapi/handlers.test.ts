@@ -916,19 +916,43 @@ describe("OpenAPI bridge: which empty listings are answered as empty", () => {
     await expect(list()).resolves.toEqual({ tools: [] });
   });
 
-  it("answers empty when the only server left out has a name no retry fixes", async () => {
+  it.each([
+    ["a__b", "contains the tool-name separator"],
+    ["a_", "ends in an underscore, which runs into the tool-name separator"],
+  ])(
+    "answers empty when the only server left out is named %s, which no retry fixes",
+    async (name, why) => {
+      vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
+        routable: { "server-separator": { name } },
+        unsupported: {},
+      } as never);
+      getSessionMock.mockResolvedValue(null);
+
+      await expect(list()).resolves.toEqual({ tools: [] });
+
+      expect(getSessionMock).not.toHaveBeenCalled();
+      expect(loggerErrorMock).toHaveBeenCalledWith(
+        `Cannot list tools for server server-separator: name "${name}" ${why}`,
+      );
+    },
+  );
+
+  it("does not publish the tools of a name that ends in an underscore", async () => {
+    // "a_" + "__x" reads back as server "a", tool "_x".
     vi.mocked(getNamespaceListingServers).mockResolvedValueOnce({
-      routable: { "server-separator": { name: "a__b" } },
+      routable: {
+        "server-autotask": { name: "autotask" },
+        "server-trailing": { name: "a_" },
+      },
       unsupported: {},
     } as never);
-    getSessionMock.mockResolvedValue(null);
-
-    await expect(list()).resolves.toEqual({ tools: [] });
-
-    expect(getSessionMock).not.toHaveBeenCalled();
-    expect(loggerErrorMock).toHaveBeenCalledWith(
-      'Cannot list tools for server server-separator: name "a__b" contains the tool-name separator',
+    getSessionMock.mockResolvedValue(
+      lists([{ name: "x", inputSchema: { type: "object" } }]),
     );
+
+    const result = await list();
+
+    expect(result.tools.map((t) => t.name)).toEqual(["autotask__x"]);
   });
 
   it("refuses when one server is down and the others list nothing", async () => {

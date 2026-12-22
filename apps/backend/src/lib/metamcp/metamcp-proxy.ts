@@ -31,7 +31,6 @@ import {
   describeListingFailure,
   describeListingLabel,
   NO_SESSION_CAUSE,
-  SEPARATOR_CAUSE,
   UNSUPPORTED_TYPE_CAUSE,
 } from "./audit-listing-log";
 import {
@@ -108,6 +107,7 @@ import {
 import {
   parseToolName,
   registerToolRoute,
+  serverPrefixDefect,
   ToolRouteOwner,
 } from "./tool-name-parser";
 import { sortToolsByName } from "./tool-order";
@@ -593,16 +593,20 @@ export const createServer = async (
           );
           return;
         }
-        // A stored separator is a configuration exclusion even while the
-        // backend is down. Check it before connecting so retryable recovery
-        // is reserved for servers a reconnect can actually make listable.
-        if (params.name && sanitizeName(params.name).includes("__")) {
+        // A name that cannot be a prefix is a configuration exclusion even
+        // while the backend is down. Check it before connecting so retryable
+        // recovery is reserved for servers a reconnect can actually make
+        // listable.
+        const storedDefect = params.name
+          ? serverPrefixDefect(sanitizeName(params.name))
+          : undefined;
+        if (params.name && storedDefect) {
           if (!audit) {
             logger.error(
-              `Cannot list tools for server ${mcpServerUuid}: name ${JSON.stringify(params.name)} contains the tool-name separator`,
+              `Cannot list tools for server ${mcpServerUuid}: name ${JSON.stringify(params.name)} ${storedDefect}`,
             );
           }
-          noteAuditSkip(params.name, () => SEPARATOR_CAUSE);
+          noteAuditSkip(params.name, () => `the server name ${storedDefect}`);
           failedServers.push(params.name);
           settledServerUuids.add(mcpServerUuid);
           return;
@@ -683,16 +687,21 @@ export const createServer = async (
           auditServerPrefixes.set(mcpServerUuid, sanitizeName(serverName));
         }
 
-        // The first '__' separates the server from the backend tool. A stored
-        // server name containing it cannot round-trip and could borrow an
-        // ACTIVE row on the parent prefix while listing an unreviewed tool.
-        if (sanitizeName(serverName).includes("__")) {
+        // The first '__' separates the server from the backend tool. A server
+        // name holding it, or running into it, cannot round-trip and could
+        // borrow an ACTIVE row on another prefix while listing an unreviewed
+        // tool.
+        const nameDefect = serverPrefixDefect(sanitizeName(serverName));
+        if (nameDefect) {
           if (!audit) {
             logger.error(
-              `Cannot list tools for server ${mcpServerUuid}: name ${JSON.stringify(serverName)} contains the tool-name separator`,
+              `Cannot list tools for server ${mcpServerUuid}: name ${JSON.stringify(serverName)} ${nameDefect}`,
             );
           }
-          noteAuditSkip(serverName || mcpServerUuid, () => SEPARATOR_CAUSE);
+          noteAuditSkip(
+            serverName || mcpServerUuid,
+            () => `the server name ${nameDefect}`,
+          );
           failedServers.push(serverName || mcpServerUuid);
           return;
         }

@@ -18,7 +18,6 @@ import {
   describeListingFailure,
   describeListingLabel,
   NO_SESSION_CAUSE,
-  SEPARATOR_CAUSE,
   UNSUPPORTED_TYPE_CAUSE,
 } from "../../../lib/metamcp/audit-listing-log";
 import {
@@ -75,6 +74,7 @@ import {
   progressPassthroughEnabled,
 } from "../../../lib/metamcp/tool-call-extra";
 import { routeUnmappedToolCall } from "../../../lib/metamcp/tool-call-routing";
+import { serverPrefixDefect } from "../../../lib/metamcp/tool-name-parser";
 import { sortToolsByName } from "../../../lib/metamcp/tool-order";
 import { sanitizeName } from "../../../lib/metamcp/utils";
 import { ListingUnavailableError } from "./types";
@@ -175,11 +175,11 @@ export const createOriginalListToolsHandler = (
     // The ones left out for their name. They are in the DEGRADED line, but no
     // retry makes one listable, so they never turn a listing into an error.
     const misnamedServers = new Set<string>();
-    const skipSeparatorName = (uuid: string, name: string) => {
+    const skipUnroutableName = (uuid: string, name: string, why: string) => {
       reportFailure(
-        `Cannot list tools for server ${uuid}: name ${JSON.stringify(name)} contains the tool-name separator`,
+        `Cannot list tools for server ${uuid}: name ${JSON.stringify(name)} ${why}`,
       );
-      noteAuditSkip(name || uuid, () => SEPARATOR_CAUSE);
+      noteAuditSkip(name || uuid, () => `the server name ${why}`);
       failedServers.push(name || uuid);
       misnamedServers.add(name || uuid);
     };
@@ -205,8 +205,11 @@ export const createOriginalListToolsHandler = (
       allServerEntries.map(async ([mcpServerUuid, params]) => {
         // Judged before connecting, as on the MCP listing: a misnamed server
         // that is down is misnamed, not one a retry would bring back.
-        if (params.name && sanitizeName(params.name).includes("__")) {
-          skipSeparatorName(mcpServerUuid, params.name);
+        const storedDefect = params.name
+          ? serverPrefixDefect(sanitizeName(params.name))
+          : undefined;
+        if (params.name && storedDefect) {
+          skipUnroutableName(mcpServerUuid, params.name, storedDefect);
           return;
         }
         const session = await mcpServerPool.getSession(
@@ -236,8 +239,9 @@ export const createOriginalListToolsHandler = (
 
         // This prefix must round-trip through the first-'__' call parser,
         // otherwise curation would judge a different server and backend name.
-        if (sanitizeName(serverName).includes("__")) {
-          skipSeparatorName(mcpServerUuid, serverName);
+        const nameDefect = serverPrefixDefect(sanitizeName(serverName));
+        if (nameDefect) {
+          skipUnroutableName(mcpServerUuid, serverName, nameDefect);
           return;
         }
 

@@ -431,13 +431,19 @@ describe("tools/list across a backend restart", () => {
     expect(watchSpy.mock.calls[1][3]).toBe(1);
   });
 
-  it.each([true, false])(
-    "excludes a misconfigured name without probing it (reachable: %s)",
-    async (reachable) => {
-      // No retry fixes a stored name containing the tool-name separator, so it
-      // is neither an error nor owed a re-notify; it stays in the DEGRADED log.
+  it.each([
+    ["bad__name", true],
+    ["bad__name", false],
+    ["bad_", true],
+    ["bad_", false],
+  ])(
+    "excludes the misconfigured name %s without probing it (reachable: %s)",
+    async (name, reachable) => {
+      // No retry fixes a stored name that holds the tool-name separator or
+      // runs into it, so it is neither an error nor owed a re-notify; it stays
+      // in the DEGRADED log.
       mount({
-        [NINJA]: { uuid: NINJA, name: "bad__name" },
+        [NINJA]: { uuid: NINJA, name },
         [ITGLUE]: { uuid: ITGLUE, name: "itglue" },
       });
       serve({

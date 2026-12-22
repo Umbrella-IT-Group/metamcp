@@ -1,3 +1,7 @@
+import {
+  SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE,
+  SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE,
+} from "@repo/zod-types";
 import { ZodError, ZodIssue } from "zod";
 
 // Type for translation function
@@ -26,8 +30,10 @@ const messageToTranslationKey: Record<string, string> = {
   "Server name is required": "validation:serverName.required",
   "Server name must only contain letters, numbers, underscores, and hyphens":
     "validation:serverName.invalidCharacters",
-  "Server name cannot contain consecutive underscores":
+  [SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE]:
     "validation:serverName.consecutiveUnderscores",
+  [SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE]:
+    "validation:serverName.trailingUnderscore",
   "Name must be URL compatible": "validation:endpointName.urlCompatible",
   "Password must be at least 8 characters long": "validation:password.tooShort",
   "Passwords do not match": "validation:password.mismatch",

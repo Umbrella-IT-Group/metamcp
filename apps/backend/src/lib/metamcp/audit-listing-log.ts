@@ -56,8 +56,6 @@ const UNREADABLE = "the reason could not be read";
 // Server-side reasons that carry no error object.
 export const NO_SESSION_CAUSE =
   "the pool returned no session (at the connection cap, or backend unreachable)";
-export const SEPARATOR_CAUSE =
-  "the server name contains the tool-name separator";
 // A mounted server stored as STDIO or SSE. A listing never connects to it, so
 // it is absent from every listing until an administrator switches its type.
 export const UNSUPPORTED_TYPE_CAUSE =

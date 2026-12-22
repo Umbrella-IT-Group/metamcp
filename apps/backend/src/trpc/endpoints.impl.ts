@@ -39,6 +39,7 @@ import {
   judgeEndpointCreate,
   judgeEndpointMove,
 } from "../lib/endpoint-namespace-gate";
+import { serverPrefixDefect } from "../lib/metamcp/tool-name-parser";
 import { logRefusal } from "./refusal-log";
 import { topologyRemovalImplementations } from "./topology-removal.impl";
 
@@ -254,6 +255,13 @@ export const endpointsImplementations = {
           const baseUrl = process.env.APP_URL;
           const endpointUrl = `${baseUrl}/metamcp/${input.name}/mcp`;
 
+          // Endpoint names may hold "__", a server name may not: it would be
+          // listed nowhere. Judged before a key is minted for it.
+          const nameDefect = serverPrefixDefect(mcpServerName);
+          if (nameDefect) {
+            mcpServerWarning = `The endpoint was created, but its companion MCP server was not: the server name "${mcpServerName}" ${nameDefect}.`;
+          }
+
           // Get an API key for the bearer token only if API key auth is
           // enabled. This ALWAYS mints a fresh key rather than reusing one of
           // the user's existing keys, and that is forced rather than chosen:
@@ -272,7 +280,7 @@ export const endpointsImplementations = {
           // recreating an endpoint under the same name does not collide with
           // its own predecessor.
           let bearerToken = "";
-          if (input.enableApiKeyAuth) {
+          if (!nameDefect && input.enableApiKeyAuth) {
             try {
               const newApiKey = await apiKeysRepository.create({
                 name: `Auto-generated for MCP Server (${input.name})`,

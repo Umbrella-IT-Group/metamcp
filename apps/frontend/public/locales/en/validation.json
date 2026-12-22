@@ -9,7 +9,8 @@
   "serverName": {
     "required": "Server name is required",
     "invalidCharacters": "Server name must only contain letters, numbers, underscores, and hyphens",
-    "consecutiveUnderscores": "Server name cannot contain consecutive underscores",
+    "consecutiveUnderscores": "Server name cannot contain consecutive underscores: \"__\" separates the server from the tool in a tool name",
+    "trailingUnderscore": "Server name cannot end in an underscore: it would run into the \"__\" that separates the server from the tool in a tool name",
     "alreadyExists": "Server name already exists. Server names must be unique within your scope."
   },
   "url": {

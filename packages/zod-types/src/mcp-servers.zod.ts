@@ -39,6 +39,13 @@ const isValidUrl = (url: string | undefined): boolean => {
   }
 };
 
+// A tool is named `<server>__<tool>` and the first "__" ends the server part,
+// so a server name holding one, or ending in "_", is read back as another.
+export const SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE =
+  'Server name cannot contain consecutive underscores: "__" separates the server from the tool in a tool name';
+export const SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE =
+  'Server name cannot end in an underscore: it would run into the "__" that separates the server from the tool in a tool name';
+
 // Define the form schema (includes UI-specific fields)
 export const createServerFormSchema = z
   .object({
@@ -49,6 +56,10 @@ export const createServerFormSchema = z
       .refine(
         (value) => !/_{2,}/.test(value),
         "validation:serverName.consecutiveUnderscores",
+      )
+      .refine(
+        (value) => !value.endsWith("_"),
+        "validation:serverName.trailingUnderscore",
       ),
     description: z.string().optional(),
     url: z.string().optional(),
@@ -73,6 +84,10 @@ export const EditServerFormSchema = z
       .refine(
         (value) => !/_{2,}/.test(value),
         "validation:serverName.consecutiveUnderscores",
+      )
+      .refine(
+        (value) => !value.endsWith("_"),
+        "validation:serverName.trailingUnderscore",
       ),
     description: z.string().optional(),
     url: z.string().optional(),
@@ -101,7 +116,11 @@ export const CreateMcpServerRequestSchema = z
       )
       .refine(
         (value) => !/_{2,}/.test(value),
-        "Server name cannot contain consecutive underscores",
+        SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE,
+      )
+      .refine(
+        (value) => !value.endsWith("_"),
+        SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE,
       ),
     description: z.string().optional(),
     // Only the supported type is stored. The other two parse so the backend
@@ -189,7 +208,11 @@ export const UpdateMcpServerRequestSchema = z
       )
       .refine(
         (value) => !/_{2,}/.test(value),
-        "Server name cannot contain consecutive underscores",
+        SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE,
+      )
+      .refine(
+        (value) => !value.endsWith("_"),
+        SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE,
       ),
     description: z.string().optional(),
     // Only the supported type is stored. The other two parse so the backend
@@ -254,7 +277,11 @@ export const UpdateMcpServerMetadataRequestSchema = z
       )
       .refine(
         (value) => !/_{2,}/.test(value),
-        "Server name cannot contain consecutive underscores",
+        SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE,
+      )
+      .refine(
+        (value) => !value.endsWith("_"),
+        SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE,
       )
       .optional(),
     description: z.string().optional(),
@@ -331,7 +358,11 @@ export const McpServerCreateInputSchema = z.object({
     )
     .refine(
       (value) => !/_{2,}/.test(value),
-      "Server name cannot contain consecutive underscores",
+      SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE,
+    )
+    .refine(
+      (value) => !value.endsWith("_"),
+      SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE,
     ),
   description: z.string().nullable().optional(),
   type: McpServerTypeEnum,
@@ -351,7 +382,11 @@ export const McpServerUpdateInputSchema = z.object({
     )
     .refine(
       (value) => !/_{2,}/.test(value),
-      "Server name cannot contain consecutive underscores",
+      SERVER_NAME_CONSECUTIVE_UNDERSCORES_MESSAGE,
+    )
+    .refine(
+      (value) => !value.endsWith("_"),
+      SERVER_NAME_TRAILING_UNDERSCORE_MESSAGE,
     )
     .optional(),
   description: z.string().nullable().optional(),
