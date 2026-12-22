@@ -1,12 +1,10 @@
-/** The static build's router: what stays in the app and what is a page load. */
+/** The app's router: what stays in the app and what is a page load. */
 import type { MouseEvent, ReactElement } from "react";
 import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as framework from "@/lib/navigation";
-
-import * as own from "./navigation.vite";
-import { Link, navigate, NotFoundError } from "./navigation.vite";
+import * as navigation from "./navigation";
+import { Link, navigate, NotFoundError } from "./navigation";
 
 const ORIGIN = "https://gateway.example.test";
 
@@ -156,21 +154,15 @@ describe("Link", () => {
 });
 
 describe("the module", () => {
-  it("has every name the pages take from @/lib/navigation", () => {
-    for (const name of Object.keys(framework)) {
-      expect(own).toHaveProperty(name);
-    }
-  });
-
   it("gives one router object, and reloads on refresh", () => {
-    expect(own.useRouter()).toBe(own.useRouter());
+    expect(navigation.useRouter()).toBe(navigation.useRouter());
 
-    own.useRouter().refresh();
+    navigation.useRouter().refresh();
 
     expect(browser.location.reload).toHaveBeenCalled();
   });
 
   it("throws what the page boundary looks for", () => {
-    expect(() => own.notFound()).toThrow(NotFoundError);
+    expect(() => navigation.notFound()).toThrow(NotFoundError);
   });
 });

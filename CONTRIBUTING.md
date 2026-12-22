@@ -50,9 +50,9 @@ pnpm run dev:docker:clean
 ```
 
 What you get:
-- Hot reload for the frontend (Next.js) and the backend (Express) on code changes
+- Hot reload for the frontend (Vite) and the backend (Express) on code changes
 - A full containerized environment with PostgreSQL
-- Ports: frontend on 12008, backend on 12009, PostgreSQL on 9433
+- Ports: the admin pages on 12008 (the Vite development server, which passes API requests to the backend), the backend on 12009, PostgreSQL on 9433. A built image serves everything on 12008.
 - All development dependencies and tools inside the container
 
 Requirements:
@@ -121,12 +121,12 @@ Enable debug logging by setting the auth logger level in `apps/backend/src/auth.
    pnpm --filter @repo/trpc build
    pnpm -C apps/backend test
    pnpm -C apps/frontend test
-   pnpm -C apps/frontend build:spa
+   pnpm -C apps/frontend build
    pnpm check-types
    ```
    `pnpm lint` is not part of CI. Both apps run it with `--max-warnings 0` and the frontend currently fails on existing warnings, so treat it as advisory for now.
 
-   A pull request that changes the image is also started on a throwaway database and checked over HTTP. To run that here: `docker build -t metamcp:contract .`, then `bash .github/contract/run.sh metamcp:contract`. The test it runs, `apps/backend/src/contract/front-door.contract.test.ts`, can be pointed at any gateway; its header lists the settings.
+   A pull request that changes the image is also started on a throwaway database and checked over HTTP. To run that here: `docker build -t metamcp:contract .`, then `bash .github/contract/run.sh metamcp:contract`. The test it runs, `apps/backend/src/contract/front-door.contract.test.ts`, can be pointed at any gateway; its header lists the settings. The same image is then walked through in headless Chrome: `bash .github/browser/run.sh metamcp:contract` (set `CHROME_BIN` if `google-chrome` is not on the path).
 4. Open a pull request against `umbrella`. Say what changed, why, and how you verified it. We squash-merge, so the PR title becomes the commit subject.
 5. Add a row for the change at the bottom of the patch table in [`UMBRELLA_FORK.md`](UMBRELLA_FORK.md) (the newest rows are last), or ask in the PR and we will add it.
 

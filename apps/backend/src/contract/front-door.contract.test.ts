@@ -1,12 +1,11 @@
 /**
  * The contract of the gateway's public port: what a client, a browser or a
- * probe gets back, whatever serves it. A black box over HTTP, skipped unless
- * CONTRACT_BASE_URL names a running gateway. `.github/contract/run.sh` starts
- * one from an image and runs this against it.
+ * probe gets back. A black box over HTTP, skipped unless CONTRACT_BASE_URL
+ * names a running gateway. `.github/contract/run.sh` starts one from an image
+ * and runs this against it.
  *
  *   CONTRACT_BASE_URL        for example http://127.0.0.1:12008
  *   CONTRACT_APP_ORIGIN      the gateway's APP_URL (default: the base origin)
- *   CONTRACT_SCOPE           "api" leaves out the pages and static files
  *   CONTRACT_EMAIL, CONTRACT_PASSWORD   an administrator
  *   CONTRACT_OPEN_ENDPOINT   an endpoint served without authentication
  *   CONTRACT_KEYED_ENDPOINT  an endpoint that asks for a key or a token
@@ -16,12 +15,13 @@
  * at the gateway itself: a proxy in front may answer a raw path, an unusual
  * Host or an oversized body in its own way.
  *
- * Only behaviour a change of web server has to keep belongs here. Framing,
- * compression, connection reuse, cache headers on files and the answer to an
- * unknown page are left out on purpose.
+ * Only behaviour that callers depend on belongs here. Framing, compression,
+ * connection reuse and cache headers on files are left out on purpose.
  */
 import http, { type IncomingHttpHeaders } from "node:http";
 import https from "node:https";
+import net from "node:net";
+import tls from "node:tls";
 
 import { describe, expect, it } from "vitest";
 
@@ -30,7 +30,6 @@ const RUN = Boolean(env.CONTRACT_BASE_URL);
 // The placeholder is never requested: without a base URL every case is skipped.
 const BASE = new URL(env.CONTRACT_BASE_URL || "http://unset.invalid");
 const ORIGIN = env.CONTRACT_APP_ORIGIN ?? BASE.origin;
-const PAGES = env.CONTRACT_SCOPE !== "api";
 const OPEN = env.CONTRACT_OPEN_ENDPOINT ?? "contract-open";
 const KEYED = env.CONTRACT_KEYED_ENDPOINT ?? "contract-keyed";
 
@@ -108,6 +107,54 @@ function send(target: string, options: Options = {}): Promise<Answer> {
     req.on("error", reject);
     if (options.unfinished) req.write("{");
     else req.end(options.body);
+  });
+}
+
+/**
+ * A request as HTTP/1.0 without a Host header, which Node's client cannot
+ * send. The gateway closes the connection after the answer.
+ */
+function sendWithoutHost(target: string, body: string): Promise<Answer> {
+  const request = [
+    `POST ${target} HTTP/1.0`,
+    "Content-Type: application/json",
+    "Accept: application/json, text/event-stream",
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    "",
+    body,
+  ].join("\r\n");
+  const secure = BASE.protocol === "https:";
+  const to = {
+    host: BASE.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(BASE.port) || (secure ? 443 : 80),
+  };
+  return new Promise((resolve, reject) => {
+    const socket = secure
+      ? tls.connect({ ...to, servername: BASE.hostname })
+      : net.connect(to);
+    let received = "";
+    socket.setTimeout(20_000, () => socket.destroy(new Error("no answer")));
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => (received += chunk));
+    socket.on("error", reject);
+    socket.on("end", () => {
+      const at = received.indexOf("\r\n\r\n");
+      const [status, ...lines] = received.slice(0, at).split("\r\n");
+      resolve({
+        status: Number(status?.split(" ")[1]),
+        headers: Object.fromEntries(
+          lines.map((line) => {
+            const colon = line.indexOf(":");
+            return [
+              line.slice(0, colon).toLowerCase(),
+              line.slice(colon + 1).trim(),
+            ];
+          }),
+        ),
+        body: received.slice(at + 4),
+      });
+    });
+    socket.write(request);
   });
 }
 
@@ -246,8 +293,6 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
       expect((await send(target, { method })).status).toBe(404);
     });
 
-    // Behind a web server with pages this is a redirect to a page that does
-    // not exist; a server without one answers 404. Neither is the route.
     it.each([
       ["GET", "/HEALTH"],
       ["GET", "/M365/status"],
@@ -255,13 +300,14 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
       ["POST", `/METAMCP/${OPEN}/mcp`],
       ["GET", "/TRPC/frontend.mcpServers.list"],
       ["GET", "/MCP-PROXY/server/mcp"],
+      ["GET", "/api/AUTH/get-session"],
     ])("%s %s reaches no route", async (method, target) => {
       const answer = await send(target, {
         method,
         headers: MCP_HEADERS,
         body: method === "POST" ? initialize : undefined,
       });
-      expect([307, 404]).toContain(answer.status);
+      expect(answer.status).toBe(404);
       expect(answer.headers["mcp-session-id"]).toBeUndefined();
     });
   });
@@ -460,14 +506,16 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
       expect(json(after).error).toBe("Session not found");
     });
 
-    // The Host a caller sends reaches the MCP transport once nothing rewrites
-    // it on the way.
+    // The MCP transport is given the gateway's own Host, so none of these is
+    // refused.
     const publicHost = new URL(ORIGIN).hostname;
     for (const [label, host] of [
       ["with the default port spelled out", `${publicHost}:443`],
       ["in upper case", publicHost.toUpperCase()],
       ["that is an IPv6 address with a port", "[::1]:12008"],
       ["that is an IPv6 address alone", "[2001:db8::1]"],
+      ["that is an IPv6 address written out in full", "[0:0:0:0:0:0:0:1]"],
+      ["that no URL can be made of", "not a host"],
     ]) {
       itWith(
         ["CONTRACT_OPEN_ENDPOINT"],
@@ -483,6 +531,24 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
         },
       );
     }
+
+    itWith(
+      ["CONTRACT_OPEN_ENDPOINT"],
+      "opens a session for an HTTP/1.0 request with no Host",
+      async () => {
+        const answer = await sendWithoutHost(
+          `/metamcp/${OPEN}/mcp`,
+          initialize,
+        );
+        expect(answer.status).toBe(200);
+        const id = answer.headers["mcp-session-id"] as string;
+        expect(id).toBeTruthy();
+        await send(`/metamcp/${OPEN}/mcp`, {
+          method: "DELETE",
+          headers: { ...MCP_HEADERS, "mcp-session-id": id },
+        });
+      },
+    );
 
     it("answers 400 to an HTTP/1.1 request with no Host", async () => {
       const answer = await send(`/metamcp/${OPEN}/mcp`, {
@@ -554,7 +620,7 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
     });
   });
 
-  describe.skipIf(!PAGES)("pages", () => {
+  describe("pages", () => {
     const directives = (answer: Answer) =>
       new Map(
         String(answer.headers["content-security-policy"])
@@ -603,6 +669,32 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
       expect(policy.get("script-src")).toContain("'self'");
       expect(policy.get("script-src")).not.toContain("'unsafe-inline'");
       expect(policy.get("script-src")).not.toContain("'unsafe-eval'");
+    });
+
+    it("serves the script the sign-in page loads, and the one before it", async () => {
+      const answer = await page("/en/login");
+      const scripts = [...answer.body.matchAll(/<script[^>]* src="([^"]+)"/g)];
+      expect(scripts.map(([, src]) => src)).toEqual([
+        "/theme-init.js",
+        expect.stringMatching(/^\/assets\/.+\.js$/),
+      ]);
+      for (const [, src] of scripts) {
+        const script = await send(String(src));
+        expect(script.status).toBe(200);
+        expect(script.headers["content-type"]).toContain("javascript");
+      }
+    });
+
+    it.each([
+      ["GET", "/en/nope"],
+      ["GET", "/nope"],
+      ["GET", "/robots.txt"],
+      ["GET", "/en/mcp-servers/.."],
+      ["GET", "/_next/static/chunk.js"],
+      ["POST", "/en/login"],
+      ["POST", "/register"],
+    ])("answers 404 to %s %s", async (method, target) => {
+      expect((await send(target, { method })).status).toBe(404);
     });
 
     it.each(["/en/register", "/en/cors-error"])(

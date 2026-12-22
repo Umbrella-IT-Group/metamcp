@@ -3,7 +3,7 @@ import "./zod-csp";
 
 import { createRoot } from "react-dom/client";
 
-import { NotFoundError } from "@/lib/navigation.vite";
+import { NotFoundError } from "@/lib/navigation";
 
 import { App } from "./routes";
 

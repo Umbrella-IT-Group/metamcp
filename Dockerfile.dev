@@ -31,9 +31,7 @@ RUN apt-get update && apt-get install -y postgresql-client \
 FROM base AS dev
 WORKDIR /app
 
-ENV NEXT_TELEMETRY_DISABLED 1
 ENV NODE_ENV=development
-ENV WATCHPACK_POLLING=true
 ENV CHOKIDAR_USEPOLLING=true
 
 # Copy package files for dependency installation

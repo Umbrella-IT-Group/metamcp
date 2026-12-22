@@ -341,8 +341,8 @@ export const auth = betterAuth({
   // `ipAddressHeaders`), never from `CF-Connecting-IP`. With no
   // `trustedProxies` configured it accepts the header only when it carries
   // exactly one entry, and behind this deployment's
-  // `client -> Cloudflare -> cloudflared -> Next.js rewrite -> express` chain
-  // it carries more, so the address resolves to null and the limiter falls
+  // `client -> Cloudflare -> cloudflared -> express` chain it can carry more,
+  // and then the address resolves to null and the limiter falls
   // back to the literal key `no-trusted-ip`: ONE shared bucket per path for
   // every caller. It logs a warning once when that happens, so this is loud
   // rather than silent, but the bucket is the problem either way. And the
@@ -475,10 +475,8 @@ export const auth = betterAuth({
     // Host-only session cookie. With crossSubDomainCookies enabled,
     // better-auth 1.7.17 sets the cookie Domain to the APP_URL hostname, so the
     // authenticated session cookie is sent to that host AND every subdomain of
-    // it. The frontend proxies the backend on localhost within one container
-    // (apps/frontend/next.config.js rewrites all of /api/auth, /trpc and
-    // /oauth to http://localhost:12009), so both planes are served from the
-    // single gateway host and nothing needs the cookie shared across
+    // it. One process serves the pages, /api/auth, /trpc and /oauth from the
+    // single gateway host, so nothing needs the cookie shared across
     // subdomains. Disabled means better-auth omits the Domain attribute and the
     // cookie stays host-only, so a future host published beneath the gateway
     // name cannot receive the session. Pin an explicit narrow `domain` here

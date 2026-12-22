@@ -58,11 +58,10 @@ const authorizationRouter = express.Router(oauthRouterOptions);
 /**
  * Frontend path of the consent screen.
  *
- * Deliberately NOT `/oauth/consent`: `apps/frontend/next.config.js` rewrites
- * `/oauth/:path*` to this backend, so any frontend page under `/oauth/` is
- * shadowed by the proxy and never renders. The frontend middleware likewise
- * skips i18n and its auth gate for anything starting with `/oauth`. A path
- * outside that prefix gets the normal locale redirect and session check.
+ * Deliberately NOT `/oauth/consent`: everything under `/oauth` belongs to the
+ * backend, and the web app's page list (packages/zod-types/src/web-routes.ts)
+ * names no page there. A path outside that prefix gets the normal locale
+ * redirect and session check.
  */
 const CONSENT_PAGE_PATH = "/consent";
 

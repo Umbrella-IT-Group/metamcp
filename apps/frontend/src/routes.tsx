@@ -1,5 +1,5 @@
 /**
- * The pages of the static build. Which paths are pages, and which need a
+ * The pages of the app. Which paths are pages, and which need a
  * session, comes from the list the server reads too (@repo/zod-types).
  */
 import { classifyPage, LOCALE, type PageRoute } from "@repo/zod-types";
@@ -37,7 +37,7 @@ import {
   NotFoundError,
   ParamsContext,
   usePathname,
-} from "@/lib/navigation.vite";
+} from "@/lib/navigation";
 
 import { signedOutRedirect } from "./guard";
 

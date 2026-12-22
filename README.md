@@ -377,7 +377,7 @@ This does not close DNS rebinding for same-origin GETs: a browser omits `Origin`
 
 `POST /api/auth/sign-in/email` is the only path this covers, and the exclusions are deliberate. SSO entry (`sign-in/social`, `sign-in/oauth2`) and its callbacks carry no credential and are the flows a lockout would break; `get-session` is read on nearly every page render; `sign-out` must never be answered with "try again later"; and dynamic client registration (`/api/auth/register`) already has its own bucket and is what the loopback OAuth pairing depends on.
 
-The key is the edge-supplied client IP (`CF-Connecting-IP`), the same key the failed-auth, registration and `/trpc` limiters use — not `req.ip`, which is one shared in-container address for every caller behind the frontend rewrite and would make the limiter an organisation-wide lockout rather than a bound. **Requests arriving without that header are exempt rather than pooled into one bucket**, for the same reason: a shared bucket would be the lockout. The honest cost is that a caller reaching the origin directly, beside the tunnel, is not bounded by this.
+The key is the edge-supplied client IP (`CF-Connecting-IP`), the same key the failed-auth, registration and `/trpc` limiters use — not `req.ip`, which behind a tunnel or reverse proxy is one shared address for every caller and would make the limiter an organisation-wide lockout rather than a bound. **Requests arriving without that header are exempt rather than pooled into one bucket**, for the same reason: a shared bucket would be the lockout. The honest cost is that a caller reaching the origin directly, beside the tunnel, is not bounded by this.
 
 Better-auth's own rate limiter stays pinned off and should not be enabled instead. Its address resolution reads `x-forwarded-for` only and accepts it solely when it carries exactly one entry, so behind a proxy chain every caller collapses into the literal bucket `no-trusted-ip` — at 3 sign-ins per 10 seconds, shared globally.
 
@@ -711,8 +711,8 @@ For reverse-proxy (nginx) setups with SSE long connections, see [`nginx.conf.exa
 
 ## Architecture
 
-- **Frontend**: Next.js
-- **Backend**: Express.js + tRPC, hosting MCPs through the TS SDK and an internal proxy
+- **Frontend**: React, built with Vite into static files that the backend serves
+- **Backend**: Express.js + tRPC, one process on port 12008 for the API, the MCP routes and the admin pages, hosting MCPs through the TS SDK and an internal proxy
 - **Auth**: Better Auth
 - **Structure**: Turborepo monorepo (`apps/backend`, `apps/frontend`, `packages/zod-types`), Drizzle migrations, Docker publishing
 - **Stack notes for this fork**: zod v4, `@modelcontextprotocol/sdk` 1.29

@@ -20,7 +20,7 @@ pnpm --filter @repo/zod-types build
 pnpm --filter @repo/trpc build
 pnpm -C apps/backend test
 pnpm -C apps/frontend test
-pnpm -C apps/frontend build:spa
+pnpm -C apps/frontend build
 pnpm check-types
 ```
 

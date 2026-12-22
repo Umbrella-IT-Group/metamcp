@@ -687,12 +687,9 @@ describe("declaredLengthGuard", () => {
     await close(guarded);
   });
 
-  it("refuses above the same 10 MiB the MCP routes and the frontend's forwarding use", () => {
-    // The guard reuses MCP_REQUEST_BODY_LIMIT_BYTES. That constant is pinned
-    // against the frontend's Next.js forwarding limit (10 MiB by default; the
-    // config sets none) in metamcp/mcp-request-body-limit.test.ts, so the two
-    // must move together: raising one without the other either refuses bodies
-    // Next would carry or lets through declared lengths Next never forwards.
+  it("refuses above the same 10 MiB the MCP routes use", () => {
+    // The guard reuses MCP_REQUEST_BODY_LIMIT_BYTES, pinned in
+    // metamcp/mcp-request-body-limit.test.ts.
     expect(MCP_REQUEST_BODY_LIMIT_BYTES).toBe(10 * 1024 * 1024);
     expect(OVER_FORWARDED_BYTES).toBe(MCP_REQUEST_BODY_LIMIT_BYTES + 1);
   });

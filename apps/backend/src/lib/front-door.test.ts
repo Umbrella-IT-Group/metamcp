@@ -1,8 +1,9 @@
 /**
- * The backend answers a public path as the web server in front of it does:
- * one plain form of each path, route prefixes in their exact case, an exit
- * when the port cannot be had, and no dependence on the caller's Host header
- * for the request URLs it builds for itself.
+ * What this process does to a public request before anything routes on it, as
+ * the web server once in front of it did: one plain form of each path, route
+ * prefixes in their exact case, one Host, an exit when the port cannot be had,
+ * and no dependence on the caller's Host header for the request URLs it builds
+ * for itself.
  *
  * The behaviour over a whole gateway is in
  * ../contract/front-door.contract.test.ts. This file holds what needs no
@@ -27,8 +28,15 @@ vi.mock("../db/repositories/users.repo", () => ({
   usersRepository: { isDisabled: vi.fn(async () => false) },
 }));
 
-const { INTERNAL_REQUEST_BASE, exitOnListenError, normalisePath } =
-  await import("./front-door");
+const {
+  GATEWAY_PORT,
+  INTERNAL_REQUEST_BASE,
+  closeAfterHttp10,
+  exitOnListenError,
+  listenPort,
+  normalisePath,
+  replaceHost,
+} = await import("./front-door");
 const { createContext } = await import("../trpc");
 const { authApiRelay } = await import("../routers/auth-relay");
 const { betterAuthMcpMiddleware } = await import(
@@ -126,6 +134,104 @@ describe("normalisePath", () => {
   });
 });
 
+describe("replaceHost", () => {
+  it.each([
+    "gateway.example.test",
+    "not a host",
+    "[0:0:0:0:0:0:0:1]",
+    undefined,
+  ])("gives a request whose Host is %s the gateway's own", (host) => {
+    const req = { headers: { host } } as unknown as express.Request;
+    const next = vi.fn();
+
+    replaceHost(req, {} as express.Response, next);
+
+    expect(req.headers.host).toBe("localhost:12009");
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("closeAfterHttp10", () => {
+  let server: http.Server;
+  let port: number;
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(closeAfterHttp10);
+    // As the MCP SDK answers: a length, and keep-alive whatever was asked.
+    app.post("/", (_req, res) => {
+      res.writeHead(200, { connection: "keep-alive", "content-length": "2" });
+      res.end("ok");
+    });
+    server = app.listen(0);
+    await new Promise((resolve) => server.once("listening", resolve));
+    port = (server.address() as { port: number }).port;
+  });
+  afterAll(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  /** Whether the server closes the connection once it has answered. */
+  const closes = (version: string, headers: string) =>
+    new Promise<boolean>((resolve, reject) => {
+      const socket = net.connect(port, "127.0.0.1");
+      let stillOpen: NodeJS.Timeout | undefined;
+      socket.on("data", () => {
+        stillOpen ??= setTimeout(() => {
+          socket.destroy();
+          resolve(false);
+        }, 500);
+      });
+      socket.on("end", () => {
+        clearTimeout(stillOpen);
+        resolve(true);
+      });
+      socket.on("error", reject);
+      socket.write(
+        `POST / HTTP/${version}\r\n${headers}Content-Length: 0\r\n\r\n`,
+      );
+    });
+
+  it.each([
+    ["an HTTP/1.0 request that asks for nothing", "1.0", "", true],
+    [
+      "an HTTP/1.0 request that asks to close",
+      "1.0",
+      "Connection: close\r\n",
+      true,
+    ],
+    [
+      "an HTTP/1.0 request that asks to keep it",
+      "1.0",
+      "Connection: keep-alive\r\n",
+      false,
+    ],
+    ["an HTTP/1.1 request", "1.1", "Host: localhost\r\n", false],
+  ])(
+    "closes or keeps the connection after %s",
+    async (_name, version, headers, expected) => {
+      expect(await closes(version, headers)).toBe(expected);
+    },
+  );
+});
+
+describe("listenPort", () => {
+  it("is the public port", () => {
+    expect(GATEWAY_PORT).toBe(12008);
+    expect(listenPort({})).toBe(12008);
+  });
+
+  it("moves for the development setup", () => {
+    expect(listenPort({ GATEWAY_DEV_PORT: "12009" })).toBe(12009);
+  });
+
+  // The compose files load .env, and a stray PORT there must not move it.
+  it("does not read PORT", () => {
+    expect(listenPort({ PORT: "3000" })).toBe(12008);
+  });
+});
+
 describe("exitOnListenError", () => {
   const listening = (server: net.Server) =>
     new Promise((resolve) => server.once("listening", resolve));
@@ -161,8 +267,8 @@ describe("exitOnListenError", () => {
 });
 
 /**
- * Behind the web server this process saw one Host, always valid. Reached
- * directly it sees the caller's, and `new URL` throws on a value such as this.
+ * `replaceHost` gives a request that came in through the app a valid Host.
+ * These do not lean on it: `new URL` throws on a value such as this.
  */
 describe("request URLs built in this process", () => {
   const BAD_HOST = "not a host";
@@ -256,6 +362,17 @@ describe("index.ts wiring", () => {
     );
   });
 
+  it("serves the web app after the Host, ahead of helmet and every route", () => {
+    const web = at(/^app\.use\(\n {2}createWebRouter\(/m);
+    expect(at(/^app\.use\(replaceHost\);$/m)).toBeLessThan(web);
+    expect(at(/^app\.use\(normalisePath\);$/m)).toBeLessThan(
+      at(/^app\.use\(replaceHost\);$/m),
+    );
+    expect(at(/^app\.use\(closeAfterHttp10\);$/m)).toBeLessThan(web);
+    expect(web).toBeLessThan(at(/^app\.use\(helmet\(\)\);$/m));
+    expect(web).toBeLessThan(at(/^app\.use\(oauthRouter\);$/m));
+  });
+
   it("normalises the path after the audit context, ahead of every route", () => {
     const normaliser = at(/^app\.use\(normalisePath\);$/m);
     expect(at(/^app\.use\(auditContextMiddleware\);$/m)).toBeLessThan(
@@ -265,7 +382,8 @@ describe("index.ts wiring", () => {
     expect(normaliser).toBeLessThan(at(/^app\.use\(oauthRouter\);$/m));
   });
 
-  it("hands a listen error to the exit", () => {
-    at(/app\.listen\(12009, exitOnListenError\(onListening\)\)/);
+  it("listens on the gateway's port and hands a listen error to the exit", () => {
+    at(/^ {2}const port = listenPort\(process\.env\);$/m);
+    at(/app\.listen\(port, "0\.0\.0\.0", exitOnListenError\(onListening\)\)/);
   });
 });

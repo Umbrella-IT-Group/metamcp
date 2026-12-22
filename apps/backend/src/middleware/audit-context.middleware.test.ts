@@ -5,9 +5,9 @@
  * id (audit rows for one request must be joinable, and rows for different
  * requests must not collide), and the client IP comes from `CF-Connecting-IP`
  * with NO fabricated fallback. A column that says `127.0.0.1` on every row —
- * which is exactly what `req.ip` yields behind the in-container Next.js
- * rewrite — is worse than one that admits it does not know, because the first
- * gets read as evidence.
+ * which is what `req.ip` yields behind a proxy on the same host — is worse
+ * than one that admits it does not know, because the first gets read as
+ * evidence.
  *
  * Also pinned: it always calls next(). It runs ahead of every route in the
  * gateway, so a failure here would be a total outage, not a missing log line.

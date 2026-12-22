@@ -1,46 +1,41 @@
-/**
- * The static build takes its own routing and settings modules by their exact
- * import path. If "@/" matched first, the framework's would be bundled and
- * every page would fail in the browser.
- */
-import { existsSync } from "node:fs";
-import path from "node:path";
-
+/** The development server: what it keeps, what it hands to the gateway. */
 import { CALLBACK_PAGE, PUBLIC_PAGES, SIGNED_IN_PAGES } from "@repo/zod-types";
 import { describe, expect, it } from "vitest";
 
-import config from "./vite.config";
+import config, { allowedHosts, devDocument } from "./vite.config";
 
-const aliases = config.resolve!.alias as {
-  find: RegExp;
-  replacement: string;
-}[];
-
-function resolve(specifier: string): string {
-  const alias = aliases.find(({ find }) => find.test(specifier));
-  return alias ? specifier.replace(alias.find, alias.replacement) : specifier;
-}
-
-const here = (file: string) => path.join(__dirname, file);
-
-describe("vite.config aliases", () => {
-  it.each([
-    ["@/lib/navigation", "lib/navigation.vite.tsx"],
-    ["@/lib/runtime-config", "lib/runtime-config.vite.ts"],
-  ])("swaps %s for %s", (specifier, file) => {
-    expect(resolve(specifier)).toBe(here(file));
-    expect(existsSync(here(file))).toBe(true);
+describe("vite.config dev server", () => {
+  it("listens where the gateway does, and nowhere else instead", () => {
+    expect(config.server).toMatchObject({
+      host: "0.0.0.0",
+      port: 12008,
+      strictPort: true,
+    });
   });
 
-  it.each(["@/lib/env", "@/lib/navigation-state", "@/components/ui/button"])(
-    "resolves %s under the app",
-    (specifier) => {
-      expect(resolve(specifier)).toBe(here(specifier.slice(2)));
-    },
-  );
+  it("answers to the host name of APP_URL", () => {
+    expect(
+      allowedHosts({ APP_URL: "https://gateway.example.test:8443/" }),
+    ).toEqual(["gateway.example.test"]);
+    expect(allowedHosts({})).toEqual([]);
+  });
 
-  it("leaves scoped packages alone", () => {
-    expect(resolve("@repo/zod-types")).toBe("@repo/zod-types");
+  it("writes the title and the published settings into the document", () => {
+    const transform = devDocument({
+      NEXT_PUBLIC_APP_URL: "https://gateway.example.test",
+      NEXT_PUBLIC_BRANDING_PRODUCT_NAME: "Acme <Gateway>",
+      BETTER_AUTH_SECRET: "not-for-the-browser",
+    }).transformIndexHtml as (html: string) => string;
+
+    const html = transform("<head><!--app-head--></head>");
+
+    expect(html).toContain("<title>Acme &lt;Gateway></title>");
+    const data = html.match(/id="app-config">(.*)<\/script>/)![1]!;
+    expect(JSON.parse(data)).toEqual({
+      NEXT_PUBLIC_APP_URL: "https://gateway.example.test",
+      NEXT_PUBLIC_BRANDING_PRODUCT_NAME: "Acme <Gateway>",
+    });
+    expect(data).not.toContain("<");
   });
 });
 

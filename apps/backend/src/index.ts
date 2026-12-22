@@ -1,14 +1,22 @@
+import path from "node:path";
+
 import express from "express";
 import helmet from "helmet";
 
-import { logBasicAuthEnforcementState } from "./auth";
+import { auth, logBasicAuthEnforcementState } from "./auth";
 import { verifyRuntimeDatabaseRole } from "./db/runtime-role-check";
 import { convergeConfiguredAdmins } from "./lib/admin-converge";
 import { warnIfAdminPlaneTokenAuthDisabled } from "./lib/admin-plane-auth";
 import { warnIfApiKeyIpPolicyDisabled } from "./lib/api-key-ip-policy";
 import { authApiCorsMiddleware } from "./lib/cors-policy";
 import { describeDbError } from "./lib/db-error-summary";
-import { exitOnListenError, normalisePath } from "./lib/front-door";
+import {
+  closeAfterHttp10,
+  exitOnListenError,
+  listenPort,
+  normalisePath,
+  replaceHost,
+} from "./lib/front-door";
 import {
   declaredLengthGuard,
   globalBodyParser,
@@ -35,6 +43,7 @@ import { initOAuthDcrMode } from "./routers/oauth/dcr-mode";
 import publicEndpointsRouter from "./routers/public-metamcp";
 import trpcRouter from "./routers/trpc";
 import logger from "./utils/logger";
+import { createSessionCheck, createWebRouter } from "./web";
 
 // Refuse to start when one backend is named in both VERIFIED_CALLER_SERVER_NAMES
 // and M365_INJECTED_SERVER_NAMES: that backend would have two writers for its
@@ -66,13 +75,10 @@ const app = express();
 
 // Drop the `X-Powered-By: Express` banner. It names the framework on
 // every response, which is free reconnaissance and buys the caller nothing.
-// The frontend's equivalent (`X-Powered-By: Next.js`) is turned off with
-// `poweredByHeader: false` in apps/frontend/next.config.js.
 app.disable("x-powered-by");
 
-// A route prefix answers only as it is written, as the web server in front
-// forwards it. Has to come before the first `app.use`: Express reads the
-// setting once, when it builds the router.
+// A route prefix answers only as it is written. Has to come before the first
+// `app.use`: Express reads the setting once, when it builds the router.
 app.set("case sensitive routing", true);
 
 // FIRST registration in this file, and it has to stay first — the mirror of
@@ -87,8 +93,26 @@ app.set("case sensitive routing", true);
 app.use(auditContextMiddleware);
 
 // Backslashes, repeated slashes and trailing slashes are answered with a 308
-// before anything routes on the path. See ./lib/front-door.
+// before anything routes on the path, and the Host every handler reads is the
+// gateway's own. See ./lib/front-door.
 app.use(normalisePath);
+app.use(replaceHost);
+app.use(closeAfterHttp10);
+
+// The web app: its pages and the files they load. Ahead of helmet and the
+// OAuth router, whose headers would otherwise reach every page. Any other
+// request passes through untouched. See ./web.
+app.use(
+  createWebRouter({
+    // The same depth from src/ and from the bundled dist/.
+    frontendDir: path.resolve(import.meta.dirname, "../../frontend"),
+    hasSession: createSessionCheck(
+      (request) => auth.handler(request),
+      // Set, or ./auth would have refused to load.
+      process.env.APP_URL as string,
+    ),
+  }),
+);
 
 // App-wide security response headers, ahead of the body policy and every
 // router. helmet was only mounted per-router on /trpc and /mcp-proxy, so the
@@ -109,7 +133,7 @@ app.use(helmet());
 // lanes. Both ahead of every router, and the guard ahead of every body parser,
 // including each router's own: it answers 413, from the headers alone, any
 // request on any path or method whose declared Content-Length is over the
-// largest body the frontend forwards (10 MiB). Mounted after the audit context
+// largest body the gateway takes (10 MiB). Mounted after the audit context
 // above, which reads no body, so a refusal still carries its request id.
 //
 // The branches live in ./lib/global-body-parser rather than inline here for
@@ -311,16 +335,17 @@ async function start(): Promise<void> {
   // auth.ts is the enforcement point either way.
   await logBasicAuthEnforcementState();
 
+  const port = listenPort(process.env);
   const onListening = async () => {
-    console.log(`Server is running on port 12009`);
-    console.log(`Auth routes available at: http://localhost:12009/api/auth`);
+    console.log(`Server is running on port ${port}`);
+    console.log(`Auth routes available at: http://localhost:${port}/api/auth`);
     console.log(
-      `Public MetaMCP endpoints available at: http://localhost:12009/metamcp`,
+      `Public MetaMCP endpoints available at: http://localhost:${port}/metamcp`,
     );
     console.log(
-      `MCP Proxy routes available at: http://localhost:12009/mcp-proxy`,
+      `MCP Proxy routes available at: http://localhost:${port}/mcp-proxy`,
     );
-    console.log(`tRPC routes available at: http://localhost:12009/trpc`);
+    console.log(`tRPC routes available at: http://localhost:${port}/trpc`);
 
     // Wait a moment for the server to be fully ready to handle incoming connections,
     // then initialize idle servers (prevents connection errors when MCP servers connect back)
@@ -331,7 +356,7 @@ async function start(): Promise<void> {
       initializeIdleServers,
     );
   };
-  const server = app.listen(12009, exitOnListenError(onListening));
+  const server = app.listen(port, "0.0.0.0", exitOnListenError(onListening));
   holdIdleConnections(server);
 }
 
@@ -340,10 +365,9 @@ start().catch((err) => {
   // Exit non-zero rather than return. The rejection happens before
   // `app.listen()`, so nothing is serving, but the database pools and timers
   // opened by the imports above keep the event loop alive: a bare return
-  // leaves a process that never listens and never exits, and the container
-  // around it (whose frontend still answers) looks ready with a dead backend.
-  // Exiting lets the entrypoint see the backend gone and stop the container,
-  // so the restart policy and the operator's alerting both get the failure.
+  // leaves a process that never listens and never exits. The exit ends the
+  // container, so the restart policy and the operator's alerting both get the
+  // failure.
   process.exit(1);
 });
 

@@ -87,9 +87,9 @@ jobs:
       - run: pnpm -C apps/backend test
       - run: pnpm -C apps/frontend test
 
-      # The static build of the web app, which nothing serves yet. Without this
-      # a page change could break it unnoticed.
-      - run: pnpm -C apps/frontend build:spa
+      # The web app the gateway serves. Without this a page change could break
+      # its build unnoticed.
+      - run: pnpm -C apps/frontend build
 
       # Root script — `turbo run check-types` across backend, frontend and
       # @repo/zod-types. `lint` stays out: apps/frontend carries pre-existing

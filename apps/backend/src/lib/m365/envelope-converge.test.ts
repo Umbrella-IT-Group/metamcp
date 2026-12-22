@@ -604,7 +604,7 @@ describe("boot wiring", () => {
   it("index.ts calls convergeM365Envelopes() after the bearer converge and before listening", () => {
     const bearer = INDEX.indexOf("await convergeServerBearerTokens();");
     const envelope = INDEX.indexOf("await convergeM365Envelopes();");
-    const listen = INDEX.indexOf("app.listen(12009");
+    const listen = INDEX.indexOf("app.listen(port,");
 
     expect(INDEX).toContain(
       'import { convergeM365Envelopes } from "./lib/m365/envelope-converge";',

@@ -23,11 +23,9 @@ import { MCP_REQUEST_BODY_LIMIT_BYTES } from "./metamcp/mcp-request-body-limit";
  * `declaredLengthGuard` runs first, on every path and method. A request whose
  * declared Content-Length is over MCP_REQUEST_BODY_LIMIT_BYTES (10 MiB) is
  * answered 413 from its headers, without reading the body. That number is the
- * largest body the frontend forwards: every request reaches this process
- * through a Next.js rewrite, which passes on at most that many bytes of a body
- * and keeps the original Content-Length (lib/metamcp/mcp-request-body-limit).
- * A request declaring more cannot be served in full on any lane, so refusing
- * it at the headers changes no request that can succeed, and it covers every
+ * largest body the gateway takes (lib/metamcp/mcp-request-body-limit). A
+ * request declaring more cannot be served in full on any lane, so refusing it
+ * at the headers changes no request that can succeed, and it covers every
  * named parser below and every router's own parser at once.
  *
  * `globalBodyParser` then picks the lane. It is the FIRST body parser, so the
@@ -154,7 +152,7 @@ function refuseDeclaredBody(
 }
 
 /**
- * Answer any request whose declared body is larger than the frontend forwards
+ * Answer any request whose declared body is larger than the gateway takes
  * with 413, on every path and method. Mounted in index.ts before
  * `globalBodyParser` and every router; see the header.
  *

@@ -18,8 +18,8 @@ import * as schema from "./schema";
  * scanning is exactly the recon such an attack begins with, and not logging it
  * is how the last one stayed invisible. But it also makes an unauthenticated
  * flood a 1:1 request-to-INSERT amplifier, and the failed-attempt rate limiter
- * cannot damp it: that limiter keys on `req.ip`, which behind the
- * in-container Next.js rewrite is the same loopback address for every caller,
+ * cannot damp it: that limiter keys on `req.ip`, which behind a tunnel or
+ * reverse proxy is the same address for every caller,
  * so it is one shared bucket rather than a per-attacker one.
  *
  * On the shared pool (`./index`, pg default `max: 10`, no

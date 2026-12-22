@@ -12,11 +12,9 @@ import { vanillaTrpcClient } from "./trpc";
  * the real code. `auth()` here talks to an authorization server from the
  * browser: it is where a stored client_secret would have been sent to a changed
  * authorization server (GHSA-6qxp-vccf-f47h), and the issuer binding has to
- * hold here. The page used to be served with no Content-Security-Policy; the
- * middleware now gives it the same nonce policy as every other page
- * (middleware.ts, lib/middleware-bypass CSP_ONLY_PREFIXES), whose
- * `connect-src 'self'` applies to this exchange too. The issuer binding does
- * not rely on it.
+ * hold here. This one document's Content-Security-Policy lets it connect to
+ * any https origin for the exchange (apps/backend/src/web); the issuer binding
+ * does not rely on the policy.
  *
  * Resolves to the path to navigate to. Throws when the exchange fails,
  * including when the stored client information is bound to a different
