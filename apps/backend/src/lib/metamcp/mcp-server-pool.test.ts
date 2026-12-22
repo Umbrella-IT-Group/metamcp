@@ -910,6 +910,43 @@ describe("McpServerPool.checkActiveSessionHealth — zombie active-connection sw
     expect(internals.activePingFailures["server-1"]).toBe(1);
   });
 
+  it.each([
+    ["an answer", () => vi.fn().mockResolvedValue({})],
+    [
+      "an answered -32601",
+      () =>
+        vi
+          .fn()
+          .mockRejectedValue(
+            new McpError(ErrorCode.MethodNotFound, "Method not found"),
+          ),
+    ],
+  ])(
+    "forgets a strike once the connection gives %s as the idle spare",
+    async (_what, answering) => {
+      const connection = makePingableClient(false);
+      internals.activeSessions["session-A"] = { "server-1": connection };
+      await internals.checkActiveSessionHealth(); // strike 1
+
+      // Its session leaves, it is kept as the spare, and there it answers.
+      delete internals.activeSessions["session-A"];
+      internals.idleSessions["server-1"] = connection;
+      connection.client.ping = answering();
+      await (
+        pool as never as { checkIdleSessionHealth: () => Promise<void> }
+      ).checkIdleSessionHealth();
+
+      // A new session takes it, and its first miss is a first miss.
+      delete internals.idleSessions["server-1"];
+      internals.activeSessions["session-B"] = { "server-1": connection };
+      connection.client.ping = vi.fn().mockRejectedValue(new Error("silent"));
+      await internals.checkActiveSessionHealth();
+
+      expect(connection.cleanup).not.toHaveBeenCalled();
+      expect(internals.activePingFailures["server-1"]).toBe(1);
+    },
+  );
+
   it("closes every silent connection together when none answers, also one opened since the first check", async () => {
     const old = makePingableClient(false);
     const recent = makePingableClient(false);

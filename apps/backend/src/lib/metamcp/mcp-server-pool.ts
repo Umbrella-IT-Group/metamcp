@@ -278,7 +278,9 @@ export class McpServerPool {
   // active health check unanswered.
   private openedWith = new WeakMap<ConnectedClient, ServerParameters>();
   // Health sweeps in a row each active connection left unanswered; absent
-  // while it answers. A connection is closed for its own count only.
+  // while it answers, also as the idle spare: a strike from an earlier owner
+  // must not count against the next one. A connection is closed for its own
+  // count only.
   private missedPings = new WeakMap<ConnectedClient, number>();
 
   // Per-server timestamp of the most recent successful connection, for
@@ -2123,9 +2125,13 @@ export class McpServerPool {
       try {
         // Ping with a 5-second timeout
         await client.client.ping({ timeout: 5000 });
+        this.missedPings.delete(client);
       } catch (error) {
         // A backend without `ping` answered: alive (see isPingAnsweredError).
-        if (isPingAnsweredError(error)) continue;
+        if (isPingAnsweredError(error)) {
+          this.missedPings.delete(client);
+          continue;
+        }
         // The ping can finish after getSession promoted this client to active
         // and filled idle with a replacement. Only retire the slot we pinged;
         // active clients have their own two-strike health policy below.
