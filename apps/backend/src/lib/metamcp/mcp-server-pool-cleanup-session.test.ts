@@ -1064,3 +1064,186 @@ describe("McpServerPool shared connection ownership and teardown", () => {
     expect(internals.idleSessions).toEqual({});
   });
 });
+
+/**
+ * MCP_SHARE_BACKEND_CONNECTIONS at the pool: which connection a new session is
+ * lent, and which it must never be. The two sessions' traffic on one
+ * connection is covered end to end in metamcp-proxy.shared-connections.test.ts.
+ */
+describe("McpServerPool sharing connections between sessions", () => {
+  type LiveClient = FakeClient & { client: { ping: ReturnType<typeof vi.fn> } };
+  type SharingInternals = Internals & {
+    checkActiveSessionHealth: () => Promise<void>;
+    cleanupExpiredSessions: () => Promise<void>;
+  };
+  const saved = process.env.MCP_SHARE_BACKEND_CONNECTIONS;
+  let opened: LiveClient[];
+  let pool: McpServerPool;
+  let internals: SharingInternals;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    opened = [];
+    vi.mocked(connectMetaMcpClient)
+      .mockReset()
+      .mockImplementation(async () => {
+        const client: LiveClient = Object.assign(makeFakeClient(), {
+          client: { ping: vi.fn().mockResolvedValue({}) },
+        });
+        opened.push(client);
+        return client as unknown as ConnectedClient;
+      });
+    process.env.MCP_SHARE_BACKEND_CONNECTIONS = "true";
+    pool = new PoolConstructor(1, 400, 50);
+    internals = pool as unknown as SharingInternals;
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await pool.cleanupAll();
+    vi.restoreAllMocks();
+    if (saved === undefined) delete process.env.MCP_SHARE_BACKEND_CONNECTIONS;
+    else process.env.MCP_SHARE_BACKEND_CONNECTIONS = saved;
+  });
+
+  const get = (sessionId: string, given: Partial<ServerParameters> = {}) =>
+    pool.getSession(sessionId, "server", { ...params, ...given });
+  /** Lets the background spare finish connecting. */
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  it("holds one connection and one spare however many sessions come", async () => {
+    const first = await get("s0");
+    await settle();
+    for (let i = 1; i < 20; i++) expect(await get(`s${i}`)).toBe(first);
+
+    expect(opened).toHaveLength(2);
+    expect(pool.getPoolStatus()).toMatchObject({
+      idle: 1,
+      active: 1,
+      pending: 0,
+      perServerCounts: { server: 2 },
+    });
+    // Each session is an owner: only the last one to leave gives it up.
+    for (let i = 0; i < 19; i++) await pool.cleanupSession(`s${i}`);
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+    await pool.cleanupSession("s19");
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+    expect(opened[1].cleanup).not.toHaveBeenCalled();
+  });
+
+  it("gives every session a connection when many arrive before any is open, and lends to the ones after them", async () => {
+    const together = await Promise.all(
+      Array.from({ length: 30 }, (_, i) => get(`s${i}`)),
+    );
+    await settle();
+
+    expect(together.every(Boolean)).toBe(true);
+    // No more than without sharing: one each, and the spare.
+    expect(opened.length).toBeLessThanOrEqual(31);
+    const before = opened.length;
+    const later = await Promise.all(
+      Array.from({ length: 30 }, (_, i) => get(`later${i}`)),
+    );
+    expect(opened).toHaveLength(before);
+    expect(new Set(later)).toEqual(new Set([together[0]]));
+  });
+
+  it("lets the extra connections of a rush close, even while sessions keep coming", async () => {
+    await Promise.all(Array.from({ length: 5 }, (_, i) => get(`s${i}`)));
+    await settle();
+    expect(pool.getPoolStatus().active).toBe(5);
+
+    // One session arrives, then the longest idle one leaves, five times over.
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await get(`new${i}`);
+      await pool.cleanupSession(`s${i}`);
+    }
+
+    expect(pool.getPoolStatus()).toMatchObject({ idle: 1, active: 1 });
+  });
+
+  it("passes over a connection that missed its last health check for the next one, until it answers again", async () => {
+    const [first, second] = await Promise.all([get("first"), get("second")]);
+    expect(second).not.toBe(first);
+
+    const stalled = first as unknown as LiveClient;
+    stalled.client.ping.mockRejectedValueOnce(new Error("timed out"));
+    await internals.checkActiveSessionHealth();
+    expect(await get("while-stalled")).toBe(second);
+    expect(await get("first")).toBe(first);
+    expect(stalled.cleanup).not.toHaveBeenCalled();
+
+    await internals.checkActiveSessionHealth();
+    expect(await get("after-it-answered")).toBe(first);
+    expect(stalled.client.ping).toHaveBeenCalledTimes(2);
+  });
+
+  it("never lends a connection that is being closed", async () => {
+    const first = await get("first");
+    expect(await get("second")).toBe(first);
+    const closing = deferred();
+    opened[0].cleanup.mockImplementation(() => closing.promise);
+
+    const invalidation = pool.invalidateServerConnection("first", "server");
+    const next = await get("third");
+    expect(next).toBeDefined();
+    expect(next).not.toBe(first);
+    expect(await get("second")).toBe(next);
+
+    closing.resolve();
+    await invalidation;
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, Partial<ServerParameters>]>([
+    ["address", { url: "http://elsewhere:3000/mcp" }],
+    ["name", { name: "renamed" }],
+    ["bearer", { bearerToken: "enc:v1:other" }],
+    ["headers", { headers: { "X-Tenant": "two" } }],
+    [
+      "OAuth token",
+      { oauth_tokens: { access_token: "new", token_type: "Bearer" } },
+    ],
+  ])(
+    "does not lend a connection opened before the server's %s changed",
+    async (_what, change) => {
+      const before = await get("before");
+      const after = await get("after", change);
+      await settle();
+
+      // A spare opened with the old settings may still be taken, as without
+      // sharing; the connection already in use is not handed on.
+      expect(after).not.toBe(before);
+      expect(await get("before")).toBe(before);
+    },
+  );
+
+  it("still lends after a save that changed nothing about the connection", async () => {
+    const before = await get("before");
+    await settle();
+    await pool.invalidateIdleSession("server", {
+      ...params,
+      description: "Edited",
+      headers: {},
+    });
+
+    expect(await get("after", { description: "Edited", headers: {} })).toBe(
+      before,
+    );
+  });
+
+  it("an expired session only gives up its own hold", async () => {
+    const { configService } = await import("../config.service");
+    vi.mocked(configService.getSessionLifetime).mockResolvedValueOnce(60_000);
+    const shared = await get("idle-too-long");
+    expect(await get("in-use")).toBe(shared);
+    internals.sessionTimestamps["idle-too-long"] = Date.now() - 120_000;
+
+    await internals.cleanupExpiredSessions();
+
+    expect(pool.getActiveSessionIds()).toEqual(["in-use"]);
+    expect(await get("in-use")).toBe(shared);
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+  });
+});

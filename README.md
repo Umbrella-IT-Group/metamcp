@@ -419,6 +419,7 @@ Lazy recovery takes part in the ceiling under the rule "evict, never refuse" (ru
 |---|---|---|
 | `MAX_TOTAL_CONNECTIONS` | `100` | Global backend-connection cap (soft LRU bound). |
 | `MAX_CONNECTIONS_PER_SERVER` | `5` | Per-backend connection cap. |
+| `MCP_SHARE_BACKEND_CONNECTIONS` | off | Client sessions use one connection to a backend between them, instead of one each. Results, progress and cancels still reach only the session they belong to. A backend that keeps state per MCP session then sees one session for every user, and a tool call runs to its end when its client disconnects (a cancel still stops it). Needs the active health check, and `MAX_TOTAL_CONNECTIONS` at twice the number of backends or more. `true`, `1`, `on`, `yes`, `enable` or `enabled` turns it on; an unknown value is off with a warning. Read at start. |
 | `MCP_SESSION_TTL_DAYS` | `7` | Age after which persisted `mcp_sessions` rows are pruned. |
 | `MCP_SESSION_PRUNER_INTERVAL_MS` | `86400000` (24h) | Pruner interval. |
 | `MCP_AUTO_NUKE_ON_CAPABILITY_CHANGE` | `true` | Delete capability-stale sessions on first boot after a capability change. |

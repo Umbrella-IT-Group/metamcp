@@ -89,6 +89,57 @@ function countByServer(serverUuids: Iterable<string>): Map<string, number> {
   return counts;
 }
 
+const SHARE_ON_VALUES = ["true", "1", "on", "yes", "enable", "enabled"];
+const SHARE_OFF_VALUES = ["false", "0", "off", "no", "disable", "disabled"];
+
+/**
+ * `MCP_SHARE_BACKEND_CONNECTIONS`: lend a session a tool-server connection
+ * another session already holds, instead of opening one per session. Off when
+ * unset or empty. A value that is neither an on word nor an off word falls
+ * back to off with a WARN, so a typo is visible.
+ *
+ * It stays off, with a WARN, while the active health check is off: that check
+ * is the only thing that notices a connection that has stopped answering, and
+ * without it every new session would be given that connection for good.
+ */
+function resolveShareConnections(activeHealthCheckEnabled: boolean): boolean {
+  const raw = process.env.MCP_SHARE_BACKEND_CONNECTIONS;
+  const normalised = (raw ?? "").trim().toLowerCase();
+  if (normalised === "" || SHARE_OFF_VALUES.includes(normalised)) return false;
+  if (!SHARE_ON_VALUES.includes(normalised)) {
+    logger.warn(
+      `MCP_SHARE_BACKEND_CONNECTIONS=${raw} invalid; falling back to default false.`,
+    );
+    return false;
+  }
+  if (!activeHealthCheckEnabled) {
+    logger.warn(
+      "MCP_SHARE_BACKEND_CONNECTIONS needs the active health check; connections are not shared while MCP_ACTIVE_HEALTH_CHECK=false.",
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Whether both sets of parameters open the same connection: everything
+ * createMetaMcpClient reads from them. The stored bearer is compared as
+ * stored, the way the repository decides that a save changed a credential.
+ */
+function opensSameConnection(
+  a: ServerParameters,
+  b: ServerParameters,
+): boolean {
+  return (
+    a.name === b.name &&
+    (a.url ?? null) === (b.url ?? null) &&
+    (a.bearerToken ?? null) === (b.bearerToken ?? null) &&
+    (a.oauth_tokens?.access_token ?? null) ===
+      (b.oauth_tokens?.access_token ?? null) &&
+    JSON.stringify(a.headers ?? {}) === JSON.stringify(b.headers ?? {})
+  );
+}
+
 export interface McpServerPoolStatus {
   idle: number;
   active: number;
@@ -217,6 +268,15 @@ export class McpServerPool {
   // debugging of a live pool.
   private readonly activeHealthCheckEnabled: boolean;
 
+  // MCP_SHARE_BACKEND_CONNECTIONS, read once here (resolveShareConnections).
+  private readonly shareConnections: boolean;
+
+  // What decides whether an open connection may be lent while sharing is on:
+  // the parameters it was opened with, and whether it left its most recent
+  // active health ping unanswered.
+  private openedWith = new WeakMap<ConnectedClient, ServerParameters>();
+  private missedLastPing = new WeakSet<ConnectedClient>();
+
   // Per-server timestamp of the most recent successful connection, for
   // /health/upstream (getPoolStatus).
   private serverLastSuccessAt: Record<string, number> = {};
@@ -290,6 +350,9 @@ export class McpServerPool {
     this.minConnectionsPerNamespace = Math.max(0, minConnectionsPerNamespace);
     this.activeHealthCheckEnabled =
       (process.env.MCP_ACTIVE_HEALTH_CHECK || "true").toLowerCase() !== "false";
+    this.shareConnections = resolveShareConnections(
+      this.activeHealthCheckEnabled,
+    );
     this.toolsSweepIntervalMs =
       parseInt(process.env.TOOLS_SWEEP_INTERVAL_SECONDS || "60", 10) * 1000;
     this.startCleanupTimer();
@@ -492,6 +555,39 @@ export class McpServerPool {
   }
 
   /**
+   * The connection to lend a new session while sharing is on: of those another
+   * session holds, the one opened first. (liveClients keeps opening order.)
+   *
+   * Not the at-cap choice above, which follows the least recently used
+   * SESSION. When a tool server restarts, every session reconnects at once and
+   * opens its own. That choice would lend each of those connections in turn,
+   * just before its owner leaves, so none would ever close; always lending the
+   * same one lets the others go.
+   *
+   * Passed over, though the pool may keep them: a connection that missed its
+   * last health ping, and one opened before the server's settings changed. A
+   * connection being closed has no owner left, because every teardown detaches
+   * it first.
+   */
+  private findConnectionToShare(
+    serverUuid: string,
+    params: ServerParameters,
+  ): ConnectedClient | undefined {
+    for (const [client, uuid] of this.liveClients) {
+      if (uuid !== serverUuid || this.missedLastPing.has(client)) continue;
+      const opened = this.openedWith.get(client);
+      if (
+        opened &&
+        opensSameConnection(opened, params) &&
+        this.hasActiveOwner(serverUuid, client)
+      ) {
+        return client;
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * Get or create a session for a specific MCP server
    */
   async getSession(
@@ -522,6 +618,22 @@ export class McpServerPool {
       // simply not counted toward any floor.
       if (namespaceUuid) {
         this.sessionToNamespace[sessionId] = namespaceUuid;
+      }
+    }
+
+    // Sharing on: borrow a connection another session holds before taking the
+    // spare. This session becomes one more owner, exactly as at the cap below;
+    // cleanupSession closes or recycles a connection only when its last owner
+    // leaves.
+    if (this.shareConnections) {
+      const shared = this.findConnectionToShare(serverUuid, params);
+      if (shared) {
+        logger.debug(
+          `Sharing an open connection for server ${serverUuid} with session ${sessionId}`,
+        );
+        this.activeSessions[sessionId][serverUuid] = shared;
+        this.sessionToServers[sessionId].add(serverUuid);
+        return shared;
       }
     }
 
@@ -737,6 +849,7 @@ export class McpServerPool {
       // Convert the attempt reservation to a live-client reservation before
       // returning to the caller. Its publication happens in a later microtask.
       this.liveClients.set(connectedClient, params.uuid);
+      this.openedWith.set(connectedClient, params);
       this.releaseConnectionReservation(reservation);
       // Also the late-connect path for a connect shutdown stopped waiting
       // for: its client is closed here, never returned for publication.
@@ -2022,9 +2135,15 @@ export class McpServerPool {
         clients.map((c) => c.client.ping({ timeout: 5000 })),
       );
       // An answered -32601 is a live connection (see isPingAnsweredError).
-      const deadCount = results.filter(
-        (r) => r.status === "rejected" && !isPingAnsweredError(r.reason),
-      ).length;
+      const dead = clients.filter((_, i) => {
+        const r = results[i];
+        return r.status === "rejected" && !isPingAnsweredError(r.reason);
+      });
+      const deadCount = dead.length;
+      // From the first miss on, getSession lends these to no new session;
+      // whether they are closed is still decided by the two strikes below.
+      for (const client of clients) this.missedLastPing.delete(client);
+      for (const client of dead) this.missedLastPing.add(client);
 
       if (deadCount === 0) {
         delete this.activePingFailures[serverUuid];
