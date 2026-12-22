@@ -511,22 +511,23 @@ export class McpServerPool {
     callsEnded: Promise<void>,
   ): Promise<void> {
     this.finishingClients.set(client, serverUuid);
-    let longestCallMs = DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS;
-    try {
-      longestCallMs = await configService.getMcpMaxTotalTimeout();
-    } catch (error) {
-      logger.warn(
-        "Failed to get the MCP max total timeout from config, using the default:",
-        describeDbError(error),
-      );
-    }
     let limit: NodeJS.Timeout | undefined;
-    await Promise.race([
-      callsEnded,
-      new Promise<void>((resolve) => {
-        limit = setTimeout(resolve, longestCallMs);
-      }),
-    ]);
+    const limitReached = new Promise<void>((resolve) => {
+      const closeIn = (ms: number) => {
+        clearTimeout(limit);
+        if (this.finishingClients.has(client)) limit = setTimeout(resolve, ms);
+      };
+      // The default holds until the setting is read, so a database that does
+      // not answer keeps no connection open.
+      closeIn(DEFAULT_MCP_MAX_TOTAL_TIMEOUT_MS);
+      configService.getMcpMaxTotalTimeout().then(closeIn, (error) => {
+        logger.warn(
+          "Failed to get the MCP max total timeout from config, using the default:",
+          describeDbError(error),
+        );
+      });
+    });
+    await Promise.race([callsEnded, limitReached]);
     clearTimeout(limit);
     // Shutdown, or a caller that needed its place, may have closed it already.
     if (this.finishingClients.has(client)) {
@@ -563,6 +564,14 @@ export class McpServerPool {
       return !this.liveClients.has(client);
     }
     return false;
+  }
+
+  /**
+   * Would a new spare take its place from a connection that finishes its
+   * calls? A caller is worth that at the total cap, a spare is not.
+   */
+  private spareWouldCutCalls(): boolean {
+    return this.finishingClients.size > 0 && !this.canCreateConnection();
   }
 
   private detachServerClients(serverUuid: string): Set<ConnectedClient> {
@@ -1083,7 +1092,10 @@ export class McpServerPool {
     // Don't create if at per-server cap (#260) — happens before the
     // generation-tracking guard from #273 to short-circuit cap-blocked
     // calls without entering the concurrency-protected critical section.
-    if (!this.canCreateConnectionForServer(serverUuid)) {
+    if (
+      !this.canCreateConnectionForServer(serverUuid) ||
+      this.spareWouldCutCalls()
+    ) {
       return;
     }
 
@@ -1140,8 +1152,11 @@ export class McpServerPool {
       return;
     }
 
-    // Check per-server cap before spawning a background idle
-    if (!this.canCreateConnectionForServer(serverUuid)) {
+    // Check the caps before spawning a background idle
+    if (
+      !this.canCreateConnectionForServer(serverUuid) ||
+      this.spareWouldCutCalls()
+    ) {
       return;
     }
 

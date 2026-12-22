@@ -106,11 +106,6 @@ vi.mock("./metamcp-middleware/filter-tools.functional", () => ({
   createFilterCallToolMiddleware: () => (next: unknown) => next,
   createFilterListToolsMiddleware: () => (next: unknown) => next,
 }));
-vi.mock("./metamcp-middleware/tool-overrides.functional", () => ({
-  createToolOverridesCallToolMiddleware: () => (next: unknown) => next,
-  createToolOverridesListToolsMiddleware: () => (next: unknown) => next,
-  mapOverrideNameToOriginal: vi.fn(async (name: string) => name),
-}));
 
 import { metamcpLogStore } from "./log-store";
 import { McpServerPool } from "./mcp-server-pool";

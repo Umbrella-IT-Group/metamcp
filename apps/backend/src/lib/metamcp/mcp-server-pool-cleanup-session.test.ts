@@ -1347,6 +1347,25 @@ describe("McpServerPool giving up a connection with calls running on it", () => 
     expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it("does not wait for a setting that never arrives", async () => {
+    const { configService } = await import("../config.service");
+    vi.mocked(configService.getMcpMaxTotalTimeout).mockReturnValue(
+      new Promise(() => {}),
+    );
+    await get("a");
+    await get("b", "other");
+    await pool.invalidateServerConnection("a", "server");
+    await pool.invalidateServerConnection("b", "other");
+
+    opened[0].endCalls();
+    await settle();
+    expect(opened[0].cleanup).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(opened[1].cleanup).toHaveBeenCalledTimes(1);
+    vi.mocked(configService.getMcpMaxTotalTimeout).mockResolvedValue(60_000);
+  });
+
   it("ignores a drop it reports later, but not one of the connection that replaced it", async () => {
     await get("a");
     opened[0].drop();
@@ -1414,6 +1433,26 @@ describe("McpServerPool giving up a connection with calls running on it", () => 
     await internals.createIdleSession("server", params);
     expect(opened).toHaveLength(1);
     expect(opened[0].cleanup).not.toHaveBeenCalled();
+  });
+
+  it("does not make room for a spare at the total cap either", async () => {
+    start(2);
+    await get("a");
+    await pool.invalidateServerConnection("a", "server");
+    // From here on a new connection brings its spare, as in production.
+    vi.mocked(internals.createIdleSessionAsync).mockRestore();
+
+    expect(await get("a")).toBe(opened[1]);
+    await settle();
+    await internals.createIdleSession("server", params);
+    expect(opened).toHaveLength(2);
+    expect(opened[0].cleanup).not.toHaveBeenCalled();
+
+    // With its place free again, the spare is opened.
+    opened[0].endCalls();
+    await settle();
+    await internals.createIdleSession("server", params);
+    expect(opened).toHaveLength(3);
   });
 
   it("goes before another server's connection at the total cap, and after a spare", async () => {

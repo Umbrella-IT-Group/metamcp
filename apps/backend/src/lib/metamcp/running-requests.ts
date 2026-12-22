@@ -103,7 +103,7 @@ export class RunningRequests {
         !request ||
         !this.running.has(request) ||
         !response.body ||
-        !response.headers.get("content-type")?.includes("text/event-stream")
+        !isEventStream(response)
       ) {
         return response;
       }
@@ -124,6 +124,12 @@ export class RunningRequests {
       this.lastEnded();
     }
   }
+}
+
+/** As the SDK decides it: a media type has no case and may have parameters. */
+function isEventStream(response: Response): boolean {
+  const type = response.headers.get("content-type") ?? "";
+  return type.split(";")[0].trim().toLowerCase() === "text/event-stream";
 }
 
 /** `body` unchanged, with a call to `ended` once it is over or breaks. */
