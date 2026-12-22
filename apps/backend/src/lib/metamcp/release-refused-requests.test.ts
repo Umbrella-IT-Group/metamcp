@@ -1,6 +1,7 @@
 /**
  * A request the tool server refuses must leave nothing on its connection
- * (release-refused-requests.ts). The client comes from the production factory
+ * (release-refused-requests.ts), and a connection that was given up must end
+ * the calls it has and take no others (running-requests.ts). The client comes from the production factory
  * and the SDK is the real one, so an SDK upgrade that renames the private
  * fields, or a factory that stops applying the cleanup, fails here. Only the
  * transport is replaced.
@@ -23,6 +24,7 @@ vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
 vi.mock("../config.service", () => ({ configService: {} }));
 
 import { createMetaMcpClient } from "./client";
+import { asHousekeeping } from "./running-requests";
 
 const closers: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -71,7 +73,7 @@ async function connected() {
     }
     return send(message, options);
   };
-  const { client } = createMetaMcpClient({
+  const { client, requests } = createMetaMcpClient({
     uuid: "server-ninja",
     name: "ninja",
     description: "",
@@ -90,7 +92,9 @@ async function connected() {
       CallToolResultSchema,
       { onprogress: () => undefined, signal },
     );
-  return { client, call, running, sent };
+  /** Give the connection up, as the pool does. */
+  const finish = () => requests?.finish();
+  return { client, finish, call, running, sent };
 }
 
 describe("a request the tool server refused", () => {
@@ -136,5 +140,51 @@ describe("a request the tool server refused", () => {
     ]);
     await expect(client.ping()).resolves.toEqual({});
     expect(heldBy(client)).toEqual({ responses: 0, progress: 0 });
+  });
+});
+
+describe("a connection that was given up", () => {
+  const refusal = expect.objectContaining({ message: "Not connected" });
+
+  it("answers the calls it has, sends no other, and reports when the last has ended", async () => {
+    const { client, finish, call, running, sent } = await connected();
+    const slow = [call("slow"), call("slow")];
+    await vi.waitFor(() => expect(running).toHaveLength(2));
+
+    const ended = vi.fn();
+    void finish()?.then(ended);
+    const sentBefore = sent.length;
+    await expect(call("quick")).rejects.toEqual(refusal);
+    await expect(client.ping()).rejects.toEqual(refusal);
+    expect(sent).toHaveLength(sentBefore);
+
+    running[0]();
+    expect((await slow[0]).content).toEqual([{ type: "text", text: "slow" }]);
+    expect(ended).not.toHaveBeenCalled();
+    running[1]();
+    expect((await slow[1]).content).toEqual([{ type: "text", text: "slow" }]);
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not wait for a request the gateway made for itself", async () => {
+    const { client, finish, sent } = await connected();
+    // The ping is on its way and has no answer yet.
+    const ping = client.ping(asHousekeeping({ timeout: 5_000 }));
+    expect(sent.at(-1)).toBe("ping");
+    expect(finish()).toBeUndefined();
+    await ping;
+  });
+
+  it("waits for a call until it is cancelled", async () => {
+    const { finish, call, running } = await connected();
+    const abort = new AbortController();
+    const slow = call("slow", abort.signal).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(running).toHaveLength(1));
+
+    const ended = finish();
+    expect(ended).toBeDefined();
+    abort.abort(new Error("stop"));
+    await ended;
+    expect(await slow).toBeInstanceOf(Error);
   });
 });

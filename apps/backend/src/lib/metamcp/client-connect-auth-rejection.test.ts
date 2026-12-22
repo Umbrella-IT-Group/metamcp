@@ -1,7 +1,8 @@
 /**
  * A backend that answers the handshake with HTTP 401/403 stops the connect
- * after one attempt and is named as a credentials rejection; a refusal of one
- * later POST over a live connection is an answer to one request, not a drop.
+ * after one attempt and is named as a credentials rejection; an HTTP error
+ * answer to one later POST over a live connection is an answer to one request,
+ * not a drop, unless it says that the server no longer knows our session.
  *
  * Real SDK `Client` and `StreamableHTTPClientTransport` with a fake `fetch`
  * (the transport boundary), so the error shapes are the SDK's own. Oracles:
@@ -184,7 +185,7 @@ describe("connect-time HTTP 401/403", () => {
   });
 });
 
-describe("a 401/403 answer to one POST over a live connection", () => {
+describe("an HTTP error answer to one POST over a live connection", () => {
   async function connected(state: Backend) {
     const onTransportDrop = vi.fn();
     const hook = vi.fn();
@@ -197,7 +198,7 @@ describe("a 401/403 answer to one POST over a live connection", () => {
     return { client, attempt, onTransportDrop, hook };
   }
 
-  it.each([401, 403] as const)(
+  it.each([400, 401, 403, 429, 500, 502, 503])(
     "does not run the drop path for %s, sets no pool state, and announces it once",
     async (status) => {
       const state = backend({ call: status });
@@ -223,7 +224,7 @@ describe("a 401/403 answer to one POST over a live connection", () => {
     },
   );
 
-  describe("narrowness: every other transport error still drops", () => {
+  describe("narrowness: a lost session and every other transport error still drop", () => {
     async function dropFor(error: Error) {
       const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
       const state = backend({});
@@ -256,9 +257,31 @@ describe("a 401/403 answer to one POST over a live connection", () => {
       expect(drop).toHaveBeenCalledWith("error", expect.any(Error));
     });
 
-    it("a 502 answer to a POST still drops", async () => {
+    it.each([
+      [404, "Session not found"],
+      [404, "no body the gateway knows"],
+      [
+        400,
+        '{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}',
+      ],
+      [400, "Bad Request: No valid session ID provided"],
+      [
+        400,
+        '{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: Server not initialized"},"id":null}',
+      ],
+    ])(
+      "an answer that says the session is gone (%s, %s) still drops",
+      async (status, body) => {
+        const drop = await dropFor(
+          new StreamableHTTPError(status, `Error POSTing to endpoint: ${body}`),
+        );
+        expect(drop).toHaveBeenCalledWith("error", expect.any(Error));
+      },
+    );
+
+    it("a stream refused with a 502 still drops", async () => {
       const drop = await dropFor(
-        new StreamableHTTPError(502, "Error POSTing to endpoint: bad gateway"),
+        new StreamableHTTPError(502, "Failed to open SSE stream: Bad Gateway"),
       );
       expect(drop).toHaveBeenCalledWith("error", expect.any(Error));
     });

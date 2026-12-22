@@ -25,7 +25,9 @@ import { describeConnectError, formatConnectionAge } from "./connect-error";
 import { connectFailureReasonOf } from "./connect-failure-reason";
 import { metamcpLogStore } from "./log-store";
 import { releaseRefusedRequests } from "./release-refused-requests";
+import { RunningRequests } from "./running-requests";
 import { resolveServerBearerToken } from "./server-bearer-crypto";
+import { refusedPostStatus } from "./session-error";
 import { createGuardedFetch, type McpUrlGuardOptions } from "./url-guard";
 import {
   getVerifiedCallerFetchForServer,
@@ -215,6 +217,12 @@ export interface ConnectedClient {
    */
   onTransportDrop?: TransportDropCallback;
   /**
+   * Take no new request on this connection, and resolve when the last call
+   * running on it has ended. Undefined when none is running. The pool calls
+   * it once, when it gives the connection up; `cleanup` is still what closes.
+   */
+  finishCalls?: () => Promise<void> | undefined;
+  /**
    * Set of fan-out subscribers for upstream `tools/list_changed` propagation.
    * Populated by the proxy layer (one per upstream `Server` that this
    * backend client is feeding). Cleared by `cleanup`. The pool's
@@ -332,6 +340,7 @@ export const createMetaMcpClient = (
 ): {
   client: Client | undefined;
   transport: StreamableHTTPClientTransport | undefined;
+  requests?: RunningRequests;
 } => {
   if (!serverParams.url) {
     metamcpLogStore.addLog(serverParams.name, "error", "The server has no URL");
@@ -390,16 +399,22 @@ export const createMetaMcpClient = (
   // `injectedFetch` is always undefined, because a server in both lists is
   // refused at boot and again here. See `verified-caller.ts`.
   //
-  // Outermost: the caller-asserted X-MCP-Actor of the inbound request this
+  // Around that: the caller-asserted X-MCP-Actor of the inbound request this
   // request serves, read at send time from the request-scoped binding so a
   // pooled connection never carries one caller's label on another's call.
   // See `asserted-actor.ts`.
+  //
+  // Outermost, and changing nothing on the wire: which calls are still running
+  // on this connection. See `running-requests.ts`.
+  const requests = new RunningRequests();
   const transport = new StreamableHTTPClientTransport(new URL(transformedUrl), {
     requestInit: {
       headers,
     },
-    fetch: withAssertedActor(
-      getVerifiedCallerFetchForServer(serverParams.name, guardedFetch),
+    fetch: requests.watch(
+      withAssertedActor(
+        getVerifiedCallerFetchForServer(serverParams.name, guardedFetch),
+      ),
     ),
   });
 
@@ -419,7 +434,8 @@ export const createMetaMcpClient = (
     },
   );
   releaseRefusedRequests(client);
-  return { client, transport };
+  requests.track(client);
+  return { client, transport, requests };
 };
 
 /**
@@ -541,7 +557,7 @@ export const connectMetaMcpClient = async (
     // dropped socket (container replace) from a connect-time failure
     // (backend down) that the connect-attempt log already covers.
     let connectedAt: number | undefined;
-    // Whether this connection already announced an HTTP 401/403 answer to a
+    // Whether this connection already announced an HTTP error answer to a
     // POST (see transport.onerror): the first is one event, later ones debug.
     let announcedPostRefusal = false;
 
@@ -550,6 +566,7 @@ export const connectMetaMcpClient = async (
       const result = createClient(serverParams);
       client = result.client;
       transport = result.transport;
+      const requests = result.requests;
 
       if (!client || !transport) {
         return undefined;
@@ -634,8 +651,8 @@ export const connectMetaMcpClient = async (
         // fan-out, all because one user had not enrolled. The caller still
         // gets the typed error, so the proxy answers the consumer with the
         // enrollment prompt and logs the one refusal line. A genuine drop
-        // (a plain "terminated", ECONNREFUSED, a 5xx, "Connection closed")
-        // is not a broker error and falls through unchanged.
+        // (a plain "terminated", ECONNREFUSED, "Connection closed") is not a
+        // broker error and falls through unchanged.
         if (isM365BrokerError(transportError)) {
           if (isPerUserBrokerError(transportError)) {
             // The user's own enrollment state; the proxy's refusal line is
@@ -652,22 +669,27 @@ export const connectMetaMcpClient = async (
           }
           return;
         }
-        // The backend answered one POST with HTTP 401 or 403 over a
-        // connection that is alive. Like the broker refusal above, that is
-        // an answer to one request, not a drop: the backend can refuse one
-        // caller per call (it sees the verified caller on each request),
-        // and running the drop path invalidated every session's pooled
-        // connection for the server and re-notified every consumer because
-        // of it. The caller still gets the error. Only the POST shapes
-        // qualify: a refused stream ("Failed to open SSE stream") means the
-        // channel is dead and keeps the drop path. A sustained refusal still
-        // converges: the active health ping gets the same answer, counts
-        // failures and invalidates, and the next connect then names the
-        // credentials rejection.
+        // The backend answered one POST with an HTTP error over a connection
+        // that is alive. Like the broker refusal above, that is the answer to
+        // one request, not a drop: the backend can refuse one caller per call
+        // (it sees the verified caller on each request) or fail on one call,
+        // and running the drop path took every session's pooled connection
+        // for the server away because of it. The caller still gets the error.
+        // Only the POST shapes qualify: a refused stream ("Failed to open SSE
+        // stream") means the channel is dead and keeps the drop path, and so
+        // does an answer that says our session is gone (refusedPostStatus),
+        // because a replaced server has forgotten all of them. A sustained
+        // refusal still converges: the active health ping gets the same
+        // answer, counts failures and closes the connection, and the next
+        // connect then names a credentials rejection.
         const authRejection = classifyBackendAuthRejection(transportError);
-        if (authRejection?.via === "post") {
+        const refusedStatus =
+          authRejection?.via === "post"
+            ? authRejection.status
+            : refusedPostStatus(transportError);
+        if (refusedStatus !== undefined) {
           // Fixed text and status only; the body is the backend's text.
-          const refusalText = `A request to the backend was answered with HTTP ${authRejection.status}; the connection is alive, so it stays pooled`;
+          const refusalText = `A request to the backend was answered with HTTP ${refusedStatus}; the connection is alive, so it stays pooled`;
           if (!announcedPostRefusal) {
             announcedPostRefusal = true;
             metamcpLogStore.record({
@@ -691,18 +713,22 @@ export const connectMetaMcpClient = async (
         // A refused stream still drops, but its backend response body must
         // reach neither the event nor the pool callback, which logs it too.
         const dropError = authRejection ? new Error(detail) : transportError;
-        logger.warn(
-          `Transport error for server ${serverParams.name} (${serverParams.uuid}): ${detail} (${age})`,
-          ...(authRejection ? [] : [transportError]),
-        );
-        metamcpLogStore.record({
-          category: "connection",
-          serverName: serverParams.name,
-          serverUuid: serverParams.uuid,
-          level: "warn",
-          message: `Transport error (backend drop, ${detail}, ${age})`,
-          ...(authRejection ? {} : { error: transportError }),
-        });
+        // A connection the pool has given up fails to reopen its stream until
+        // its last call ends. That is no news, and the pool ignores the drop.
+        if (!requests?.finishing) {
+          logger.warn(
+            `Transport error for server ${serverParams.name} (${serverParams.uuid}): ${detail} (${age})`,
+            ...(authRejection ? [] : [transportError]),
+          );
+          metamcpLogStore.record({
+            category: "connection",
+            serverName: serverParams.name,
+            serverUuid: serverParams.uuid,
+            level: "warn",
+            message: `Transport error (backend drop, ${detail}, ${age})`,
+            ...(authRejection ? {} : { error: transportError }),
+          });
+        }
         if (onTransportDrop) {
           try {
             onTransportDrop("error", dropError);
@@ -758,6 +784,7 @@ export const connectMetaMcpClient = async (
       const capturedClient = client;
       return {
         client,
+        finishCalls: requests && (() => requests.finish()),
         cleanup: async () => {
           // Mark closing BEFORE we tear the transport down so any
           // `onclose` the SDK fires synchronously during `transport.close()`
