@@ -87,6 +87,10 @@ export function __resetAdminPlaneDisabledWarningForTesting(): void {
  * fingerprint of the token, never the token itself. The fingerprint (sha256 +
  * last4) correlates repeated use of one key across rows and joins against
  * api_keys.key_hash without the audit table ever holding the secret.
+ *
+ * One log line beside it: an alert that reads logs, not the database, can then
+ * fire on the use of one key, such as a sealed emergency key. The uuid is not a
+ * secret; nothing derived from the token goes into the line.
  */
 function emitAccepted(
   req: express.Request,
@@ -95,6 +99,7 @@ function emitAccepted(
   keyUuid: string,
   scope: "sync" | "operator",
 ): void {
+  logger.info(`[admin-key] accepted key=${keyUuid} scope=${scope}`);
   try {
     const ctx = auditRequestContext(req);
     emit({

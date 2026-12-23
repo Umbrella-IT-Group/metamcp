@@ -165,6 +165,31 @@ describe("resolveAdminPlaneSession — accepted", () => {
     const cred = (rows[0].detail as { key: { last4: string } }).key;
     expect(cred.last4).toBe(ADMIN_PLANE_KEY.slice(-4));
   });
+
+  it("logs one line that names the key by its uuid and nothing of its value", async () => {
+    validateAdminPlaneApiKeyMock.mockResolvedValue({
+      ...activeAdminOwner(),
+      scope: "operator",
+    });
+
+    await resolveAdminPlaneSession(ADMIN_PLANE_KEY, makeReq());
+
+    // An alert matches this text: change both together.
+    expect(loggerMock.info.mock.calls).toEqual([
+      [`[admin-key] accepted key=${KEY_UUID} scope=operator`],
+    ]);
+  });
+
+  it("logs no accepted line for a refused key", async () => {
+    validateAdminPlaneApiKeyMock.mockResolvedValue({
+      valid: false,
+      reason: "inactive",
+    });
+
+    await resolveAdminPlaneSession(ADMIN_PLANE_KEY, makeReq());
+
+    expect(loggerMock.info).not.toHaveBeenCalled();
+  });
 });
 
 describe("resolveAdminPlaneSession — rejected (fail-closed)", () => {
