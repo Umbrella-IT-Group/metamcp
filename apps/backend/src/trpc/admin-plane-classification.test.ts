@@ -51,7 +51,6 @@ const ROUTERS = [
   "mcpServers",
   "namespaces",
   "endpoints",
-  "oauth",
   "oauthClients",
   "oauthTokens",
   "users",
@@ -147,7 +146,9 @@ describe("classification", () => {
     // TEST-EDIT (SPEC, stdio removal): mcpServers.resetErrors gone, 98 to 97.
     // TEST-EDIT: namespaces.updateToolOverrides removed, 97 to 96.
     // TEST-EDIT (SPEC, import removal): mcpServers.bulkImport gone, 96 to 95.
-    expect(ALL).toHaveLength(95);
+    // TEST-EDIT (SPEC, outbound sign-in removal): oauth.get and oauth.upsert
+    // gone, 95 to 93.
+    expect(ALL).toHaveLength(93);
   });
 
   it("lists as operator mutations exactly the operator procedures that are mutations", () => {

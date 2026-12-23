@@ -33,9 +33,6 @@ vi.mock("undici", () => ({
 // DATABASE_URL); stub it out to keep this a pure unit test, matching
 // client.test.ts.
 vi.mock("../../db/repositories/index", () => ({ mcpServersRepository: {} }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../config.service", () => ({
   configService: { getMcpMaxAttempts: vi.fn().mockResolvedValue(3) },
 }));

@@ -1,9 +1,8 @@
 /**
  * MINOR sweep (independent security review, 2026-07-14): gate
  * tools.create/tools.sync (curation-class, same rationale as
- * namespaces.updateToolStatus — writes to the shared tools catalog),
- * logs.clear (destructive, gateway-wide), and oauth.upsert (writes upstream
- * MCP-server OAuth credentials, a server-config surface) to adminProcedure.
+ * namespaces.updateToolStatus — writes to the shared tools catalog) and
+ * logs.clear (destructive, gateway-wide) to adminProcedure.
  * `logs.clear` has since been REMOVED outright — see its describe block
  * below, which now asserts absence.
  *
@@ -18,11 +17,7 @@
  * `namespaces.refresh-tools.impl.test.ts`.
  */
 
-import {
-  createLogsRouter,
-  createOAuthRouter,
-  createToolsRouter,
-} from "@repo/trpc";
+import { createLogsRouter, createToolsRouter } from "@repo/trpc";
 import { describe, expect, it, vi } from "vitest";
 
 const adminCtx = {
@@ -138,41 +133,6 @@ describe("logs.clear — removed, not gated", () => {
     // they render the same events.
     await expect(
       router.createCaller(memberCtx).history({}),
-    ).rejects.toMatchObject({ code: "FORBIDDEN" });
-  });
-});
-
-describe("oauth.upsert — admin gate", () => {
-  const buildRouter = () =>
-    createOAuthRouter({
-      get: vi.fn().mockResolvedValue({ success: false, error: "not found" }),
-      upsert: vi.fn().mockResolvedValue({
-        success: true,
-        data: {
-          uuid: "22222222-2222-4222-8222-222222222222",
-          mcp_server_uuid: "11111111-1111-4111-8111-111111111111",
-          client_information: null,
-          tokens: null,
-          code_verifier: null,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        message: "ok",
-      }),
-    });
-
-  const upsertInput = {
-    mcp_server_uuid: "11111111-1111-4111-8111-111111111111",
-  };
-
-  it("admin allowed, member FORBIDDEN", async () => {
-    const router = buildRouter();
-
-    const adminResult = await router.createCaller(adminCtx).upsert(upsertInput);
-    expect(adminResult.success).toBe(true);
-
-    await expect(
-      router.createCaller(memberCtx).upsert(upsertInput),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });

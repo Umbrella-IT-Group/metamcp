@@ -11,16 +11,7 @@
  * dependency graph.
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { describe, expect, it, vi } from "vitest";
-
-// `./cold-connect-broker-fallback` pulls in `./utils` for `sanitizeName`,
-// and that module also imports `oauthSessionsRepository` (unrelated to
-// `sanitizeName` — a shared-module artifact) which throws at import time
-// without a live DATABASE_URL. Same workaround `client-connect.test.ts`
-// uses to keep this a pure unit test.
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
+import { describe, expect, it } from "vitest";
 
 import { M365BrokerError } from "../m365/errors";
 import {

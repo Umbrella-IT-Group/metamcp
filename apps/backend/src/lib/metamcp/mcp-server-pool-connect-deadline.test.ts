@@ -120,9 +120,6 @@ vi.mock("../../db/repositories/index", () => ({
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { ServerParameters } from "@repo/zod-types";
 

@@ -22,9 +22,9 @@ function subscribe(listener: () => void) {
 }
 
 /**
- * Go to an address. Another origin, a path that is not a page, and the two
- * pages the server sends with a content security policy of their own (consent
- * and the OAuth callback) are loaded as documents.
+ * Go to an address. Another origin, a path that is not a page, and the consent
+ * page, which the server sends with a content security policy of its own, are
+ * loaded as documents.
  */
 export function navigate(href: string, { replace = false } = {}): void {
   const url = new URL(href, window.location.href);
@@ -32,7 +32,7 @@ export function navigate(href: string, { replace = false } = {}): void {
     url.origin === window.location.origin ? classifyPage(url.pathname) : null;
   const path = page?.kind === "add-locale" ? page.to : url.pathname;
 
-  if (!page || page.kind === "callback" || path === `/${LOCALE}/consent`) {
+  if (!page || path === `/${LOCALE}/consent`) {
     if (replace) window.location.replace(url.href);
     else window.location.assign(url.href);
     return;

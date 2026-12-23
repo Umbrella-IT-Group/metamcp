@@ -41,46 +41,9 @@ vi.mock("@/lib/trpc", () => {
   };
 });
 
-const { clearAuth, redirectAuth, saveVerifier } = vi.hoisted(() => ({
-  clearAuth: vi.fn(),
-  redirectAuth: vi.fn(),
-  saveVerifier: vi.fn(),
-}));
-
-vi.mock("@/lib/oauth-provider", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/oauth-provider")>()),
-  createAuthProvider: () => ({
-    redirectUrl: "https://gateway.example.test/fe-oauth/callback",
-    clientMetadata: {
-      redirect_uris: ["https://gateway.example.test/fe-oauth/callback"],
-    },
-    clientInformation: async () => ({
-      client_id: "inspector",
-      issuer: "https://login.example.test",
-    }),
-    tokens: async () => undefined,
-    codeVerifier: async () => "saved-verifier",
-    saveTokens: vi.fn(),
-    redirectToAuthorization: redirectAuth,
-    saveCodeVerifier: saveVerifier,
-    clear: clearAuth,
-  }),
-}));
-
 vi.mock("@/lib/env", () => ({
   getAppUrl: () => "https://gateway.example.test",
 }));
-
-// Only the hook's own import is replaced; the SDK's transports keep the real
-// module.
-vi.mock("@modelcontextprotocol/sdk/client/auth.js", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@modelcontextprotocol/sdk/client/auth.js")
-  >()),
-  auth: vi.fn(),
-}));
-
-import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 
 import { useConnection } from "@/hooks/useConnection";
 
@@ -244,14 +207,6 @@ async function mounted(props: Props) {
 
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  vi.mocked(auth).mockReset();
-  clearAuth.mockClear();
-  redirectAuth.mockReset().mockImplementation((authorizationUrl: URL) => {
-    window.location.href = authorizationUrl.href;
-  });
-  saveVerifier.mockReset().mockImplementation((verifier: string) => {
-    sessionStorage.setItem("test-code-verifier", verifier);
-  });
 });
 
 afterEach(() => {
@@ -405,255 +360,29 @@ describe("the connection hook's attempts", () => {
       expect(hook.current.connectionStatus).toBe("connected");
       expect(hook.current.mcpClient).toBe(net.attempts[0]?.client);
     });
-
-    it("does not start the sign-in flow or retry for a superseded attempt", async () => {
-      const net = network();
-      const first = gate();
-      net.connectGates.push(first);
-      vi.stubGlobal("sessionStorage", {
-        setItem: vi.fn(),
-        getItem: vi.fn(),
-        removeItem: vi.fn(),
-      });
-      vi.mocked(auth).mockResolvedValue("AUTHORIZED");
-      const hook = await mounted(TARGET_A);
-
-      const slow = await hook.start(() => hook.current.connect());
-      await supersede(hook);
-      expect(net.attempts).toHaveLength(2);
-
-      await hook.complete(slow, () =>
-        first.fail(new Error("401 Unauthorized")),
-      );
-
-      expect(auth).not.toHaveBeenCalled();
-      expect(net.attempts).toHaveLength(2);
-      expect(hook.current.connectionStatus).toBe("connected");
-      expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-    });
   });
 
-  it("blocks SDK-managed sign-in after a late handshake 401", async () => {
-    const realConnect = Client.prototype.connect;
-    const net = network();
-    // The first attempt uses the real SDK handshake and OAuth path. The
-    // replacement connects immediately through network()'s normal stub.
-    vi.mocked(Client.prototype.connect).mockImplementationOnce(async function (
-      this: Client,
-      transport: Transport,
-    ) {
-      net.attempts.push({ client: this, transport });
-      await realConnect.call(this, transport);
-    });
-    const unauthorized = gate();
-    const requested = gate();
-    const target: Props = {
-      ...TARGET_A,
-      isMetaMCP: false,
-      url: "https://backend-a.example.test/mcp",
-    };
-    const resourcePath = "/mcp-proxy/server/mcp";
-    const location = { href: "https://gateway.example.test/inspector" };
-    vi.stubGlobal("window", { ...window, location });
-    const stored = new Map<string, string>();
-    vi.stubGlobal("sessionStorage", {
-      setItem: (key: string, value: string) => stored.set(key, value),
-      getItem: (key: string) => stored.get(key) ?? null,
-      removeItem: (key: string) => stored.delete(key),
-    });
-    const discovery = vi.fn();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request) => {
-        const url = new URL(
-          input instanceof Request ? input.url : String(input),
-        );
-        if (url.pathname === "/mcp-proxy/server/health") {
-          return new Response(JSON.stringify({ status: "ok" }));
-        }
-        if (url.pathname === resourcePath) {
-          requested.open();
-          await unauthorized.promise;
-          return new Response("Unauthorized", { status: 401 });
-        }
-        if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
-          discovery();
-          return Response.json({
-            resource: `https://gateway.example.test${resourcePath}`,
-            authorization_servers: ["https://login.example.test"],
-          });
-        }
-        if (
-          url.href ===
-          "https://login.example.test/.well-known/oauth-authorization-server"
-        ) {
-          return Response.json({
-            issuer: "https://login.example.test",
-            authorization_endpoint: "https://login.example.test/authorize",
-            token_endpoint: "https://login.example.test/token",
-            response_types_supported: ["code"],
-            code_challenge_methods_supported: ["S256"],
-          });
-        }
-        throw new Error(`Unexpected request: ${url.href}`);
-      }),
-    );
-    const hook = await mounted(target);
-    const pending = await hook.start(() => hook.current.connect());
-    await requested.promise;
-    expect(hook.current.connectionStatus).toBe("connecting");
-
-    await hook.render({
-      ...target,
-      url: "https://backend-b.example.test/mcp",
-    });
-    await hook.run(() => hook.current.connect());
-    await hook.complete(pending, unauthorized.open);
-
-    expect(discovery).toHaveBeenCalled();
-    expect(auth).not.toHaveBeenCalled();
-    expect(redirectAuth).not.toHaveBeenCalled();
-    expect(saveVerifier).not.toHaveBeenCalled();
-    expect(location.href).toBe("https://gateway.example.test/inspector");
-    expect(stored.has("test-code-verifier")).toBe(false);
-    expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-    expect(hook.current.connectionStatus).toBe("connected");
-    await hook.unmount();
-  });
-
-  it("blocks hook-managed sign-in that becomes stale during authorization", async () => {
-    const net = network();
-    const handshake = gate();
-    net.connectGates.push(handshake);
-    const signingIn = gate();
-    vi.mocked(auth).mockImplementation(async (provider) => {
-      await signingIn.promise;
-      await provider.saveCodeVerifier("stale-verifier");
-      await provider.redirectToAuthorization(
-        new URL("https://login.example.test/authorize"),
-      );
-      return "REDIRECT";
-    });
-    vi.stubGlobal("sessionStorage", {
-      setItem: vi.fn(),
-      getItem: vi.fn(),
-      removeItem: vi.fn(),
-    });
-    vi.stubGlobal("window", {
-      ...window,
-      location: { href: "https://gateway.example.test/inspector" },
-    });
-    const hook = await mounted(TARGET_A);
-    const pending = await hook.start(() => hook.current.connect());
-    await hook.run(async () => {
-      handshake.fail(new Error("401 Unauthorized"));
-      await settle();
-    });
-    expect(auth).toHaveBeenCalledOnce();
-    await hook.render(TARGET_B);
-    await hook.run(() => hook.current.connect());
-    await hook.complete(pending, signingIn.open);
-
-    expect(saveVerifier).not.toHaveBeenCalled();
-    expect(redirectAuth).not.toHaveBeenCalled();
-    expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-    expect(hook.current.connectionStatus).toBe("connected");
-    await hook.unmount();
-  });
-
-  it("still retries once after a sign-in", async () => {
+  // The pages connect again whenever the status is "disconnected", so a
+  // refusal has to end in "error", after one attempt, or they would knock for
+  // ever. The proxy relays a backend's HTTP status in the error's data.
+  it.each([
+    ["the gateway's own 401", new Error("401 Unauthorized")],
+    [
+      "a backend's 401 relayed by the proxy",
+      new McpError(-32001, "Streamable HTTP error", { httpStatus: 401 }),
+    ],
+  ])("ends in error, without a retry, on %s", async (_label, refusal) => {
     const net = network();
     const first = gate();
     net.connectGates.push(first);
-    vi.stubGlobal("sessionStorage", {
-      setItem: vi.fn(),
-      getItem: vi.fn(),
-      removeItem: vi.fn(),
-    });
-    vi.mocked(auth).mockResolvedValue("AUTHORIZED");
-    const hook = await mounted(TARGET_A);
+    const hook = await mounted({ ...TARGET_A, isMetaMCP: false });
 
     const started = await hook.start(() => hook.current.connect());
-    await hook.complete(started, () =>
-      first.fail(new Error("401 Unauthorized")),
-    );
+    await hook.complete(started, () => first.fail(refusal));
 
-    expect(auth).toHaveBeenCalledTimes(1);
-    expect(net.attempts).toHaveLength(2);
-    expect(hook.current.connectionStatus).toBe("connected");
-    expect(hook.current.mcpClient).toBe(net.attempts[1]?.client);
-  });
-
-  // The proxy relays a Streamable HTTP backend's 401 with its status in the
-  // error's data (`isRelayedUpstream401`); an empty 401 body leaves no "401"
-  // in the message the text checks look for.
-  describe("a backend HTTP status relayed by the proxy", () => {
-    const relayed = (httpStatus: number) =>
-      new McpError(
-        -32001,
-        "Streamable HTTP error: Error POSTing to endpoint: ",
-        {
-          code: httpStatus,
-          httpStatus,
-          message: "Streamable HTTP error: Error POSTing to endpoint: ",
-        },
-      );
-
-    async function failFirstAttemptWith(error: Error, retryError?: Error) {
-      const net = network();
-      const first = gate();
-      net.connectGates.push(first);
-      const retry = gate();
-      if (retryError) net.connectGates.push(retry);
-      vi.stubGlobal("sessionStorage", {
-        setItem: vi.fn(),
-        getItem: vi.fn(),
-        removeItem: vi.fn(),
-      });
-      vi.mocked(auth).mockResolvedValue("AUTHORIZED");
-      const hook = await mounted({
-        ...TARGET_A,
-        isMetaMCP: false,
-      });
-      const started = await hook.start(() => hook.current.connect());
-      if (retryError) {
-        await hook.run(async () => {
-          first.fail(error);
-          await settle();
-        });
-        await hook.complete(started, () => retry.fail(retryError));
-      } else {
-        await hook.complete(started, () => first.fail(error));
-      }
-      return { net, hook };
-    }
-
-    it("starts the sign-in flow on a relayed 401 whose message has no status", async () => {
-      const { net, hook } = await failFirstAttemptWith(relayed(401));
-
-      expect(auth).toHaveBeenCalledTimes(1);
-      expect(net.attempts).toHaveLength(2);
-      expect(hook.current.connectionStatus).toBe("connected");
-    });
-
-    it("does not start the sign-in flow on another relayed status", async () => {
-      const { net, hook } = await failFirstAttemptWith(relayed(503));
-
-      expect(auth).not.toHaveBeenCalled();
-      expect(net.attempts).toHaveLength(1);
-      expect(hook.current.connectionStatus).toBe("error");
-    });
-
-    it("stops if the backend still returns 401 after a successful refresh", async () => {
-      const { net, hook } = await failFirstAttemptWith(
-        relayed(401),
-        relayed(401),
-      );
-
-      expect(auth).toHaveBeenCalledTimes(1);
-      expect(net.attempts).toHaveLength(2);
-      expect(hook.current.connectionStatus).toBe("error");
-    });
+    expect(net.attempts).toHaveLength(1);
+    expect(hook.current.connectionStatus).toBe("error");
+    await hook.unmount();
   });
 
   it("does not let an attempt finish after disconnect", async () => {
@@ -765,7 +494,6 @@ describe("the connection hook's attempts", () => {
     expect(hook.current.mcpClient).toBe(newer);
 
     await hook.complete(disconnecting, close.open);
-    expect(clearAuth).not.toHaveBeenCalled();
     expect(hook.current.mcpClient).toBe(newer);
     expect(hook.current.connectionStatus).toBe("connected");
     expect(net.closed).toEqual([net.attempts[0]?.client]);
@@ -907,37 +635,6 @@ describe("the connection hook's attempts", () => {
     await hook.unmount();
   });
 
-  it("keeps the sign-in verifier on unmount and ignores a late authorization result", async () => {
-    const net = network();
-    const handshake = gate();
-    net.connectGates.push(handshake);
-    const signingIn = gate();
-    vi.mocked(auth).mockImplementation(async () => {
-      await signingIn.promise;
-      return "AUTHORIZED";
-    });
-    vi.stubGlobal("sessionStorage", {
-      setItem: vi.fn(),
-      getItem: vi.fn(),
-      removeItem: vi.fn(),
-    });
-    const hook = await mounted(TARGET_A);
-    const pending = await hook.start(() => hook.current.connect());
-    await hook.run(async () => {
-      handshake.fail(new Error("401 Unauthorized"));
-      await settle();
-    });
-    expect(auth).toHaveBeenCalledOnce();
-
-    // OAuth can navigate away while connect() is still awaiting auth().
-    // Clearing credentials here would delete the callback's code verifier.
-    await hook.unmount();
-    expect(clearAuth).not.toHaveBeenCalled();
-    await hook.complete(pending, signingIn.open);
-    expect(net.attempts).toHaveLength(1);
-    expect(net.closed).toEqual([net.attempts[0]?.client]);
-  });
-
   it("leaves connecting after an unload cancels a pending handshake", async () => {
     const net = network();
     const handshake = gate();
@@ -958,7 +655,6 @@ describe("the connection hook's attempts", () => {
       }
     });
     expect(hook.current.connectionStatus).toBe("disconnected");
-    expect(clearAuth).not.toHaveBeenCalled();
     await hook.complete(pending, handshake.open);
     expect(hook.current.mcpClient).toBeNull();
     expect(hook.current.connectionStatus).toBe("disconnected");

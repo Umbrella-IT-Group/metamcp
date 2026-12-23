@@ -6,7 +6,6 @@ import { createEndpointsRouter } from "./endpoints";
 import { createLogsRouter } from "./logs";
 import { createMcpServersRouter } from "./mcp-servers";
 import { createNamespacesRouter } from "./namespaces";
-import { createOAuthRouter } from "./oauth";
 import { createOAuthClientsRouter } from "./oauth-clients";
 import { createOAuthTokensRouter } from "./oauth-tokens";
 import { createToolsRouter } from "./tools";
@@ -15,7 +14,6 @@ import { createUsersRouter } from "./users";
 export { createMcpServersRouter };
 export { createNamespacesRouter };
 export { createEndpointsRouter };
-export { createOAuthRouter };
 export { createOAuthClientsRouter };
 export { createOAuthTokensRouter };
 export { createToolsRouter };
@@ -30,7 +28,6 @@ export const createFrontendRouter = (implementations: {
   mcpServers: Parameters<typeof createMcpServersRouter>[0];
   namespaces: Parameters<typeof createNamespacesRouter>[0];
   endpoints: Parameters<typeof createEndpointsRouter>[0];
-  oauth: Parameters<typeof createOAuthRouter>[0];
   oauthClients: Parameters<typeof createOAuthClientsRouter>[0];
   oauthTokens: Parameters<typeof createOAuthTokensRouter>[0];
   users: Parameters<typeof createUsersRouter>[0];
@@ -45,7 +42,6 @@ export const createFrontendRouter = (implementations: {
     mcpServers: createMcpServersRouter(implementations.mcpServers),
     namespaces: createNamespacesRouter(implementations.namespaces),
     endpoints: createEndpointsRouter(implementations.endpoints),
-    oauth: createOAuthRouter(implementations.oauth),
     oauthClients: createOAuthClientsRouter(implementations.oauthClients),
     oauthTokens: createOAuthTokensRouter(implementations.oauthTokens),
     users: createUsersRouter(implementations.users),

@@ -1,10 +1,10 @@
 /**
  * The security headers of the web app's pages and files.
  *
- * Scripts are the strict part, because the signed-in app holds tool server
- * OAuth tokens in sessionStorage and an injected script is how they would be
- * read out. Every script of the static build is a file of this origin, so
- * `script-src` is `'self'` alone: no nonce, no inline script, no eval.
+ * Scripts are the strict part, because an injected script would act with the
+ * signed-in person's session. Every script of the static build is a file of
+ * this origin, so `script-src` is `'self'` alone: no nonce, no inline script,
+ * no eval.
  * `style-src` keeps `'unsafe-inline'` because the component libraries set style
  * attributes at run time.
  */
@@ -13,14 +13,9 @@ import type { ServerResponse } from "node:http";
 export interface CspOptions {
   /** Extra `form-action` sources; only the consent document has any. */
   formActionSources?: readonly string[];
-  /** Extra `connect-src` sources; only the OAuth callback document has any. */
-  connectSources?: readonly string[];
 }
 
-export function buildCsp({
-  formActionSources = [],
-  connectSources = [],
-}: CspOptions = {}): string {
+export function buildCsp({ formActionSources = [] }: CspOptions = {}): string {
   return [
     "default-src 'self'",
     "base-uri 'self'",
@@ -32,7 +27,7 @@ export function buildCsp({
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "font-src 'self' data:",
-    `connect-src ${["'self'", ...connectSources].join(" ")}`,
+    "connect-src 'self'",
   ].join("; ");
 }
 

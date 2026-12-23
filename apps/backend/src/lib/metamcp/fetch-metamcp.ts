@@ -10,7 +10,6 @@ import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
 import { db } from "../../db/index";
-import { oauthSessionsRepository } from "../../db/repositories/index";
 import { mcpServersTable, namespaceServerMappingsTable } from "../../db/schema";
 
 /** One server mounted in a namespace, whatever its mount status and type. */
@@ -132,22 +131,6 @@ export async function getNamespaceListingServers(
       continue;
     }
 
-    // Fetch OAuth tokens from OAuth sessions table
-    const oauthSession = await oauthSessionsRepository.findByMcpServerUuid(
-      server.uuid,
-    );
-    let oauthTokens = null;
-
-    if (oauthSession && oauthSession.tokens) {
-      oauthTokens = {
-        access_token: oauthSession.tokens.access_token,
-        token_type: oauthSession.tokens.token_type,
-        expires_in: oauthSession.tokens.expires_in,
-        scope: oauthSession.tokens.scope,
-        refresh_token: oauthSession.tokens.refresh_token,
-      };
-    }
-
     listing.routable[server.uuid] = {
       uuid: server.uuid,
       name: server.name,
@@ -157,7 +140,6 @@ export async function getNamespaceListingServers(
       headers: server.headers || {},
       created_at: server.created_at?.toISOString() || new Date().toISOString(),
       status: server.status.toLowerCase(),
-      oauth_tokens: oauthTokens,
       bearerToken: server.bearerToken,
     };
   }

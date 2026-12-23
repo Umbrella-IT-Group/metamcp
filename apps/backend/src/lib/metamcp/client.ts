@@ -350,14 +350,11 @@ export const createMetaMcpClient = (
     ...storedHeadersForPool(serverParams),
   };
 
-  // Check for authentication - prioritize OAuth tokens, fallback to
-  // bearerToken. The stored bearer is an `enc:v1:` envelope at rest, so it is
-  // decrypted here at the point of use; the plaintext exists only transiently
-  // while the header is built. A row that cannot be resolved yields no header
+  // The stored bearer is an `enc:v1:` envelope at rest, so it is decrypted
+  // here at the point of use; the plaintext exists only transiently while the
+  // header is built. A row that cannot be resolved yields no header
   // (fail-closed) rather than a broken credential.
-  const authToken =
-    serverParams.oauth_tokens?.access_token ||
-    resolveServerBearerToken(serverParams.bearerToken);
+  const authToken = resolveServerBearerToken(serverParams.bearerToken);
   if (authToken) {
     headers["Authorization"] = `Bearer ${authToken}`;
   }

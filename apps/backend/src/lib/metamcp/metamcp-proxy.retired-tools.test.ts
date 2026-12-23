@@ -81,9 +81,6 @@ vi.mock("../../db/schema", () => ({}));
 vi.mock("../../db/repositories/namespaces.repo", () => ({
   namespacesRepository: { findServersForNamespaceToolName: findServersMock },
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 // Nothing in this file should import the real audit repository: it needs the
 // database mocked away above. The audit sink is pinned in beforeEach so the
 // lazy import never starts, and the afterAll below fails the file if anything

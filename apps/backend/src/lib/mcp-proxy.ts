@@ -6,7 +6,6 @@ import {
   isJSONRPCRequest,
   isJSONRPCResultResponse,
 } from "@modelcontextprotocol/sdk/types.js";
-import type { RelayedUpstreamHttpErrorData } from "@repo/zod-types";
 
 import logger from "@/utils/logger";
 
@@ -79,8 +78,8 @@ function onServerError(error: Error) {
  * The HTTP status a backend answered a relayed request with, read only from
  * the SDK transport errors that carry one, and only when it is a real status
  * (100 to 599). `StreamableHTTPError` keeps it in `.code` alone: the message
- * of an empty 401 body is just "Error POSTing to endpoint: ", so the Inspector
- * could not tell it had to start the OAuth flow.
+ * of an empty 401 body is just "Error POSTing to endpoint: ", so the caller
+ * could not tell that the server had refused its credentials.
  */
 export function upstreamHttpStatus(error: unknown): number | undefined {
   if (error instanceof StreamableHTTPError) {
@@ -99,8 +98,8 @@ export function upstreamHttpStatus(error: unknown): number | undefined {
 
 /**
  * The JSON-RPC error a failed send is answered with. A backend HTTP failure
- * carries its status in `data` (`RelayedUpstreamHttpErrorData`, read by the
- * Inspector's `isRelayedUpstream401`), and a 401 says so in the message too.
+ * carries its status in `data`, and a 401 says so in the message too. `code`
+ * in `data` keeps the shape the serialised error object had.
  */
 function toJsonRpcError(error: Error) {
   const httpStatus = upstreamHttpStatus(error);
@@ -113,11 +112,7 @@ function toJsonRpcError(error: Error) {
       httpStatus === 401
         ? `Upstream returned HTTP 401 Unauthorized: ${error.message}`
         : error.message,
-    data: {
-      code: httpStatus,
-      httpStatus,
-      message: error.message,
-    } satisfies RelayedUpstreamHttpErrorData,
+    data: { code: httpStatus, httpStatus, message: error.message },
   };
 }
 

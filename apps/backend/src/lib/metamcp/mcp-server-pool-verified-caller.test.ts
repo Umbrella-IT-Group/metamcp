@@ -125,9 +125,6 @@ vi.mock("../../db/repositories/index", () => ({ mcpServersRepository: {} }));
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { ServerParameters } from "@repo/zod-types";

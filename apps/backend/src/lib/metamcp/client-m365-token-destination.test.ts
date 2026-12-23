@@ -37,9 +37,6 @@ vi.mock("../m365/mint-service", () => ({
 }));
 
 vi.mock("../../db/repositories/index", () => ({ mcpServersRepository: {} }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../config.service", () => ({
   configService: { getMcpMaxAttempts: vi.fn().mockResolvedValue(3) },
 }));

@@ -25,9 +25,6 @@ vi.mock("@/utils/logger", () => ({
 }));
 vi.mock("@/db", () => ({ db: {}, pool: { on: vi.fn() } }));
 vi.mock("@/db/repositories", () => ({ mcpServersRepository: {} }));
-vi.mock("@/db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("@/db/repositories/mcp-sessions.repo", () => ({
   mcpSessionsRepository: {
     persist: vi.fn().mockResolvedValue(undefined),

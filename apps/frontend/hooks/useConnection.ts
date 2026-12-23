@@ -1,7 +1,3 @@
-import {
-  auth,
-  type OAuthClientProvider,
-} from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   StreamableHTTPClientTransport,
@@ -10,20 +6,13 @@ import {
 import { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ClientRequest } from "@modelcontextprotocol/sdk/types.js";
-import { isRelayedUpstream401 } from "@repo/zod-types";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { SESSION_KEYS } from "@/lib/constants";
-
 import { ConnectionStatus } from "../lib/constants";
 import { getAppUrl } from "../lib/env";
 import { resolveRequestTimeouts } from "../lib/mcp-request-options";
-import {
-  createAuthProvider,
-  scopeAuthProviderToAttempt,
-} from "../lib/oauth-provider";
 import { trpc } from "../lib/trpc";
 import { useStableCallback } from "./useStableCallback";
 
@@ -80,7 +69,6 @@ export function useConnection({
   includeInactiveServers = false,
   enabled = true,
 }: UseConnectionOptions) {
-  const authProvider = createAuthProvider(mcpServerUuid, url);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("disconnected");
   const [mcpClient, setMcpClient] = useState<Client | null>(null);
@@ -95,11 +83,11 @@ export function useConnection({
   // is current only while the counter still holds its number. A newer
   // connect(), a disconnect(), a change of what the hook connects to and an
   // unmount each move the counter on. An attempt that was waiting (on the
-  // proxy health check, the handshake or a sign-in) finds out it was
-  // superseded when it resumes, closes what it opened, and leaves the state and
-  // the hook's sign-in flow alone. Without this the attempt that finishes last
-  // decides which connection the page holds, and a slow connect to the target
-  // the person just left replaces the one they selected.
+  // proxy health check or the handshake) finds out it was superseded when it
+  // resumes, closes what it opened, and leaves the state alone. Without this
+  // the attempt that finishes last decides which connection the page holds,
+  // and a slow connect to the target the person just left replaces the one
+  // they selected.
   const attemptRef = useRef(0);
 
   // Fetch timeout configurations from the database
@@ -185,23 +173,6 @@ export function useConnection({
     }
   });
 
-  const is401Error = useStableCallback((error: unknown): boolean => {
-    return Boolean(
-      // A tool server's 401, relayed by the proxy with its status in `data` (an
-      // empty 401 body leaves no "401" in the text).
-      isRelayedUpstream401(error) ||
-        (error instanceof Error && error.message.includes("401")) ||
-        (error instanceof Error && error.message.includes("Unauthorized")) ||
-        // Handle fetch errors that might come from streamable HTTP
-        (error instanceof TypeError && error.message.includes("401")) ||
-        // Handle response errors
-        (error &&
-          typeof error === "object" &&
-          "status" in error &&
-          (error as { status: number }).status === 401),
-    );
-  });
-
   const isProxyAuthError = useStableCallback((error: unknown): boolean => {
     return (
       error instanceof Error &&
@@ -209,242 +180,195 @@ export function useConnection({
     );
   });
 
-  const handleAuthError = useStableCallback(
-    async (error: unknown, attemptAuthProvider: OAuthClientProvider) => {
-      if (is401Error(error)) {
-        sessionStorage.setItem(SESSION_KEYS.SERVER_URL, url || "");
-        sessionStorage.setItem(SESSION_KEYS.MCP_SERVER_UUID, mcpServerUuid);
+  const connect = useStableCallback(async (): Promise<void> => {
+    // A page can have queued disconnect().then(connect) before it unmounts.
+    // Invalidation alone cannot stop that later call taking a fresh token.
+    if (!mountedRef.current) return;
 
-        const result = await auth(attemptAuthProvider, {
-          serverUrl: url || "",
-        });
-        return result === "AUTHORIZED";
-      }
-      return false;
-    },
-  );
+    // Taking the next number supersedes every earlier attempt, the ones
+    // still in flight included, even when this call returns early below.
+    attemptRef.current += 1;
+    const attempt = attemptRef.current;
+    const isCurrent = () => attemptRef.current === attempt;
 
-  const connect = useStableCallback(
-    async (_e?: unknown, retryCount: number = 0): Promise<void> => {
-      // A page can have queued disconnect().then(connect) before it unmounts.
-      // Invalidation alone cannot stop that later call taking a fresh token.
-      if (!mountedRef.current) return;
+    // Skip connection if hook is disabled
+    if (!enabled) {
+      console.warn("Cannot connect: useConnection hook is disabled");
+      setConnectionStatus("disconnected");
+      return;
+    }
 
-      // Taking the next number supersedes every earlier attempt, the ones
-      // still in flight included, even when this call returns early below.
-      attemptRef.current += 1;
-      const attempt = attemptRef.current;
-      const isCurrent = () => attemptRef.current === attempt;
-      const attemptAuthProvider = scopeAuthProviderToAttempt(
-        authProvider,
-        isCurrent,
-      );
+    // The page reads this to show progress and to know a connect is under
+    // way, so a second connect is not started for the same target.
+    setConnectionStatus("connecting");
+    const previous = activeConnectionRef.current;
+    activeConnectionRef.current = null;
+    setMcpClient(null);
 
-      // Skip connection if hook is disabled
-      if (!enabled) {
-        console.warn("Cannot connect: useConnection hook is disabled");
-        setConnectionStatus("disconnected");
-        return;
-      }
-
-      // The page reads this to show progress and to know a connect is under
-      // way, so a second connect is not started for the same target.
-      setConnectionStatus("connecting");
-      const previous = activeConnectionRef.current;
-      activeConnectionRef.current = null;
-      setMcpClient(null);
-
-      // The capabilities are what a tool server sees when a detail page
-      // connects, and a server may list its tools by them, so they stay.
-      const client = new Client(
-        {
-          name: "metamcp-proxy",
-          version: "2.0.0",
-        },
-        {
-          capabilities: {
-            sampling: {},
-            roots: {
-              listChanged: true,
-            },
+    // The capabilities are what a tool server sees when a detail page
+    // connects, and a server may list its tools by them, so they stay.
+    const client = new Client(
+      {
+        name: "metamcp-proxy",
+        version: "2.0.0",
+      },
+      {
+        capabilities: {
+          sampling: {},
+          roots: {
+            listChanged: true,
           },
         },
-      );
+      },
+    );
 
-      // What this attempt has opened, so it can close it when it turns out to
-      // be superseded. Ending the session comes first for the same reason as
-      // in disconnect(): close() aborts the transport, after which the DELETE
-      // could not be sent. Neither step sends a cancellation, and neither may
-      // throw into the caller; a failure is reported and the attempt ends.
-      let transport: Transport | undefined;
+    // What this attempt has opened, so it can close it when it turns out to
+    // be superseded. Ending the session comes first for the same reason as
+    // in disconnect(): close() aborts the transport, after which the DELETE
+    // could not be sent. Neither step sends a cancellation, and neither may
+    // throw into the caller; a failure is reported and the attempt ends.
+    let transport: Transport | undefined;
 
-      const abandon = () => closeConnection(client, transport);
+    const abandon = () => closeConnection(client, transport);
 
-      // Direct connect() calls can replace an already published connection.
-      // Close it before opening another, including when the new attempt fails
-      // or the page unmounts while that attempt is still connecting.
-      if (previous) {
-        await closeConnection(previous.client, previous.transport);
-        if (!isCurrent()) {
-          await abandon();
-          return;
-        }
-      }
-
-      try {
-        await checkProxyHealth();
-      } catch {
-        // checkProxyHealth has logged the reason.
-        if (!isCurrent()) {
-          await abandon();
-          return;
-        }
-        setConnectionStatus("error-connecting-to-proxy");
-        return;
-      }
+    // Direct connect() calls can replace an already published connection.
+    // Close it before opening another, including when the new attempt fails
+    // or the page unmounts while that attempt is still connecting.
+    if (previous) {
+      await closeConnection(previous.client, previous.transport);
       if (!isCurrent()) {
         await abandon();
         return;
       }
+    }
+
+    try {
+      await checkProxyHealth();
+    } catch {
+      // checkProxyHealth has logged the reason.
+      if (!isCurrent()) {
+        await abandon();
+        return;
+      }
+      setConnectionStatus("error-connecting-to-proxy");
+      return;
+    }
+    if (!isCurrent()) {
+      await abandon();
+      return;
+    }
+
+    try {
+      // Inject auth manually instead of through the transport, because we're
+      // connecting through the gateway's proxy first.
+      const headers: HeadersInit = {};
+
+      if (bearerToken) {
+        headers["Authorization"] = `Bearer ${bearerToken}`;
+      }
+
+      // Create appropriate transport
+      let transportOptions: StreamableHTTPClientTransportOptions;
+
+      let mcpProxyServerUrl: URL;
+
+      // Handle MetaMCP connections
+      if (isMetaMCP) {
+        // The gateway's namespace route speaks Streamable HTTP.
+        mcpProxyServerUrl = new URL(url, getAppUrl());
+        // Add includeInactiveServers as a query parameter
+        if (includeInactiveServers) {
+          mcpProxyServerUrl.searchParams.append(
+            "includeInactiveServers",
+            "true",
+          );
+        }
+        transportOptions = {
+          // The SDK opens the event stream without `requestInit`, so the
+          // session cookie is asked for here as well.
+          fetch: (url: string | URL, init?: RequestInit) =>
+            fetch(url, { ...init, credentials: "include" }),
+          requestInit: {
+            headers,
+            credentials: "include",
+          },
+        };
+      } else {
+        mcpProxyServerUrl = new URL(`/mcp-proxy/server/mcp`, getAppUrl());
+        appendRemoteTarget(mcpProxyServerUrl, mcpServerUuid, url);
+        transportOptions = {
+          requestInit: {
+            headers,
+            credentials: "include",
+          },
+          // Use maxTotalTimeout from database for reconnection delay, with
+          // fallback to 30s
+          reconnectionOptions: {
+            maxReconnectionDelay: mcpMaxTotalTimeout ?? 30000,
+            initialReconnectionDelay: 1000,
+            reconnectionDelayGrowFactor: 1.5,
+            maxRetries: 2,
+          },
+        };
+      }
 
       try {
-        // Inject auth manually instead of through the transport, because we're
-        // connecting through the gateway's proxy first.
-        const headers: HeadersInit = {};
+        const created = new StreamableHTTPClientTransport(mcpProxyServerUrl, {
+          sessionId: undefined,
+          ...transportOptions,
+        });
+        transport = created;
 
-        // Use manually provided bearer token if available, otherwise use OAuth tokens
-        const token =
-          bearerToken || (await attemptAuthProvider.tokens())?.access_token;
+        await client.connect(created as Transport);
+
+        // Nothing below may run for a superseded attempt: it would publish
+        // a connection to a target the page has left over the one it holds.
         if (!isCurrent()) {
           await abandon();
           return;
         }
-        if (token) {
-          headers["Authorization"] = `Bearer ${token}`;
+
+        activeConnectionRef.current = { client, transport: created };
+      } catch (error) {
+        // A superseded attempt that failed has nothing to report: the
+        // status belongs to the attempt that replaced it.
+        if (!isCurrent()) {
+          await abandon();
+          return;
         }
 
-        // Create appropriate transport
-        let transportOptions: StreamableHTTPClientTransportOptions;
+        // Name the proxy route and the server by uuid. The full URL is not
+        // logged: its query string can hold the destination, an address that
+        // can carry credentials.
+        console.error(
+          `Failed to connect to MCP Server through the gateway's proxy: ${mcpProxyServerUrl.pathname} (server ${mcpServerUuid || "unregistered"}):`,
+          error,
+        );
 
-        let mcpProxyServerUrl: URL;
-
-        // Handle MetaMCP connections
-        if (isMetaMCP) {
-          // The gateway's namespace route speaks Streamable HTTP.
-          mcpProxyServerUrl = new URL(url, getAppUrl());
-          // Add includeInactiveServers as a query parameter
-          if (includeInactiveServers) {
-            mcpProxyServerUrl.searchParams.append(
-              "includeInactiveServers",
-              "true",
-            );
-          }
-          transportOptions = {
-            // The SDK opens the event stream without `requestInit`, so the
-            // session cookie is asked for here as well.
-            fetch: (url: string | URL, init?: RequestInit) =>
-              fetch(url, { ...init, credentials: "include" }),
-            requestInit: {
-              headers,
-              credentials: "include",
-            },
-          };
-        } else {
-          mcpProxyServerUrl = new URL(`/mcp-proxy/server/mcp`, getAppUrl());
-          appendRemoteTarget(mcpProxyServerUrl, mcpServerUuid, url);
-          transportOptions = {
-            authProvider: attemptAuthProvider,
-            requestInit: {
-              headers,
-              credentials: "include",
-            },
-            // Use maxTotalTimeout from database for reconnection delay, with
-            // fallback to 30s
-            reconnectionOptions: {
-              maxReconnectionDelay: mcpMaxTotalTimeout ?? 30000,
-              initialReconnectionDelay: 1000,
-              reconnectionDelayGrowFactor: 1.5,
-              maxRetries: 2,
-            },
-          };
-        }
-
-        try {
-          const created = new StreamableHTTPClientTransport(mcpProxyServerUrl, {
-            sessionId: undefined,
-            ...transportOptions,
-          });
-          transport = created;
-
-          await client.connect(created as Transport);
-
-          // Nothing below may run for a superseded attempt: it would publish
-          // a connection to a target the page has left over the one it holds.
-          if (!isCurrent()) {
-            await abandon();
-            return;
-          }
-
-          activeConnectionRef.current = { client, transport: created };
-        } catch (error) {
-          // A superseded attempt that failed has nothing to report: the
-          // status belongs to the attempt that replaced it.
-          if (!isCurrent()) {
-            await abandon();
-            return;
-          }
-
-          // Name the proxy route and the server by uuid. The full URL is not
-          // logged: its query string can hold the destination, an address that
-          // can carry credentials.
-          console.error(
-            `Failed to connect to MCP Server through the gateway's proxy: ${mcpProxyServerUrl.pathname} (server ${mcpServerUuid || "unregistered"}):`,
-            error,
+        // Check if it's a proxy auth error
+        if (isProxyAuthError(error)) {
+          toast.error(
+            "Please enter the session token from the proxy server console in the Configuration settings.",
           );
-
-          // Check if it's a proxy auth error
-          if (isProxyAuthError(error)) {
-            toast.error(
-              "Please enter the session token from the proxy server console in the Configuration settings.",
-            );
-            setConnectionStatus("error");
-            return;
-          }
-
-          // The upstream can still refuse the connection after a refresh,
-          // for example when the proxy uses a stored bearer token. Report
-          // that second relayed 401 instead of refreshing again.
-          if (retryCount > 0 && isRelayedUpstream401(error)) throw error;
-
-          const shouldRetry = await handleAuthError(error, attemptAuthProvider);
-          // Superseded while signing in: no retry.
-          if (!isCurrent()) {
-            await abandon();
-            return;
-          }
-          if (shouldRetry) {
-            return connect(undefined, retryCount + 1);
-          }
-          if (is401Error(error)) {
-            // Don't set error state if we're about to redirect for auth, but
-            // do leave "connecting": nothing is connecting any more.
-            setConnectionStatus("disconnected");
-            return;
-          }
-          throw error;
-        }
-        setMcpClient(client);
-        setConnectionStatus("connected");
-      } catch (e) {
-        if (!isCurrent()) {
-          await abandon();
+          setConnectionStatus("error");
           return;
         }
-        console.error(e);
-        setConnectionStatus("error");
+
+        // Ends in "error", never "disconnected": the pages connect again
+        // whenever the status is "disconnected".
+        throw error;
       }
-    },
-  );
+      setMcpClient(client);
+      setConnectionStatus("connected");
+    } catch (e) {
+      if (!isCurrent()) {
+        await abandon();
+        return;
+      }
+      console.error(e);
+      setConnectionStatus("error");
+    }
+  });
 
   const disconnect = useStableCallback(async () => {
     // An attempt still in flight must not finish into a hook that was told to
@@ -455,10 +379,6 @@ export function useConnection({
     try {
       if (active) {
         await closeConnection(active.client, active.transport);
-      }
-      if (enabled && attemptRef.current === attempt) {
-        // A stale disconnect must not clear a newer attempt's credentials.
-        authProvider.clear();
       }
     } catch (error) {
       console.error("Error during disconnect:", error);
@@ -510,8 +430,7 @@ export function useConnection({
         void disconnect();
         return;
       }
-      // OAuth can unload the page before a connection is published. Invalidate
-      // that attempt without clearing the code verifier its callback needs.
+      // No connection is published yet. Invalidate the pending attempt.
       attemptRef.current += 1;
       if (mountedRef.current) {
         setMcpClient(null);

@@ -46,7 +46,6 @@ const state = (
   cascades: [
     { kind: "tool", key: "t-2", version: "20" },
     { kind: "tool", key: "t-1", version: "10" },
-    { kind: "oauth_session", key: "o-1", version: null },
   ],
   live_sessions: null,
   ...over,
@@ -113,17 +112,15 @@ describe("topologyRemovalFingerprint", () => {
         cascades: [
           { kind: "tool" as const, key: "t-1", version: "11" },
           { kind: "tool" as const, key: "t-2", version: "20" },
-          { kind: "oauth_session" as const, key: "o-1", version: null },
         ],
       },
     ],
     [
-      "a replaced OAuth session",
+      "a replaced catalog row",
       {
         cascades: [
           { kind: "tool" as const, key: "t-1", version: "10" },
-          { kind: "tool" as const, key: "t-2", version: "20" },
-          { kind: "oauth_session" as const, key: "o-2", version: null },
+          { kind: "tool" as const, key: "t-3", version: "20" },
         ],
       },
     ],
@@ -200,12 +197,8 @@ describe("snapshot and cascades", () => {
       type: "STREAMABLE_HTTP",
       created_at: "2026-01-01T00:00:00.000Z",
       cascade_tool_count: 2,
-      cascade_oauth_session_count: 1,
     });
-    expect(cascadeCounts(state())).toEqual([
-      { kind: "tool", count: 2 },
-      { kind: "oauth_session", count: 1 },
-    ]);
+    expect(cascadeCounts(state())).toEqual([{ kind: "tool", count: 2 }]);
   });
 });
 

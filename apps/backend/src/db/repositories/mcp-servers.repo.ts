@@ -34,7 +34,6 @@ import {
   planServerUpdate,
   ServerCredentialRetentionError,
 } from "./mcp-server-update-plan";
-import { oauthSessionsRepository } from "./oauth-sessions.repo";
 import {
   OwnershipRefusal,
   refuseServerPrivateInPublicNamespace,
@@ -315,10 +314,6 @@ export class McpServersRepository {
    * does not carry is left out of the SET, so it stays what the locked row
    * says. A write that gives the server an owner is refused (OwnershipRefusal)
    * while a public namespace mounts it (ownership-invariant).
-   *
-   * THE OAUTH SESSION. A type or URL change deletes the server's stored
-   * upstream OAuth session in the same transaction: the tokens were granted
-   * for the old destination and are not carried to a new one.
    */
   async updateReportingChange(
     input: McpServerUpdateInput & { callerUserId?: string },
@@ -407,17 +402,6 @@ export class McpServersRepository {
           .where(eq(mcpServersTable.uuid, uuid))
           .returning(serverColumns());
         if (!updatedServer) return undefined;
-
-        // Stored upstream OAuth tokens belong to the destination they were
-        // granted for. A new URL or type is a new destination, so the row goes
-        // in this transaction, under the server row's lock: a rollback keeps
-        // both, and no reader sees the new address with the old tokens.
-        if (
-          current.type !== updatedServer.type ||
-          (current.url ?? null) !== (updatedServer.url ?? null)
-        ) {
-          await oauthSessionsRepository.deleteByMcpServerUuid(uuid, tx);
-        }
 
         return {
           server: updatedServer,
