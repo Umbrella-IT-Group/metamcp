@@ -26,9 +26,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../db/repositories/index", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../config.service", () => ({
   configService: {
     getMcpMaxAttempts: vi.fn().mockResolvedValue(3),

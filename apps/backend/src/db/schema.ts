@@ -102,6 +102,7 @@ export const mcpServersTable = pgTable(
   ],
 );
 
+// Migration 0000. No longer read or written; kept because upgrades only add.
 export const oauthSessionsTable = pgTable(
   "oauth_sessions",
   {

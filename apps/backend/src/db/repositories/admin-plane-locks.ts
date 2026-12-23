@@ -68,9 +68,6 @@ import type { DbTransaction } from "./db-executor";
  *        change reads its endpoints, without locking them.
  *     c. A server's tool catalog rows (FOR UPDATE in uuid order, for a
  *        removal, after its server row).
- *     d. A server's upstream OAuth session (FOR KEY SHARE for a removal,
- *        after its catalog; deleted by a full update that changes the
- *        server's URL or type, after its row).
  * 10. The audit row insert, last, in the same transaction.
  *
  * Every lock here is transaction-scoped (released at COMMIT or ROLLBACK, never

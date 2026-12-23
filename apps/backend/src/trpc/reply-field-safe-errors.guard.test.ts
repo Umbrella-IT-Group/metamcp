@@ -224,7 +224,6 @@ describe("tRPC implementations never put a caught error in a reply", () => {
       "mcp-servers.impl.ts",
       "namespaces.impl.ts",
       "oauth-clients.impl.ts",
-      "oauth.impl.ts",
       "tools.impl.ts",
     ]) {
       expect(files).toContain(expected);

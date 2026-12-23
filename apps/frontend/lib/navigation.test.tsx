@@ -94,10 +94,9 @@ describe("navigate", () => {
     "/nope",
     // Another origin.
     "https://client.example.test/en/login",
-    // Pages the server sends with a policy of their own.
+    // The page the server sends with a policy of its own.
     "/consent?areq=a",
     "/en/consent?areq=a",
-    "/fe-oauth/callback?code=a",
   ])("loads %s as a document", (href) => {
     navigate(href);
 

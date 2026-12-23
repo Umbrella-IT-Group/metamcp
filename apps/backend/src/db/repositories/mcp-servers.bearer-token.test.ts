@@ -33,10 +33,9 @@ const insertChain = {
   values: vi.fn().mockReturnThis(),
   returning: vi.fn().mockResolvedValue([{ uuid: "srv-1" }]),
 };
-// TEST-EDIT (OAuth session on a destination change): an update compares the
-// row as locked with the row written, to know whether the destination moved
-// (and the stored upstream OAuth session goes), so the written row carries the
-// type and URL of the locked one below: a same-destination save.
+// An update compares the row as locked with the row written, to report whether
+// the destination or a credential changed, so the written row carries the type
+// and URL of the locked one below: a same-destination save.
 const writtenRow = { uuid: "srv-1", type: "STREAMABLE_HTTP", url: null };
 const updateChain = {
   set: vi.fn().mockReturnThis(),

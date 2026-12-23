@@ -333,16 +333,6 @@ async function serverState(
     )
   ).map((r) => ({ kind: "tool", key: text(r.uuid), version: text(r.version) }));
 
-  // The server lock prevents inserts. Lock the session identity as well to
-  // see a concurrent delete before judging the fingerprint. FOR KEY SHARE
-  // still allows a refresh of the tokens on the same row.
-  const oauth: TopologyCascadeRow[] = (
-    await rows(
-      executor,
-      sql`SELECT uuid FROM oauth_sessions WHERE mcp_server_uuid = ${uuid}${lock ? sql` FOR KEY SHARE` : sql``}`,
-    )
-  ).map((r) => ({ kind: "oauth_session", key: text(r.uuid), version: null }));
-
   const blockers: TopologyBlocker[] = [
     // Every mount, ACTIVE or INACTIVE, in any namespace, private ones too.
     ...(
@@ -402,7 +392,7 @@ async function serverState(
       created_at: iso(row.created_at),
     },
     blockers,
-    cascades: [...tools, ...oauth],
+    cascades: tools,
     live_sessions: null,
   };
 }

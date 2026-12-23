@@ -1207,10 +1207,6 @@ describe("McpServerPool sharing connections between sessions", () => {
     ["name", { name: "renamed" }],
     ["bearer", { bearerToken: "enc:v1:other" }],
     ["headers", { headers: { "X-Tenant": "two" } }],
-    [
-      "OAuth token",
-      { oauth_tokens: { access_token: "new", token_type: "Bearer" } },
-    ],
   ])(
     "does not lend a connection opened before the server's %s changed",
     async (_what, change) => {

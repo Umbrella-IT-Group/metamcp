@@ -11,7 +11,7 @@
  *
  * A session opened from a registered row also records the row's uuid. Its
  * transport was built from the row as it was when the session opened (the
- * destination, the stored headers, the bearer or OAuth token), so
+ * destination, the stored headers, the bearer token), so
  * `mcpServers.update` and `.delete` close the row's sessions when the row
  * changes in a way that matters (trpc/mcp-servers.impl.ts). The close is the
  * gateway's own: it does not ask the upstream server to end its session, since

@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 import { SUPPORTED_MCP_SERVER_TYPE } from "./mcp-servers.zod";
-import { OAuthTokensSchema } from "./oauth.zod";
 
 export const ServerParametersSchema = z.object({
   uuid: z.string(),
@@ -13,7 +12,6 @@ export const ServerParametersSchema = z.object({
   url: z.string().nullable().optional(),
   created_at: z.string(),
   status: z.string(),
-  oauth_tokens: OAuthTokensSchema.nullable().optional(),
   bearerToken: z.string().nullable().optional(),
   headers: z.record(z.string(), z.string()).nullable().optional(),
 });

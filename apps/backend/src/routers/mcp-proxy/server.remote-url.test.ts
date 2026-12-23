@@ -32,14 +32,12 @@ const {
   streamableClientConstructions,
   lookupMock,
   findAllAccessibleToUserMock,
-  findOAuthSessionMock,
   undiciFetchMock,
 } = vi.hoisted(() => ({
   /** Every StreamableHTTPClientTransport construction, in order. */
   streamableClientConstructions: [] as Array<{ url: URL; opts: any }>,
   lookupMock: vi.fn(),
   findAllAccessibleToUserMock: vi.fn(),
-  findOAuthSessionMock: vi.fn(),
   /** The wire: what the guarded fetch hands undici, after every guard step. */
   undiciFetchMock: vi.fn(),
 }));
@@ -99,7 +97,6 @@ vi.mock("../../db/repositories", () => ({
     }),
     findAllAccessibleToUser: findAllAccessibleToUserMock,
   },
-  oauthSessionsRepository: { findByMcpServerUuid: findOAuthSessionMock },
 }));
 
 // `db/index.ts` throws without DATABASE_URL.
@@ -258,7 +255,6 @@ beforeEach(() => {
   streamableClientConstructions.length = 0;
   lastJsonBody = undefined;
   findAllAccessibleToUserMock.mockResolvedValue([]);
-  findOAuthSessionMock.mockResolvedValue(undefined);
   undiciFetchMock.mockImplementation(
     async () => new Response("{}", { status: 200 }),
   );
@@ -1076,39 +1072,18 @@ describe("registered servers by uuid: the server page's own backends", () => {
   });
 
   it.each([
-    [
-      "the row's OAuth access token",
-      { tokens: { access_token: "row-oauth-token" } },
-      "row-bearer-token",
-      "Bearer row-oauth-token",
-    ],
-    [
-      "the row's stored bearer",
-      undefined,
-      "row-bearer-token",
-      "Bearer row-bearer-token",
-    ],
-    [
-      "the browser's, when the row has none",
-      undefined,
-      null,
-      "Bearer browser-token",
-    ],
-  ])(
-    "authorizes with %s",
-    async (_name, oauthSession, bearerToken, expected) => {
-      findOAuthSessionMock.mockResolvedValue(oauthSession);
-      findAllAccessibleToUserMock.mockResolvedValue([row({ bearerToken })]);
+    ["the row's stored bearer", "row-bearer-token", "Bearer row-bearer-token"],
+    ["the browser's, when the row has none", null, "Bearer browser-token"],
+  ])("authorizes with %s", async (_name, bearerToken, expected) => {
+    findAllAccessibleToUserMock.mockResolvedValue([row({ bearerToken })]);
 
-      await postMcp({ mcpServerUuid: ROW_UUID }, CALLER, {
-        authorization: "Bearer browser-token",
-      });
-      await sendThroughTransport();
+    await postMcp({ mcpServerUuid: ROW_UUID }, CALLER, {
+      authorization: "Bearer browser-token",
+    });
+    await sendThroughTransport();
 
-      expect(findOAuthSessionMock).toHaveBeenCalledWith(ROW_UUID);
-      expect(wireHeaders().get("authorization")).toBe(expected);
-    },
-  );
+    expect(wireHeaders().get("authorization")).toBe(expected);
+  });
 
   // Oracle: lib/m365/injected-fetch.ts invariants 1, 2 and 7. A backend named
   // in M365_INJECTED_SERVER_NAMES takes Authorization only as a token the
@@ -1122,10 +1097,6 @@ describe("registered servers by uuid: the server page's own backends", () => {
     async (_name, injectedNames, rowName) => {
       vi.stubEnv("M365_INJECTED_SERVER_NAMES", injectedNames);
       process.env.GATEWAY_BACKEND_SECRET = GATEWAY_SECRET;
-      findOAuthSessionMock.mockResolvedValue({
-        tokens: { access_token: "row-oauth-token" },
-      });
-
       findAllAccessibleToUserMock.mockResolvedValue([
         row({
           name: rowName,

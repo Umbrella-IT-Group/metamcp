@@ -34,9 +34,6 @@ vi.mock("./metamcp", () => ({
   metaMcpServerPool: { ensureIdleServers: pools.ensureIdleServers },
   mcpServerPool: { ensureIdleSessions: pools.ensureIdleSessions },
 }));
-vi.mock("../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: { findByMcpServerUuid: vi.fn() },
-}));
 
 import { initializeIdleServers } from "./startup";
 

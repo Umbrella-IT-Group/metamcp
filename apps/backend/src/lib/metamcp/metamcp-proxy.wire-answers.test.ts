@@ -61,9 +61,6 @@ vi.mock("../../db/repositories/namespaces.repo", () => ({
     findServersForNamespaceToolName: vi.fn().mockResolvedValue([]),
   },
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../../trpc/tools.impl", () => ({
   toolsImplementations: {
     sync: vi.fn().mockResolvedValue(undefined),

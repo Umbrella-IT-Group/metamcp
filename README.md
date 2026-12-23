@@ -526,7 +526,7 @@ The figures come from `pg_class.reltuples` and `pg_total_relation_size`, never f
 
 The core model is unchanged from upstream.
 
-- **MCP Server** — a configuration telling MetaMCP how to connect to an MCP server: its Streamable HTTP address and the bearer token, headers or OAuth sign-in it needs. This fork does not run STDIO servers or connect to SSE ones; put a bridge that speaks Streamable HTTP in front of such a server.
+- **MCP Server** — a configuration telling MetaMCP how to connect to an MCP server: its Streamable HTTP address and the bearer token or headers it needs. The gateway does not sign in to a server with OAuth. This fork does not run STDIO servers or connect to SSE ones; put a bridge that speaks Streamable HTTP in front of such a server.
 - **Namespace** — a group of MCP servers. Enable/disable servers or individual tools and apply middleware per namespace.
 - **Endpoint** — a public surface bound to a namespace, hosted over **Streamable HTTP** or **OpenAPI**, with **API-key** or **OAuth** auth. Multiple servers in the namespace are aggregated into one endpoint.
 - **Middleware** — intercepts and transforms MCP requests/responses at the namespace level (e.g. "filter inactive tools"). This fork adds a tool-call **auditing** middleware.

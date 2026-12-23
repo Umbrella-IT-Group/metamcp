@@ -44,9 +44,6 @@ vi.mock("../../db/repositories/namespaces.repo", () => ({
     findServersForNamespaceToolName: vi.fn().mockResolvedValue([]),
   },
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../../db/repositories", () => ({
   toolsRepository: {
     syncTools: vi.fn().mockResolvedValue({ upserted: [], deleted: [] }),

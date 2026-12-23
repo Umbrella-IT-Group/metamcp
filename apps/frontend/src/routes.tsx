@@ -28,7 +28,6 @@ import ConsentPage from "@/app/[locale]/consent/page";
 import CorsErrorPage from "@/app/[locale]/cors-error/page";
 import LoginPage from "@/app/[locale]/login/page";
 import RegisterPage from "@/app/[locale]/register/page";
-import OAuthCallbackPage from "@/app/fe-oauth/callback/page";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { TRPCProvider } from "@/components/providers/trpc-provider";
 import { authClient } from "@/lib/auth-client";
@@ -120,7 +119,6 @@ function CurrentPage() {
     };
   }, [pathname]);
 
-  if (page?.kind === "callback") return <OAuthCallbackPage />;
   if (page?.kind === "add-locale") return null;
   if (!page || page.kind === "unknown") return <NotFound />;
 

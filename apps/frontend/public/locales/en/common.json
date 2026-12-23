@@ -30,8 +30,5 @@
     "goToAuthorizedDomain": "Go to Authorized Domain",
     "refreshPage": "Refresh Page",
     "securityNote": "This security measure prevents unauthorized cross-origin requests and protects your MetaMCP instance from potential security threats."
-  },
-  "oauth": {
-    "processingCallback": "Processing OAuth callback..."
   }
 }

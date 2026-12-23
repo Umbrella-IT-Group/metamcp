@@ -333,7 +333,6 @@ const appRouter = createAppRouter({
     mcpServers: stubRouter(),
     namespaces: stubRouter(),
     endpoints: stubRouter(),
-    oauth: stubRouter(),
     oauthClients: stubRouter(),
     oauthTokens: stubRouter(),
     users: stubRouter(),

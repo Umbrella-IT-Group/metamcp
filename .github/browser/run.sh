@@ -57,7 +57,7 @@ METAMCP_ADMIN_EMAIL=$email
 ALLOW_UNAUTHENTICATED_ENDPOINTS=true
 MCP_PROXY_URL_ALLOWED_HOSTS=localhost
 BOOTSTRAP_NAMESPACES=[{"name":"contract","is_public":true}]
-BOOTSTRAP_ENDPOINTS=[{"name":"open","namespace":"contract","enable_auth":false,"enable_auth_oauth":false,"is_public":true},{"name":"keyed","namespace":"contract","enable_auth":true,"enable_auth_oauth":true,"is_public":true}]
+BOOTSTRAP_ENDPOINTS=[{"name":"open","namespace":"contract","enable_auth":false,"enable_auth_oauth":false,"is_public":true}]
 ENV
 docker run -d --name "$GW" --network "container:$PG" --env-file "$WORK/gw.env" \
   "$IMAGE" >/dev/null

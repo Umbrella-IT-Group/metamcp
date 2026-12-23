@@ -690,6 +690,7 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
       ["GET", "/nope"],
       ["GET", "/robots.txt"],
       ["GET", "/en/mcp-servers/.."],
+      ["GET", "/fe-oauth/callback?code=a&state=b"],
       ["GET", "/_next/static/chunk.js"],
       ["POST", "/en/login"],
       ["POST", "/register"],
@@ -703,14 +704,6 @@ describe.skipIf(!RUN)("front door contract", { timeout: 60_000 }, () => {
         await page(target);
       },
     );
-
-    it("lets the tool server OAuth callback connect out", async () => {
-      const answer = await page("/fe-oauth/callback?code=a&state=b");
-      expect(directives(answer).get("connect-src")).toEqual([
-        "'self'",
-        "https:",
-      ]);
-    });
 
     itWith(SIGN_IN, "serves a signed-in page and consent", async () => {
       const headers = { cookie: await cookie() };
