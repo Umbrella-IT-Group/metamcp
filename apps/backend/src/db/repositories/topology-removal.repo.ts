@@ -29,8 +29,7 @@ import type { DbTransaction } from "./db-executor";
  * its remaining namespace guard, if needed; namespace row after 5, then its
  * own mounts and tool rows in uuid order). A server removal takes the server
  * row FOR UPDATE (9b),
- * then its tool catalog rows FOR UPDATE in uuid order (9c) and its OAuth
- * session FOR KEY SHARE (9d).
+ * then its tool catalog rows FOR UPDATE in uuid order (9c).
  *
  * Why those locks are enough. A child row's foreign-key check takes FOR KEY
  * SHARE on the parent row, which waits for FOR UPDATE. So once the target row
