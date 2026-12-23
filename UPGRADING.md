@@ -104,6 +104,11 @@ boot log names it once. `BOOTSTRAP_USER_EMAIL` and `BOOTSTRAP_USER_PASSWORD`
 now apply even beside `BOOTSTRAP_USERS`, which used to override them. While
 `BOOTSTRAP_USERS` is set, `BOOTSTRAP_DELETE_OTHER_USERS` deletes no account.
 
+The `example.env` shipped until now set `BOOTSTRAP_NAMESPACES` and
+`BOOTSTRAP_ENDPOINTS`, so an install that copied it sees this even if it never
+edited them. Its `Default` namespace and `Public` endpoint stay. A new install no
+longer gets either one.
+
 What to do: remove the four variables. Keep one account in
 `BOOTSTRAP_USER_EMAIL=you@example.com` and
 `BOOTSTRAP_USER_PASSWORD=<14 or more characters>`, or remove both. If the pair
