@@ -89,8 +89,12 @@ function parseEnvConfig(): EnvConfig {
   const password = nonEmpty(process.env.BOOTSTRAP_USER_PASSWORD);
 
   return {
+    // BOOTSTRAP_USERS used to override these variables. While it is still set
+    // the accounts are left exactly as they are: applying a first user nobody
+    // looked at, or deleting everyone the list kept, would be the removal's
+    // doing and not the operator's.
     user:
-      email && password
+      email && password && !stillSet("BOOTSTRAP_USERS")
         ? {
             email,
             password,
@@ -646,14 +650,6 @@ async function maybeDeleteOtherUsers(
     );
     return;
   }
-  // The accounts BOOTSTRAP_USERS names used to be kept. It is not read any
-  // more, so "all but the first user" would now delete them.
-  if (stillSet("BOOTSTRAP_USERS")) {
-    console.warn(
-      "⚠️ BOOTSTRAP_DELETE_OTHER_USERS=true but BOOTSTRAP_USERS is still set and is no longer read: no account was deleted, because the accounts it lists would be among them. Remove BOOTSTRAP_USERS to delete again.",
-    );
-    return;
-  }
 
   console.warn(
     `⚠️ BOOTSTRAP_DELETE_OTHER_USERS=true — deleting all users except bootstrapped users`,
@@ -758,6 +754,14 @@ function validateConfig(config: EnvConfig): void {
     console.warn(
       `⚠️ Set but no longer read: ${unread.join(", ")}. Nothing is created or updated from these lists any more, and what they created earlier is kept. Remove them.`,
     );
+    if (unread.includes("BOOTSTRAP_USERS")) {
+      console.warn(
+        "⚠️ While BOOTSTRAP_USERS is set, no account is created, changed or deleted at start." +
+          (config.deleteOtherUsers
+            ? " Set BOOTSTRAP_DELETE_OTHER_USERS=false BEFORE you remove it: otherwise the next start deletes every account except the first user, with its API keys, namespaces and endpoints."
+            : ""),
+      );
+    }
   }
 
   const { user } = config;

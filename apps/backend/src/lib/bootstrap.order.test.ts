@@ -1118,7 +1118,7 @@ describe("the startup lists that are no longer read", () => {
   });
 
   it("says so even when the first user is then refused", async () => {
-    Object.assign(process.env, { BOOTSTRAP_USERS: LISTS.BOOTSTRAP_USERS });
+    process.env.BOOTSTRAP_API_KEYS = LISTS.BOOTSTRAP_API_KEYS;
     process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
     process.env.BOOTSTRAP_USER_PASSWORD = "short";
     vi.stubEnv("NODE_ENV", "production");
@@ -1133,20 +1133,24 @@ describe("the startup lists that are no longer read", () => {
     expect(unreadLines()).toHaveLength(1);
   });
 
-  it("deletes no account while BOOTSTRAP_USERS, which used to keep some, is still set", async () => {
-    Object.assign(process.env, { BOOTSTRAP_USERS: LISTS.BOOTSTRAP_USERS });
-    process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
-    process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
+  it("touches no account while BOOTSTRAP_USERS, which used to win over the first user, is still set", async () => {
+    process.env.BOOTSTRAP_USERS = LISTS.BOOTSTRAP_USERS;
+    process.env.BOOTSTRAP_USER_EMAIL = "test@user.example";
+    process.env.BOOTSTRAP_USER_PASSWORD = "short";
+    process.env.BOOTSTRAP_RECREATE_USER = "true";
     process.env.BOOTSTRAP_DELETE_OTHER_USERS = "true";
-    readFixtures.usersFindFirstQueue = [
-      { id: "first-user-id", email: "admin@example.com" },
-    ];
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await initializeEnvironmentConfiguration();
+    } finally {
+      vi.unstubAllEnvs();
+    }
 
-    await initializeEnvironmentConfiguration();
-
+    expect(authCallLog).toEqual([]);
     expect(deletes()).toEqual([]);
+    expect(statementLog.every((s) => s.table === configTable)).toBe(true);
     expect(
-      warnLinesOf().find((line) => line.includes("no account was deleted")),
-    ).toContain("BOOTSTRAP_USERS");
+      warnLinesOf().find((line) => line.includes("no account is created")),
+    ).toContain("BOOTSTRAP_DELETE_OTHER_USERS=false BEFORE you remove it");
   });
 });
