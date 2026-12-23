@@ -497,7 +497,7 @@ export const auth = betterAuth({
           const isSsoSignupDisabled = await configService.isSsoSignupDisabled();
 
           // The bootstrap exemption. Bootstrap onboards its configured
-          // administrators through THIS route, and this fork stores
+          // administrator through THIS route, and this fork stores
           // DISABLE_SIGNUP=true from the first boot onward (and a missing row
           // reads as closed), so without the exemption bootstrap would be
           // refused permission to create the administrator it was configured

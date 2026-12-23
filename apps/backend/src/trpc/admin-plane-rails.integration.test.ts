@@ -1,13 +1,13 @@
 /**
  * The admin-plane rails against a real Postgres, through the real /trpc stack
- * (and, for the bootstrap and the account rails, the real implementations):
+ * (and, for the account rails, the real implementations):
  *
  *  - the IP rail: an admin-plane key may only narrow an admin-plane key's
  *    policy and may not weaken the global one; two concurrent narrowings of
  *    one key are judged one after the other against the locked row;
  *  - the endpoint namespace gate for every writer, its admin-plane un-restrict
- *    rail and the provenance marker, the bootstrap, and the race between an
- *    open alias and a restriction in both orders;
+ *    rail and the provenance marker, and the race between an open alias and a
+ *    restriction in both orders;
  *  - the per-key change budget: totals and classes, a refusal written after
  *    the rollback, reads and no-ops free, and two requests contending for the
  *    last slot from separate connections;
@@ -746,46 +746,6 @@ describeIfDb("admin-plane rails (real Postgres)", () => {
       expect(await serves(memberKey.key)).toBe(true);
       expect(await serves(adminKey.key)).toBe(true);
       expect(await serves(outsiderKey.key)).toBe(false);
-    });
-
-    it("holds the bootstrap to the gate in its own transaction, reporting a refused entry and writing nothing", async () => {
-      const { applyBootstrapEndpoint } = await import(
-        "../lib/bootstrap-endpoint-gate"
-      );
-      const guardedNs = await fx.namespace(uniq("boot-guarded"));
-      await fx.endpoint({
-        name: uniq("guard"),
-        restricted: true,
-        namespaceUuid: guardedNs,
-      });
-      const freeNs = await fx.namespace(uniq("boot-free"));
-      const values = (name: string, namespace_uuid: string) => ({
-        name,
-        description: null,
-        namespace_uuid,
-        enable_api_key_auth: true,
-        enable_oauth: false,
-        user_id: null,
-        updated_at: new Date(),
-      });
-      const refusedName = uniq("boot-open");
-      expect(
-        await applyBootstrapEndpoint(values(refusedName, guardedNs), null),
-      ).toEqual({
-        status: "refused",
-        rule: "namespace_restricted_create_open",
-      });
-      expect(await byName(refusedName)).toBeUndefined();
-
-      const createdName = uniq("boot-free-ep");
-      expect(
-        await applyBootstrapEndpoint(values(createdName, freeNs), null),
-      ).toEqual({ status: "created" });
-      const created = await uuidOf(createdName);
-      expect(
-        await applyBootstrapEndpoint(values(createdName, guardedNs), created),
-      ).toEqual({ status: "refused", rule: "namespace_restricted_move" });
-      expect((await row(created)).namespace_uuid).toBe(freeNs);
     });
   });
 

@@ -30,7 +30,8 @@
  *     `buildPromoteToAdminQuery`). Demotion stays a deliberate act.
  *   - Never creates an account. An address with no account is a WARN and a
  *     no-op; the account is promoted on the first boot after it exists (for
- *     example, after `BOOTSTRAP_USERS` creates it earlier in the same boot).
+ *     example, after the first-user bootstrap creates it earlier in the same
+ *     boot).
  *   - Refuses an address that matches more than one account case-
  *     insensitively, rather than promoting both rows or guessing between them.
  *   - Writes one `user.role.set` audit row per promotion it actually makes, and
@@ -40,8 +41,8 @@
  * only database access is the read that counts administrators for the boot
  * log and the zero-admin warning.
  *
- * SEQUENCE. Runs after migrations and after environment bootstrap (so an
- * account `BOOTSTRAP_USERS` creates on this boot can be promoted on this
+ * SEQUENCE. Runs after migrations and after environment bootstrap (so the
+ * account `BOOTSTRAP_USER_EMAIL` creates on this boot can be promoted on this
  * boot), and before the HTTP server listens. Never fatal: every failure is
  * logged and the gateway starts with the roles it already had, which is
  * exactly the pre-change behaviour.

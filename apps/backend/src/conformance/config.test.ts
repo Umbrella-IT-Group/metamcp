@@ -3,8 +3,7 @@
  * parser is the guard that stops that key being pointed anywhere but loopback.
  *
  * Oracle: the contract in config.ts (loopback http only; key of at least 32
- * characters with no whitespace, matching the gateway's own bootstrap rule in
- * lib/bootstrap.service.ts; a valid TCP port).
+ * characters with no whitespace; a valid TCP port).
  */
 import { describe, expect, it } from "vitest";
 

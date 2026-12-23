@@ -5,7 +5,7 @@
  * WHY IT EXISTS. `BOOTSTRAP_DISABLE_REGISTRATION_UI` defaults to `true` here,
  * and bootstrap writes that decision into the `config` table on every run, so
  * from the SECOND boot onward `DISABLE_SIGNUP` is already stored `true` before
- * bootstrap starts. Bootstrap creates its accounts by POSTing to Better Auth's
+ * bootstrap starts. Bootstrap creates its account by POSTing to Better Auth's
  * own `/api/auth/sign-up/email` (`ensureUser` in `bootstrap.service.ts`), which
  * runs the `databaseHooks.user.create.before` hook in `auth.ts`, and that hook
  * refuses the request while the stored flag is `true` (or absent: a missing

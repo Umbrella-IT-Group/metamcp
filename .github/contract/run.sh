@@ -46,8 +46,6 @@ BOOTSTRAP_ENABLE=true
 BOOTSTRAP_USER_EMAIL=$email
 BOOTSTRAP_USER_PASSWORD=$password
 METAMCP_ADMIN_EMAIL=$email
-BOOTSTRAP_NAMESPACES=[{"name":"contract","is_public":true}]
-BOOTSTRAP_ENDPOINTS=[{"name":"open","namespace":"contract","enable_auth":false,"enable_auth_oauth":false,"is_public":true},{"name":"keyed","namespace":"contract","enable_auth":true,"enable_auth_oauth":true,"is_public":true}]
 EOF
 
 # The gateway shares the database's network, so no Docker network is created and
@@ -75,6 +73,9 @@ if [ "$ready" -ne 1 ]; then
   docker logs --tail 100 "$GW" >&2
   exit 1
 fi
+
+docker exec -i "$PG" psql -U contract -d contract -v ON_ERROR_STOP=1 -q \
+  <"$ROOT/.github/contract/seed.sql"
 
 status=0
 CONTRACT_BASE_URL="$url" \

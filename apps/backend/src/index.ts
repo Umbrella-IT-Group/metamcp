@@ -210,8 +210,8 @@ async function start(): Promise<void> {
   await initializeOnStartup();
 
   // Promote the accounts METAMCP_ADMIN_EMAIL names, then warn if the gateway
-  // still has no administrator (fork issue #196). AFTER bootstrap, so an
-  // account BOOTSTRAP_USERS created on this boot can be promoted on this boot;
+  // still has no administrator (fork issue #196). AFTER bootstrap, so the
+  // first user it created on this boot can be promoted on this boot;
   // BEFORE listening, so no request is served under the pre-converge roles.
   // Independent of BOOTSTRAP_ENABLE on purpose: an install that never used
   // bootstrap is exactly the one #196 left with zero admins. Unset variable =

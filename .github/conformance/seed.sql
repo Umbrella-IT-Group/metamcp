@@ -1,14 +1,12 @@
 -- Seed for the MCP conformance job: one fixture backend, one namespace, one
--- mapping, in a THROWAWAY database, before the gateway boots.
+-- mapping, one endpoint and one API key, in a THROWAWAY database, before the
+-- gateway boots. run.sh passes the key's hash and last four characters as the
+-- psql variables key_hash and last4; the key itself never reaches this file.
 --
--- Why SQL and not the gateway's environment bootstrap: that bootstrap covers
--- users, API keys, namespaces and endpoints but has no path for MCP servers or
--- namespace mappings. Seeding the namespace here means its uuid exists before
--- boot, so bootstrap finds it by name and creates the endpoint and key against
--- it. (The admin API was rejected: it needs a bootstrap admin and a minted
--- admin-plane key first.)
+-- SQL and not the admin API: that would need an administrator and a minted
+-- admin-plane key first.
 --
--- Idempotent: each insert is guarded, so a second run changes nothing.
+-- Idempotent: a second run changes nothing but the key, which is new each run.
 -- Throwaway databases only: the guard below refuses any other database, because
 -- the gateway's bootstrap and idle warmup also write to whatever they boot on.
 
@@ -35,3 +33,14 @@ FROM namespaces n, mcp_servers s
 WHERE n.name = 'conformance' AND n.user_id IS NULL
   AND s.name = 'Fixture' AND s.user_id IS NULL
 ON CONFLICT (namespace_uuid, mcp_server_uuid) DO NOTHING;
+
+INSERT INTO endpoints (name, namespace_uuid, enable_api_key_auth, enable_oauth, user_id)
+SELECT 'conformance', n.uuid, true, false, NULL
+FROM namespaces n
+WHERE n.name = 'conformance' AND n.user_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM endpoints WHERE name = 'conformance');
+
+DELETE FROM api_keys WHERE name = 'conformance' AND user_id IS NULL;
+
+INSERT INTO api_keys (name, key_hash, last4, user_id)
+VALUES ('conformance', :'key_hash', :'last4', NULL);
