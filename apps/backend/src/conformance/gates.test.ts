@@ -1,19 +1,16 @@
 /**
  * The pure decisions the conformance script makes before it trusts a run:
- * whether the database is a throwaway, whether the gateway really bootstrapped
- * its key, namespace and endpoint, how a runner exit is classified, and whether
- * the production bundle stayed free of the harness.
+ * whether the database is a throwaway, how a runner exit is classified, and
+ * whether the production bundle stayed free of the harness.
  *
  * Oracles: libpq connection URI rules (a `host` query parameter overrides the
- * authority, an absolute path names a unix socket directory); the log lines
- * `lib/bootstrap.service.ts` prints (read at the call sites); the runner's own
+ * authority, an absolute path names a unix socket directory); the runner's own
  * `G` and `K` functions in @modelcontextprotocol/conformance 0.1.16 for the
  * markers and the exit code; tsup's source map `sources` list for the bundle.
  */
 import { describe, expect, it } from "vitest";
 
 import {
-  checkBootstrapLog,
   checkDatabaseUrl,
   classifyRunnerOutput,
   findConformanceLeaks,
@@ -86,64 +83,6 @@ describe("checkDatabaseUrl", () => {
     ]) {
       expect(checkDatabaseUrl(url, strict).ok, url).toBe(false);
     }
-  });
-});
-
-const GOOD = [
-  "🚀 Initializing environment-based configuration...",
-  '✓ Created public API key "conformance" (public): sk_mt_…abcd',
-  '✓ Updated namespace "conformance"',
-  '✓ Created public endpoint "conformance" (public) in namespace "conformance"',
-  "✅ Environment-based configuration initialized successfully",
-].join("\n");
-
-describe("checkBootstrapLog", () => {
-  it("accepts a log with the key, namespace and endpoint lines and no warnings", () => {
-    expect(checkBootstrapLog(GOOD)).toEqual([]);
-    expect(
-      checkBootstrapLog(
-        GOOD.replace("Created public API key", "Public API key").replace(
-          "Updated namespace",
-          "Created public namespace",
-        ),
-      ),
-    ).toEqual([]);
-  });
-
-  it("requires each of the three positive lines", () => {
-    for (const needle of ["API key", "namespace", "endpoint"]) {
-      const log = GOOD.split("\n")
-        .filter((l) => !l.startsWith("✓") || !l.includes(needle))
-        .join("\n");
-      const problems = checkBootstrapLog(log);
-      expect(problems.length, needle).toBeGreaterThan(0);
-    }
-  });
-
-  it("fails on every skip or failure line the bootstrap can print, even beside a success", () => {
-    for (const bad of [
-      '⚠️ Skipping API key "conformance" because the key is too short',
-      '⚠️ Skipping private API key "x" because no users are available',
-      '⚠️ Skipping namespace "x" because user "a@b" was not found',
-      '⚠️ Skipping private namespace "x" because no users are available',
-      '⚠️ Skipping endpoint "x" because specified namespace "y" was not found',
-      '⚠️ Failed to bootstrap endpoint "conformance": Error: boom',
-      "⚠️ Endpoints bootstrap failed: Error: boom",
-      "❌ Fatal startup error: Error: boom",
-      "❌ Error initializing environment-based configuration (ignored): Error",
-      '⚠️ Namespace insert for "x" did not return uuid',
-    ]) {
-      const problems = checkBootstrapLog(`${GOOD}\n${bad}`);
-      expect(
-        problems.some((p) => p.includes(bad)),
-        bad,
-      ).toBe(true);
-    }
-  });
-
-  it("does not match the success lines against a different name", () => {
-    const log = GOOD.replaceAll('"conformance"', '"other"');
-    expect(checkBootstrapLog(log).length).toBeGreaterThan(0);
   });
 });
 

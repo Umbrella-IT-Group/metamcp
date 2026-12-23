@@ -12,7 +12,7 @@
 # Prerequisites: `pnpm install`, the zod-types and trpc builds, the migrations
 # applied, `pnpm -C apps/backend build`, and the runner installed with
 # `npm ci --ignore-scripts --prefix .github/conformance` on Node 22 or newer
-# (the runner needs it). psql, jq, openssl and curl must be on PATH.
+# (the runner needs it). psql, openssl and curl must be on PATH.
 #
 # Output goes to a fresh directory this script owns beneath CONFORMANCE_OUT
 # (default: the system temp directory), never to CONFORMANCE_OUT itself, and
@@ -109,7 +109,7 @@ trap finalize EXIT
 # ---------------------------------------------------------------- 0. preflight
 note "preflight"
 
-for cmd in jq openssl curl node; do
+for cmd in openssl curl node; do
   command -v "$cmd" >/dev/null 2>&1 || abort HARNESS "required command not found: $cmd"
 done
 if ! command -v psql >/dev/null 2>&1; then
@@ -164,8 +164,10 @@ echo "::add-mask::$AUTH_SECRET"
 
 # ---------------------------------------------------------------------- 2. seed
 note "seed"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$CONF/seed.sql" >/dev/null \
-  || abort HARNESS "seed.sql failed"
+# The database gets the key's hash and tail, never the key.
+KEY_HASH="$(printf '%s' "$KEY" | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -v key_hash="$KEY_HASH" -v last4="${KEY: -4}" \
+  -f "$CONF/seed.sql" >/dev/null || abort HARNESS "seed.sql failed"
 
 # ------------------------------------------------------------------ 3. fixture
 note "fixture"
@@ -178,10 +180,6 @@ curl -fsS --retry-connrefused --retry 30 --retry-delay 1 --max-time 5 -o /dev/nu
 
 # ------------------------------------------------------------------- 4. gateway
 note "gateway"
-BOOTSTRAP_API_KEYS="$(jq -cn --arg k "$KEY" '[{name:"conformance",is_public:true,key:$k}]')"
-BOOTSTRAP_NAMESPACES='[{"name":"conformance","is_public":true}]'
-BOOTSTRAP_ENDPOINTS='[{"name":"conformance","namespace":"conformance","enable_auth":true,"enable_auth_oauth":false,"is_public":true}]'
-
 # `env -i` with an allowlist: nothing from the caller's shell (an unauthenticated
 # endpoint switch, the localhost rewrite, a fail-hard flag) can leak into the
 # gateway. Production defaults otherwise. The gateway runs in the run directory
@@ -191,14 +189,11 @@ BOOTSTRAP_ENDPOINTS='[{"name":"conformance","namespace":"conformance","enable_au
   PATH="$PATH" HOME="${HOME:-/tmp}" NODE_ENV=production LOG_LEVEL=info \
   DATABASE_URL="$DATABASE_URL" BETTER_AUTH_SECRET="$AUTH_SECRET" \
   APP_URL="http://127.0.0.1:$GATEWAY_PORT" \
-  BOOTSTRAP_API_KEYS="$BOOTSTRAP_API_KEYS" \
-  BOOTSTRAP_NAMESPACES="$BOOTSTRAP_NAMESPACES" \
-  BOOTSTRAP_ENDPOINTS="$BOOTSTRAP_ENDPOINTS" \
   "$GATEWAY_NODE" "$BACKEND/dist/index.js") >"$RUN_DIR/gateway.log" 2>&1 &
 GATEWAY_PID="$!"
 PIDS+=("$GATEWAY_PID")
 
-# ------------------------------------------------------ 5. readiness + bootstrap
+# ------------------------------------------------------------------ 5. readiness
 note "gateway readiness"
 ready=0
 for _ in $(seq 1 90); do
@@ -212,10 +207,6 @@ for _ in $(seq 1 90); do
   sleep 1
 done
 [ "$ready" -eq 1 ] || abort HARNESS "the gateway did not answer /health within 90 s: $(tail -n 40 "$RUN_DIR/gateway.log")"
-
-# Bootstrap failures are warnings, not exits: the log is the only evidence.
-tools bootstrap-gate --log "$RUN_DIR/gateway.log" \
-  || abort HARNESS "the gateway did not bootstrap the conformance key, namespace and endpoint (lines above)"
 
 # -------------------------------------------------------------------- 6. proxy
 note "alias proxy"

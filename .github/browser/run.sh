@@ -56,8 +56,6 @@ BOOTSTRAP_USER_PASSWORD=$password
 METAMCP_ADMIN_EMAIL=$email
 ALLOW_UNAUTHENTICATED_ENDPOINTS=true
 MCP_PROXY_URL_ALLOWED_HOSTS=localhost
-BOOTSTRAP_NAMESPACES=[{"name":"contract","is_public":true}]
-BOOTSTRAP_ENDPOINTS=[{"name":"open","namespace":"contract","enable_auth":false,"enable_auth_oauth":false,"is_public":true}]
 ENV
 docker run -d --name "$GW" --network "container:$PG" --env-file "$WORK/gw.env" \
   "$IMAGE" >/dev/null
@@ -76,6 +74,9 @@ if [ "$ready" -ne 1 ]; then
   docker logs --tail 100 "$GW" >&2
   exit 1
 fi
+
+docker exec -i "$PG" psql -U contract -d contract -v ON_ERROR_STOP=1 -q \
+  <"$HERE/../contract/seed.sql"
 
 status=0
 APP_URL="$url" EMAIL="$email" PASSWORD="$password" PG="$PG" \

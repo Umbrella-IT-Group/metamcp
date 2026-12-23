@@ -7,9 +7,10 @@
  * the ORDER and SHAPE of the statements it issues:
  *
  *  - `BOOTSTRAP_RECREATE_USER` replaces the credential of the EXISTING
- *    account in place: no account, key or user-row delete, no sign-up, no
- *    key rewrite, and it refuses (changing nothing) while basic auth is
- *    off. Only the entrypoint can show that no delete is ever issued;
+ *    account in place: no account or user-row delete, no sign-up, no write
+ *    outside the user and config tables, and it refuses (changing nothing)
+ *    while basic auth is off. Only the entrypoint can show that no delete is
+ *    ever issued;
  *  - a row bootstrap ADOPTS by email is not marked verified, and a row it
  *    creates is;
  *  - the registration controls resolve FAIL-CLOSED from an unset environment
@@ -25,11 +26,15 @@
  *    signs a NEW user up through the very route DISABLE_SIGNUP closes, and the
  *    flag PERSISTS, so the stored `true` is what refuses and only the
  *    exemption lets bootstrap through. Only the entrypoint can show the
- *    flag's lifetime.
+ *    flag's lifetime;
+ *  - the startup lists that are no longer read create nothing, are named in
+ *    one warning, and do not widen what `BOOTSTRAP_DELETE_OTHER_USERS`
+ *    deletes.
  *
  * Env-driven config: each test writes the BOOTSTRAP_* vars it needs and the
  * suite restores the original environment afterwards.
  */
+import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // auth.ts throws without BETTER_AUTH_SECRET and connects to postgres.
@@ -82,14 +87,14 @@ type LoggedStatement = {
   op: "insert" | "delete" | "update";
   table: unknown;
   values?: Record<string, unknown>;
+  /** The WHERE of a delete, as drizzle built it. */
+  condition?: unknown;
 };
 const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
   const statementLog: LoggedStatement[] = [];
   const readFixtures = {
     /** FIFO responses for db.query.usersTable.findFirst */
     usersFindFirstQueue: [] as (Record<string, unknown> | undefined)[],
-    /** FIFO responses for db.query.apiKeysTable.findFirst */
-    apiKeysFindFirstQueue: [] as (Record<string, unknown> | undefined)[],
     /**
      * FIFO responses for db.query.configTable.findFirst — the PRE-existing
      * config rows the registration-control audit compares against. Order is
@@ -144,27 +149,12 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
           readFixtures.failConfigWrites.has(String(values.id))
             ? Promise.reject(new Error("config write refused"))
             : Promise.resolve(undefined),
-        returning: () =>
-          Promise.resolve(
-            tableIs(table, "namespaces") ? [{ uuid: "ns-uuid-1" }] : [{}],
-          ),
       };
     },
   });
 
   const dbMock = {
-    // TEST-EDIT (endpoint namespace gate):
-    // each bootstrap endpoint is now written in its own transaction under the
-    // gate (lib/bootstrap-endpoint-gate). The stand-in runs the callback on
-    // this same double, so the endpoint insert lands in the same statement
-    // log and the ordering assertions below keep their meaning.
-    transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
-      callback(dbMock),
-    ),
     insert: vi.fn(insertChain),
-    // Logged like inserts and deletes: the config-supplied-key path REWRITES
-    // an existing row's hash rather than inserting, so without this the only
-    // observable of that branch would be its log line.
     update: vi.fn((table: unknown) => ({
       set: (values: Record<string, unknown>) => ({
         where: () => {
@@ -174,20 +164,9 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
       }),
     })),
     delete: vi.fn((table: unknown) => ({
-      where: () => {
-        statementLog.push({ op: "delete", table });
+      where: (condition: unknown) => {
+        statementLog.push({ op: "delete", table, condition });
         return Promise.resolve(undefined);
-      },
-    })),
-    select: vi.fn(() => ({
-      from: () => {
-        const fromResult = Promise.resolve([]) as Promise<unknown> & {
-          leftJoin: () => unknown;
-          where: () => Promise<unknown[]>;
-        };
-        fromResult.leftJoin = () => fromResult;
-        fromResult.where = () => Promise.resolve([]);
-        return fromResult;
       },
     })),
     query: {
@@ -196,13 +175,6 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
           Promise.resolve(readFixtures.usersFindFirstQueue.shift()),
         ),
       },
-      apiKeysTable: {
-        findFirst: vi.fn(() =>
-          Promise.resolve(readFixtures.apiKeysFindFirstQueue.shift()),
-        ),
-      },
-      namespacesTable: { findFirst: vi.fn(() => Promise.resolve(undefined)) },
-      endpointsTable: { findFirst: vi.fn(() => Promise.resolve(undefined)) },
       configTable: {
         findFirst: vi.fn(() => {
           const next = readFixtures.configFindFirstQueue.shift();
@@ -217,20 +189,6 @@ const { dbMock, statementLog, readFixtures } = vi.hoisted(() => {
   return { dbMock, statementLog, readFixtures };
 });
 vi.mock("../db", () => ({ db: dbMock }));
-// The gate's lock and sibling question (db/repositories/endpoint-gate.repo)
-// need a real database; here the namespace has no restricted endpoint, so
-// every bootstrap create passes it. The gate is pinned against Postgres in
-// admin-plane-rails.integration.test.ts.
-vi.mock("../db/repositories/endpoint-gate.repo", () => ({
-  endpointGateRepository: {
-    lockNamespaces: vi.fn(async () => undefined),
-    restrictedSiblingExists: vi.fn(async () => false),
-    gatedSiblingExists: vi.fn(async () => false),
-    lockEndpoint: vi.fn(async () => null),
-    clearRestrictionKey: vi.fn(async () => undefined),
-  },
-}));
-
 /**
  * One recorded `emitAdminEvent` call. `statementsAtEmit` is the length of
  * `statementLog` at emit time — the handle the ordering assertion uses to
@@ -247,14 +205,7 @@ const { emitAdminEventMock, emitLog } = vi.hoisted(() => ({
 }));
 vi.mock("./audit/admin-event", () => ({ emitAdminEvent: emitAdminEventMock }));
 
-import {
-  apiKeysTable,
-  configTable,
-  endpointsTable,
-  namespacesTable,
-  usersTable,
-} from "../db/schema";
-import { apiKeyLast4, hashApiKey } from "./api-key-hash";
+import { configTable, usersTable } from "../db/schema";
 import { initializeEnvironmentConfiguration } from "./bootstrap.service";
 // NOT mocked, deliberately: this module is half the fix under test, and the
 // entrypoint's use of it is what these tests observe.
@@ -362,7 +313,6 @@ beforeEach(() => {
   readFixtures.passwordMatches = false;
   readFixtures.failConfigWrites = new Set();
   readFixtures.usersFindFirstQueue = [];
-  readFixtures.apiKeysFindFirstQueue = [];
   readFixtures.configFindFirstQueue = [];
   for (const key of BOOTSTRAP_ENV_KEYS) {
     savedEnv[key] = process.env[key];
@@ -388,21 +338,12 @@ afterEach(() => {
 
 /**
  * Standard recreate scenario: one EXISTING, DISABLED user with a stored
- * password that differs from the configured one, one namespace, one endpoint.
+ * password that differs from the configured one.
  */
-function arrangeRecreateScenario(options?: { apiKeysEnv?: string }) {
+function arrangeRecreateScenario() {
   process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
   process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
   process.env.BOOTSTRAP_RECREATE_USER = "true";
-  process.env.BOOTSTRAP_NAMESPACES = JSON.stringify([
-    { name: "ns-a", is_public: true },
-  ]);
-  process.env.BOOTSTRAP_ENDPOINTS = JSON.stringify([
-    { name: "ep-a", namespace: "ns-a", is_public: true },
-  ]);
-  if (options?.apiKeysEnv !== undefined) {
-    process.env.BOOTSTRAP_API_KEYS = options.apiKeysEnv;
-  }
 
   // ensureUser: the existing-user probe. The row is disabled and unverified
   // on purpose: both must come out of the boot exactly as they went in.
@@ -434,15 +375,13 @@ const warnLinesOf = (): string[] =>
   );
 
 const deletes = () => statementLog.filter((s) => s.op === "delete");
-const apiKeyWrites = () =>
-  statementLog.filter(
-    (s) => s.table === apiKeysTable && (s.op === "insert" || s.op === "update"),
-  );
+const writesOutsideUsersAndConfig = () =>
+  statementLog.filter((s) => s.table !== usersTable && s.table !== configTable);
 const userRowUpdates = () =>
   statementLog.filter((s) => s.op === "update" && s.table === usersTable);
 
 describe("BOOTSTRAP_RECREATE_USER replaces the credential of the existing account in place", () => {
-  it("rotates the password and nothing else: no delete, no sign-up, no key write, no change to the user row's state", async () => {
+  it("rotates the password and nothing else: no delete, no sign-up, no other table, no change to the user row's state", async () => {
     arrangeRecreateScenario();
 
     await initializeEnvironmentConfiguration();
@@ -460,7 +399,7 @@ describe("BOOTSTRAP_RECREATE_USER replaces the credential of the existing accoun
     expect(authCallLog).toHaveLength(0);
     // No key was captured, rewritten or restored, so every column on every key
     // (allowed CIDRs, policy mode, plane, scope) is whatever it was.
-    expect(apiKeyWrites()).toEqual([]);
+    expect(writesOutsideUsersAndConfig()).toEqual([]);
 
     // The user row is touched only to keep the name and updated_at current;
     // the disabled flag, the id and the verification state are not in the SET.
@@ -527,17 +466,12 @@ describe("BOOTSTRAP_RECREATE_USER replaces the credential of the existing accoun
     expect(credentialOps).toEqual([]);
     expect(deletes()).toEqual([]);
     expect(authCallLog).toHaveLength(0);
-    expect(apiKeyWrites()).toEqual([]);
+    expect(writesOutsideUsersAndConfig()).toEqual([]);
     expect(
       warnLinesOf().find((line) => line.includes("DISABLE_BASIC_AUTH=true")),
     ).toContain("left unchanged");
-    // The refusal did not drop the user from the pass: its endpoint was still
-    // bootstrapped, so an owner-scoped key would still resolve.
-    expect(
-      statementLog.filter(
-        (s) => s.op === "insert" && s.table === endpointsTable,
-      ),
-    ).toHaveLength(1);
+    // The refusal did not drop the user from the pass.
+    expect(console.log).toHaveBeenCalledWith("✓ User ready: admin@example.com");
   });
 
   it("REFUSES when the basic-auth setting cannot be read", async () => {
@@ -646,266 +580,6 @@ describe("a row bootstrap adopts is not marked verified; a row it creates is", (
     const updates = userRowUpdates();
     expect(updates).toHaveLength(1);
     expect(updates[0].values).toMatchObject({ emailVerified: true });
-  });
-});
-
-/**
- * A well-formed operator-supplied key: 70 characters, the same shape the
- * repository mint emits.
- */
-const CONFIGURED_KEY = `sk_mt_${"c3D4".repeat(16)}`;
-
-describe("bootstrapApiKeys log line for a configured key", () => {
-  it("a non-colliding config key keeps the normal masked-value log line", async () => {
-    arrangeRecreateScenario({
-      apiKeysEnv: JSON.stringify([
-        {
-          name: "unrelated-key",
-          user_email: "admin@example.com",
-          key: CONFIGURED_KEY,
-        },
-      ]),
-    });
-    readFixtures.apiKeysFindFirstQueue = [undefined];
-
-    await initializeEnvironmentConfiguration();
-
-    const logCalls = (
-      console.log as unknown as ReturnType<typeof vi.fn>
-    ).mock.calls.map((call) => String(call[0]));
-    const createdLine = logCalls.find((line) =>
-      line.includes('Created private API key "unrelated-key"'),
-    );
-    expect(createdLine).toBeDefined();
-    expect(createdLine).toMatch(/: sk_mt_/);
-    // Masked, never whole — the boot log must not carry a live credential.
-    expect(createdLine).not.toContain(CONFIGURED_KEY);
-  });
-});
-
-/**
- * `BOOTSTRAP_API_KEYS[].key` — the operator-supplied value, and the refusal
- * to invent one.
- *
- * Migration 0034 stores only a hash and the product has no rotate endpoint,
- * so a key bootstrap generates for itself is written to a row that no
- * surface can ever read back: the boot log would say "✓ Created" over a
- * credential that is unusable and unrepairable. These cases pin that
- * bootstrap refuses that outcome out loud, and that a supplied value reaches
- * the database through the SHARED hash helper (a local encoding here would
- * store a digest the authentication lookup never matches — a silent 401).
- */
-describe("bootstrapApiKeys — operator-supplied key values", () => {
-  function warnLines(): string[] {
-    return (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
-      (call) => String(call[0]),
-    );
-  }
-
-  function logLines(): string[] {
-    return (console.log as unknown as ReturnType<typeof vi.fn>).mock.calls.map(
-      (call) => String(call[0]),
-    );
-  }
-
-  /**
-   * A plain boot: the configured user already exists, nothing is recreated,
-   * no keys are preserved. Two `usersTable.findFirst` responses — the
-   * existing-user probe, then the re-read `ensureUser` issues on every path
-   * before it can return the id `userMap` is keyed on.
-   */
-  function arrangePlainBoot(apiKeysEnv: unknown[]) {
-    process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
-    process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
-    process.env.BOOTSTRAP_API_KEYS = JSON.stringify(apiKeysEnv);
-    readFixtures.usersFindFirstQueue = [
-      { id: "user-1", email: "admin@example.com" },
-      { id: "user-1", email: "admin@example.com" },
-    ];
-  }
-
-  function apiKeyInserts() {
-    return statementLog.filter(
-      (s) => s.op === "insert" && s.table === apiKeysTable,
-    );
-  }
-
-  function apiKeyUpdates() {
-    return statementLog.filter(
-      (s) => s.op === "update" && s.table === apiKeysTable,
-    );
-  }
-
-  it("writes the SUPPLIED value's hash and last4 — never a value of its own", async () => {
-    arrangePlainBoot([
-      {
-        name: "connector",
-        user_email: "admin@example.com",
-        key: CONFIGURED_KEY,
-      },
-    ]);
-    readFixtures.apiKeysFindFirstQueue = [undefined];
-
-    await initializeEnvironmentConfiguration();
-
-    expect(apiKeyInserts()).toHaveLength(1);
-    // Through the shared helper, so the row this writes is the row
-    // `validateApiKey` finds when the operator presents CONFIGURED_KEY.
-    expect(apiKeyInserts()[0].values).toMatchObject({
-      name: "connector",
-      key_hash: hashApiKey(CONFIGURED_KEY),
-      last4: apiKeyLast4(CONFIGURED_KEY),
-      user_id: "user-1",
-      is_active: true,
-    });
-  });
-
-  it("SKIPS an entry with no key, loudly and with the remedy, writing nothing", async () => {
-    // The regression: before this, bootstrap generated a value, stored its
-    // hash, logged "✓ Created ... : sk_mt_abcd…wxyz", and the operator was
-    // left holding a masked prefix of a credential no surface could return.
-    arrangePlainBoot([{ name: "connector", user_email: "admin@example.com" }]);
-    readFixtures.apiKeysFindFirstQueue = [undefined];
-
-    await initializeEnvironmentConfiguration();
-
-    expect(apiKeyInserts()).toHaveLength(0);
-    const skipLine = warnLines().find((line) =>
-      line.includes('Skipping API key "connector"'),
-    );
-    expect(skipLine).toBeDefined();
-    expect(skipLine).toContain('must carry a "key" value');
-    // Names the way out, both of them — a warning that only says "no" costs
-    // the operator the same discovery this test exists to prevent.
-    expect(skipLine).toContain('Add "key"');
-    expect(skipLine).toContain("UI");
-    // And nothing claimed success for it.
-    expect(
-      logLines().find((line) => line.includes('API key "connector"')),
-    ).toBeUndefined();
-  });
-
-  it.each([
-    ["empty", "", 'its "key" is empty'],
-    ["too short", "sk_mt_tooshort", "shorter than 32 characters"],
-    [
-      "whitespace-padded",
-      ` ${CONFIGURED_KEY} `,
-      "leading or trailing whitespace",
-    ],
-  ])(
-    "SKIPS a %s key rather than falling back to a generated one",
-    async (_label, key, expectedReason) => {
-      arrangePlainBoot([
-        { name: "connector", user_email: "admin@example.com", key },
-      ]);
-      readFixtures.apiKeysFindFirstQueue = [undefined];
-
-      await initializeEnvironmentConfiguration();
-
-      // The fallback is the danger: a generated value would look like a
-      // success while being unreadable, and the operator would never learn
-      // their configured key was rejected.
-      expect(apiKeyInserts()).toHaveLength(0);
-      const skipLine = warnLines().find((line) =>
-        line.includes('Skipping API key "connector"'),
-      );
-      expect(skipLine).toBeDefined();
-      expect(skipLine).toContain(expectedReason);
-    },
-  );
-
-  it("rewrites an EXISTING row when the configured value disagrees with the stored hash", async () => {
-    // The only route back from a key nobody can read: rows minted before the
-    // field existed hold an unreadable value, and there is no rotate
-    // endpoint. Ignoring the config here would leave that row dead forever.
-    arrangePlainBoot([
-      {
-        name: "connector",
-        user_email: "admin@example.com",
-        key: CONFIGURED_KEY,
-      },
-    ]);
-    readFixtures.apiKeysFindFirstQueue = [
-      {
-        uuid: "key-uuid-1",
-        name: "connector",
-        key_hash: hashApiKey("sk_mt_some_older_unreadable_value"),
-        last4: "alue",
-        user_id: "user-1",
-      },
-    ];
-
-    await initializeEnvironmentConfiguration();
-
-    expect(apiKeyInserts()).toHaveLength(0);
-    expect(apiKeyUpdates()).toHaveLength(1);
-    expect(apiKeyUpdates()[0].values).toEqual({
-      key_hash: hashApiKey(CONFIGURED_KEY),
-      last4: apiKeyLast4(CONFIGURED_KEY),
-    });
-    const updatedLine = logLines().find((line) =>
-      line.includes('API key "connector"'),
-    );
-    expect(updatedLine).toContain("updated to the value configured");
-    expect(updatedLine).not.toContain(CONFIGURED_KEY); // masked, never whole
-  });
-
-  it("leaves an existing row alone when the configured value already matches", async () => {
-    // Every restart re-reads the same config; a write per boot would churn
-    // the row and make the audit trail lie about when the key last changed.
-    arrangePlainBoot([
-      {
-        name: "connector",
-        user_email: "admin@example.com",
-        key: CONFIGURED_KEY,
-      },
-    ]);
-    readFixtures.apiKeysFindFirstQueue = [
-      {
-        uuid: "key-uuid-1",
-        name: "connector",
-        key_hash: hashApiKey(CONFIGURED_KEY),
-        last4: apiKeyLast4(CONFIGURED_KEY),
-        user_id: "user-1",
-      },
-    ];
-
-    await initializeEnvironmentConfiguration();
-
-    expect(apiKeyInserts()).toHaveLength(0);
-    expect(apiKeyUpdates()).toHaveLength(0);
-    expect(
-      logLines().find((line) => line.includes('API key "connector"')),
-    ).toContain("already exists: sk_mt_…");
-  });
-
-  it("leaves an existing row alone when the entry declares no key at all", async () => {
-    // The no-key refusal is about CREATING an unreadable credential. A key
-    // that already exists is already working for whoever holds it, so an
-    // entry that merely names it must not be treated as a request to
-    // replace it.
-    arrangePlainBoot([{ name: "connector", user_email: "admin@example.com" }]);
-    readFixtures.apiKeysFindFirstQueue = [
-      {
-        uuid: "key-uuid-1",
-        name: "connector",
-        key_hash: hashApiKey(CONFIGURED_KEY),
-        last4: apiKeyLast4(CONFIGURED_KEY),
-        user_id: "user-1",
-      },
-    ];
-
-    await initializeEnvironmentConfiguration();
-
-    expect(apiKeyInserts()).toHaveLength(0);
-    expect(apiKeyUpdates()).toHaveLength(0);
-    expect(
-      warnLines().find((line) => line.includes('Skipping API key "connector"')),
-    ).toBeUndefined();
-    expect(
-      logLines().find((line) => line.includes('API key "connector"')),
-    ).toContain("already exists: sk_mt_…");
   });
 });
 
@@ -1251,32 +925,34 @@ describe("bootstrap signup exemption — a closed gate does not lock bootstrap o
   });
 
   /**
-   * `bootstrapUsers` guards each user individually, so the only way to make the
-   * pass itself throw is to fail something ABOVE that guard: the banner it logs
-   * before the loop. Contrived as an injection site, exact as a code path.
+   * Fail the first thing the user pass does, and remember whether the
+   * exemption was open at that moment, so these cases cannot pass on a failure
+   * that happened outside the window.
    */
-  function throwOutOfBootstrapUsers() {
+  function throwOutOfTheUserPass(): { openAtThrow: boolean | undefined } {
     process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
     process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
-    (console.log as unknown as ReturnType<typeof vi.fn>).mockImplementation(
-      (line: unknown) => {
-        if (String(line).includes("Bootstrapping")) {
-          throw new Error("user pass exploded");
-        }
-      },
-    );
+    const seen: { openAtThrow: boolean | undefined } = {
+      openAtThrow: undefined,
+    };
+    dbMock.query.usersTable.findFirst.mockImplementationOnce(() => {
+      seen.openAtThrow = isBootstrapSignupAllowed();
+      return Promise.reject(new Error("user pass exploded"));
+    });
+    return seen;
   }
 
   it("closes the exemption even when the user pass THROWS", async () => {
-    throwOutOfBootstrapUsers();
+    const seen = throwOutOfTheUserPass();
 
     // The entrypoint swallows it (bootstrap never fails a boot by itself) ...
     await expect(initializeEnvironmentConfiguration()).resolves.toBeUndefined();
 
     // ... having genuinely gone through the catch, so this is the throw path
     // and not a quiet success ...
+    expect(seen.openAtThrow).toBe(true);
     expect(
-      warnLines().find((line) => line.includes("Users bootstrap failed")),
+      warnLines().find((line) => line.includes("Failed to bootstrap user")),
     ).toBeDefined();
     // ... before any sign-up was attempted ...
     expect(authCallLog).toHaveLength(0);
@@ -1292,10 +968,10 @@ describe("bootstrap signup exemption — a closed gate does not lock bootstrap o
     // let the catch's own logging fail (or let a future change rethrow) and a
     // trailing clear is skipped, leaving the gateway listening with the signup
     // gate held open for the life of the process.
-    throwOutOfBootstrapUsers();
+    throwOutOfTheUserPass();
     (console.warn as unknown as ReturnType<typeof vi.fn>).mockImplementation(
       (line: unknown) => {
-        if (String(line).includes("Users bootstrap failed")) {
+        if (String(line).includes("Failed to bootstrap user")) {
           throw new Error("logging exploded");
         }
       },
@@ -1357,5 +1033,124 @@ describe("the boot shape production runs", () => {
         (call) => String(call[0]),
       ),
     ).toContain("✅ Environment-based configuration initialized successfully");
+  });
+});
+
+describe("the first user, after the pass", () => {
+  const markerWrites = () =>
+    statementLog.filter(
+      (s) => s.table === configTable && s.values?.id === "BOOTSTRAP_COMPLETE",
+    );
+
+  function arrangeExistingUser() {
+    process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
+    process.env.BOOTSTRAP_USER_PASSWORD = "hunter2hunter2";
+    readFixtures.usersFindFirstQueue = [
+      { id: "first-user-id", email: "admin@example.com" },
+    ];
+  }
+
+  it("is the only account BOOTSTRAP_DELETE_OTHER_USERS keeps", async () => {
+    arrangeExistingUser();
+    process.env.BOOTSTRAP_DELETE_OTHER_USERS = "true";
+
+    await initializeEnvironmentConfiguration();
+
+    expect(deletes().map((s) => s.table)).toEqual([usersTable]);
+    const where = new PgDialect().sqlToQuery(
+      deletes()[0].condition as Parameters<PgDialect["sqlToQuery"]>[0],
+    );
+    expect(where.sql).toBe('"users"."id" <> $1');
+    expect(where.params).toEqual(["first-user-id"]);
+  });
+
+  it("deletes nobody when there is no first user to keep", async () => {
+    process.env.BOOTSTRAP_DELETE_OTHER_USERS = "true";
+
+    await initializeEnvironmentConfiguration();
+
+    expect(deletes()).toEqual([]);
+  });
+
+  it("marks the one-time bootstrap complete, and only when there is a user", async () => {
+    process.env.BOOTSTRAP_ONLY_FIRST_RUN = "true";
+    await initializeEnvironmentConfiguration();
+    expect(markerWrites()).toEqual([]);
+
+    arrangeExistingUser();
+    await initializeEnvironmentConfiguration();
+    expect(markerWrites()).toHaveLength(1);
+  });
+});
+
+describe("the startup lists that are no longer read", () => {
+  const LISTS = {
+    BOOTSTRAP_USERS: '[{"email":"a@example.com","password":"x"}]',
+    BOOTSTRAP_API_KEYS: '[{"name":"k","is_public":true}]',
+    BOOTSTRAP_NAMESPACES: '[{"name":"n","is_public":true}]',
+    BOOTSTRAP_ENDPOINTS: '[{"name":"e","namespace":"n"}]',
+  };
+  const unreadLines = () =>
+    warnLinesOf().filter((line) => line.includes("no longer read:"));
+
+  it("creates nothing from them and names all that are set in one warning", async () => {
+    Object.assign(process.env, LISTS);
+
+    await initializeEnvironmentConfiguration();
+
+    expect(unreadLines()).toHaveLength(1);
+    for (const name of Object.keys(LISTS)) {
+      expect(unreadLines()[0]).toContain(name);
+    }
+    expect(authCallLog).toHaveLength(0);
+    expect(statementLog.every((s) => s.table === configTable)).toBe(true);
+  });
+
+  it("says nothing when none is set, or one holds an empty list", async () => {
+    Object.assign(process.env, {
+      BOOTSTRAP_API_KEYS: "[]",
+      BOOTSTRAP_USERS: "  ",
+    });
+
+    await initializeEnvironmentConfiguration();
+
+    expect(unreadLines()).toEqual([]);
+  });
+
+  it("says so even when the first user is then refused", async () => {
+    process.env.BOOTSTRAP_API_KEYS = LISTS.BOOTSTRAP_API_KEYS;
+    process.env.BOOTSTRAP_USER_EMAIL = "admin@example.com";
+    process.env.BOOTSTRAP_USER_PASSWORD = "short";
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await expect(initializeEnvironmentConfiguration()).rejects.toThrow(
+        /Refusing to create bootstrap user/,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(unreadLines()).toHaveLength(1);
+  });
+
+  it("touches no account while BOOTSTRAP_USERS, which used to win over the first user, is still set", async () => {
+    process.env.BOOTSTRAP_USERS = LISTS.BOOTSTRAP_USERS;
+    process.env.BOOTSTRAP_USER_EMAIL = "test@user.example";
+    process.env.BOOTSTRAP_USER_PASSWORD = "short";
+    process.env.BOOTSTRAP_RECREATE_USER = "true";
+    process.env.BOOTSTRAP_DELETE_OTHER_USERS = "true";
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await initializeEnvironmentConfiguration();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(authCallLog).toEqual([]);
+    expect(deletes()).toEqual([]);
+    expect(statementLog.every((s) => s.table === configTable)).toBe(true);
+    expect(
+      warnLinesOf().find((line) => line.includes("no account is created")),
+    ).toContain("BOOTSTRAP_DELETE_OTHER_USERS=false BEFORE you remove it");
   });
 });

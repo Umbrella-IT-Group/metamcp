@@ -4,8 +4,8 @@
  * Admin identity is a deployment concern, not a committed one: a deployment
  * names its own administrators through METAMCP_ADMIN_EMAIL, which the boot-time
  * converge in `lib/admin-converge.ts` applies to existing accounts (provision
- * the account itself with BOOTSTRAP_USERS), rather than inheriting one baked
- * into this public repository. Two early migrations
+ * the account itself with BOOTSTRAP_USER_EMAIL), rather than inheriting one
+ * baked into this public repository. Two early migrations
  * predate that policy and promote a specific address by literal in the SQL.
  * They are grandfathered here, not by choice but by fact: they have already
  * run in production and this repository's history is public, so rewriting them

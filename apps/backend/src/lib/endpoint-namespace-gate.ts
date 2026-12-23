@@ -24,8 +24,8 @@
  * as opening that namespace, because the namespace loses that guard exactly as
  * it would by un-restricting it (see the second rule below).
  *
- * It applies to every writer: a human administrator's session, an admin-plane
- * key and the bootstrap. It is one-sided on purpose: restricting is always
+ * It applies to every writer: a human administrator's session and an
+ * admin-plane key. It is one-sided on purpose: restricting is always
  * allowed (refusing it would deadlock two open endpoints over one namespace),
  * and an unrestricted endpoint that already existed is not repaired by it.
  * Mappings are never copied: a new restricted endpoint starts with none and

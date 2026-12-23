@@ -82,42 +82,6 @@ export function checkDatabaseUrl(
 }
 
 /**
- * Bootstrap failures are not fatal and not visible: every step swallows its
- * own error into a warning and the gateway starts anyway (and
- * BOOTSTRAP_FAIL_HARD only rethrows what escapes the whole initialiser). So the
- * log is the only evidence. Any skip or failure line fails the run, and the
- * three success lines must each be present, or smoke would retry for a minute
- * against a gateway that has no key.
- */
-const BOOTSTRAP_PROBLEM =
-  /Skipping (private )?(API key|namespace|endpoint)|Failed to bootstrap|bootstrap failed|Fatal startup error|Error initializing environment-based configuration|did not return uuid/;
-
-const BOOTSTRAP_REQUIRED: Array<{ label: string; pattern: RegExp }> = [
-  { label: 'API key "conformance"', pattern: /^✓ .*API key "conformance"/m },
-  {
-    label: 'namespace "conformance"',
-    pattern: /^✓ .*[Nn]amespace "conformance"/m,
-  },
-  {
-    label: 'endpoint "conformance"',
-    pattern: /^✓ .*[Ee]ndpoint "conformance"/m,
-  },
-];
-
-export function checkBootstrapLog(log: string): string[] {
-  const problems: string[] = [];
-  for (const line of log.split(/\r?\n/)) {
-    if (BOOTSTRAP_PROBLEM.test(line)) problems.push(`gateway log: ${line}`);
-  }
-  for (const { label, pattern } of BOOTSTRAP_REQUIRED) {
-    if (!pattern.test(log)) {
-      problems.push(`no bootstrap confirmation for ${label}`);
-    }
-  }
-  return problems;
-}
-
-/**
  * A foreign Origin receives 200 in both audit and off modes, so the runner's
  * DNS-rebinding failure cannot distinguish the production default from a
  * disabled policy. Require both the announced mode and the served-request

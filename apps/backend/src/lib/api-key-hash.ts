@@ -21,9 +21,10 @@ import { createHash } from "crypto";
  * of merely tested-for, so any change to the encoding moves both surfaces at
  * once. Unsalted is what makes the join possible at all; it is acceptable
  * here because the input is a 256-bit-plus random token, not a human-chosen
- * password, so there is no dictionary to precompute against. That assumption
- * is why `BOOTSTRAP_API_KEYS` refuses to accept a short operator-supplied
- * key (see `MIN_CONFIGURED_API_KEY_LENGTH` in lib/bootstrap.service.ts).
+ * password, so there is no dictionary to precompute against. The gateway
+ * generates every key itself and no path takes a value a caller chose. (The
+ * removed `BOOTSTRAP_API_KEYS` list did, and refused one under 32
+ * characters, so rows it wrote are long tokens too.)
  */
 export function hashApiKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
