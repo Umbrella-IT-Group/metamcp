@@ -11,7 +11,6 @@ export const createAppRouter = (implementations: {
       mcpServers: frontendRouters.mcpServers,
       namespaces: frontendRouters.namespaces,
       endpoints: frontendRouters.endpoints,
-      oauth: frontendRouters.oauth,
       oauthClients: frontendRouters.oauthClients,
       // Access dashboard. Sub-routers are enumerated
       // explicitly here, so a router that is not listed is unreachable no

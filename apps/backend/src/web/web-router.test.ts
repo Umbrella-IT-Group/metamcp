@@ -238,20 +238,9 @@ describe("documents", () => {
     expect(directive(elsewhere, "form-action")).toBe("form-action 'self'");
   });
 
-  it("serves the OAuth callback without a session and lets it connect out", async () => {
-    sessions.mockClear();
-    const answer = await get("/fe-oauth/callback?code=abc&state=def");
-
-    expect(answer.status).toBe(200);
-    expect(directive(answer, "connect-src")).toBe("connect-src 'self' https:");
-    expect(directive(answer, "script-src")).toBe("script-src 'self'");
-    expect(sessions).not.toHaveBeenCalled();
-  });
-
   it.each([
     "/en/nope",
     "/en/LOGIN",
-    "/en/fe-oauth/callback",
     "/en/mcp-servers/..",
     "/en/namespaces/%2e%2E",
   ])("answers 404 with the app for %s", async (target) => {
@@ -268,8 +257,7 @@ describe("documents", () => {
     "/EN/login",
     "/robots.txt",
     "/api",
-    "/fe-oauth",
-    "/fe-oauth/other",
+    "/fe-oauth/callback?code=a",
     "/_next/static/chunk.js",
   ])("leaves %s to the rest of the gateway", async (target) => {
     const answer = await get(target);

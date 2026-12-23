@@ -36,9 +36,9 @@ import { ENDPOINT_GATE_REFUSALS } from "./endpoint-namespace-gate";
  *    two foreign keys of a tool row are independent and can disagree).
  *
  * What a removal still takes with it is the row's own content: a namespace's
- * own mounts and tool rows (the servers stay); a server's tool catalog and its
- * upstream OAuth session row. That content is
- * counted in the impact and the audit snapshot and bound by the fingerprint.
+ * own mounts and tool rows (the servers stay); a server's tool catalog. That
+ * content is counted in the impact and the audit snapshot and bound by the
+ * fingerprint.
  *
  * The caller confirms the row's current name and the fingerprint of its
  * current state, read with `removalImpact`: a mistake guard that refuses a
@@ -174,14 +174,12 @@ export interface TopologyBlocker {
 
 /**
  * One row the removal deletes with the target, as its own content. `version`
- * is the row's version (PostgreSQL `xmin`) for content that can be edited in
- * place, and null for content bound by identity only (an upstream OAuth
- * session, whose tokens refresh on the same row).
+ * is the row's version (PostgreSQL `xmin`).
  */
 export interface TopologyCascadeRow {
   kind: TopologyRemovalCascade["kind"];
   key: string;
-  version: string | null;
+  version: string;
 }
 
 /** The state of one removal target as one read or one locked transaction saw it. */
@@ -331,7 +329,6 @@ const CASCADE_ORDER: readonly TopologyRemovalCascade["kind"][] = [
   "namespace_server_mapping",
   "namespace_tool_mapping",
   "tool",
-  "oauth_session",
 ];
 
 /** What the removal takes with it, counted per kind (zero counts left out). */

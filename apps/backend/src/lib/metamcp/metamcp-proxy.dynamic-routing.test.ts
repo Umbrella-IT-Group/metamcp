@@ -60,9 +60,6 @@ vi.mock("../../db/repositories/namespaces.repo", () => ({
     findServersForNamespaceToolName: findServersMock,
   },
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../../trpc/tools.impl", () => ({ toolsImplementations: {} }));
 
 vi.mock("../config.service", () => ({

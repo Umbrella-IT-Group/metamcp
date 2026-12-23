@@ -1,15 +1,12 @@
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
-import { isRelayedUpstream401 } from "@repo/zod-types";
 import { describe, expect, it, vi } from "vitest";
 
 import mcpProxy, { upstreamHttpStatus } from "./mcp-proxy";
 
-// An upstream that answers 401 with an empty body must reach the inspector as
-// an error the UI recognises, otherwise it shows "connection error" instead
-// of starting the OAuth flow.
+// An upstream that answers 401 with an empty body must reach the admin pages
+// as an error that still says the server refused the credentials.
 
 vi.mock("@/utils/logger", () => ({
   default: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -43,7 +40,7 @@ async function relayFailure(error: Error) {
 }
 
 describe("mcpProxy upstream error relay", () => {
-  it("marks an upstream 401 so the UI can start OAuth", async () => {
+  it("marks an upstream 401, even one with an empty body", async () => {
     const reply = await relayFailure(
       new StreamableHTTPError(401, "Error POSTing to endpoint: "),
     );
@@ -141,8 +138,6 @@ describe("mcpProxy upstream 401 seen by a real MCP client", () => {
     expect(data.httpStatus).toBe(401);
     expect(data.code).toBe(401);
     expect((error as Error).message).toContain("401 Unauthorized");
-    // The inspector UI starts OAuth on exactly this predicate.
-    expect(isRelayedUpstream401(error)).toBe(true);
   });
 
   it("keeps httpStatus for a non-401 upstream failure", async () => {
@@ -155,31 +150,5 @@ describe("mcpProxy upstream 401 seen by a real MCP client", () => {
     };
     expect(data.httpStatus).toBe(503);
     expect((error as Error).message).not.toContain("401");
-    expect(isRelayedUpstream401(error)).toBe(false);
-  });
-});
-
-describe("isRelayedUpstream401 (UI decision to start OAuth)", () => {
-  const data = (httpStatus: number) => ({
-    code: httpStatus,
-    httpStatus,
-    message: "Streamable HTTP error: Error POSTing to endpoint: ",
-  });
-
-  it("is true only for an McpError relaying an upstream 401", () => {
-    expect(isRelayedUpstream401(new McpError(-32001, "x", data(401)))).toBe(
-      true,
-    );
-  });
-
-  it("is false for other statuses, missing data and plain errors", () => {
-    expect(isRelayedUpstream401(new McpError(-32001, "x", data(503)))).toBe(
-      false,
-    );
-    expect(isRelayedUpstream401(new McpError(-32001, "x"))).toBe(false);
-    expect(
-      isRelayedUpstream401(Object.assign(new Error("x"), { data: data(401) })),
-    ).toBe(false);
-    expect(isRelayedUpstream401(undefined)).toBe(false);
   });
 });

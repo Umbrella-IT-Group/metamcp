@@ -52,9 +52,6 @@ vi.mock("../../db/repositories", () => ({
   mcpServersRepository: {
     findAllAccessibleToUser: findAllAccessibleToUserMock,
   },
-  oauthSessionsRepository: {
-    findByMcpServerUuid: vi.fn(async () => undefined),
-  },
 }));
 vi.mock("../../db/index", () => ({ db: {}, pool: {} }));
 

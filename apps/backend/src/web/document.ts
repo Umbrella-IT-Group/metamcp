@@ -104,9 +104,6 @@ export function documentHandler({
           req.path,
           params.get("areq"),
         ),
-        // The callback exchanges its code with the tool server's own
-        // authorization server, from the browser.
-        connectSources: page.kind === "callback" ? ["https:"] : undefined,
       }),
     );
     res.setHeader("Content-Length", html.length);

@@ -54,9 +54,6 @@ vi.mock("../../db/repositories/namespaces.repo", () => ({
     findServersForNamespaceToolName: vi.fn().mockResolvedValue([]),
   },
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 // The audit sink is pinned in beforeEach so the lazy repository import never
 // starts; the count proves it stayed that way.
 vi.mock("../../db/repositories/tool-call-audit.repo", () => {

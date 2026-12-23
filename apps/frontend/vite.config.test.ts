@@ -1,5 +1,5 @@
 /** The development server: what it keeps, what it hands to the gateway. */
-import { CALLBACK_PAGE, PUBLIC_PAGES, SIGNED_IN_PAGES } from "@repo/zod-types";
+import { PUBLIC_PAGES, SIGNED_IN_PAGES } from "@repo/zod-types";
 import { describe, expect, it } from "vitest";
 
 import config, { allowedHosts, devDocument } from "./vite.config";
@@ -63,7 +63,7 @@ describe("vite.config dev proxy", () => {
   it("keeps every page for itself", () => {
     const pages = [...PUBLIC_PAGES, ...SIGNED_IN_PAGES]
       .flatMap((page) => [page, `/en${page === "/" ? "" : page}`])
-      .concat(CALLBACK_PAGE, "/oauth-clients?x=1", "/api/authx");
+      .concat("/oauth-clients?x=1", "/api/authx");
 
     expect(pages.filter(proxied)).toEqual([]);
   });

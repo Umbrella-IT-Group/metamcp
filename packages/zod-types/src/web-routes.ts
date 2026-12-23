@@ -27,18 +27,11 @@ export const SIGNED_IN_PAGES = [
   "/consent",
 ] as const;
 
-/**
- * Where a tool server's OAuth flow returns. No language segment, because the
- * authorization server holds this exact address, and no sign-in gate.
- */
-export const CALLBACK_PAGE = "/fe-oauth/callback";
-
 export type PageRoute =
   | (typeof PUBLIC_PAGES)[number]
   | (typeof SIGNED_IN_PAGES)[number];
 
 export type Page =
-  | { kind: "callback" }
   /** A page asked for without its language segment. */
   | { kind: "add-locale"; to: string }
   | {
@@ -90,8 +83,6 @@ function matchPage(bare: string) {
 
 /** What a path is to the web app, or null when it is none of the app's. */
 export function classifyPage(path: string): Page | null {
-  if (path === CALLBACK_PAGE) return { kind: "callback" };
-
   const prefix = `/${LOCALE}`;
   const localised = path === prefix || path.startsWith(`${prefix}/`);
   const bare = localised ? path.slice(prefix.length) || "/" : path;

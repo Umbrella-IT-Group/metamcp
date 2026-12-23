@@ -23,10 +23,7 @@ import {
 } from "@/lib/metamcp/url-guard";
 import logger from "@/utils/logger";
 
-import {
-  mcpServersRepository,
-  oauthSessionsRepository,
-} from "../../db/repositories";
+import { mcpServersRepository } from "../../db/repositories";
 import { getInjectedServerNames } from "../../lib/m365/config";
 import mcpProxy, { type RelayAuditOptions } from "../../lib/mcp-proxy";
 import {
@@ -363,7 +360,7 @@ const NO_VERIFIED_CALLER: InternalOnlyCredentials = Object.freeze({
  * the gateway mints inside the guard for the request's user, and nothing else
  * (`createM365Credentials`, lib/m365/injected-fetch.ts, invariants 1, 2 and
  * 7). This path mints no such token, so it sends no Authorization at all: not
- * the browser's, not the row's OAuth token or stored bearer, not one in the
+ * the browser's, not the row's stored bearer, not one in the
  * row's stored headers. The guard deletes it on every hop. Such a backend
  * lists its tools without one and refuses to execute a tool, which fails
  * closed.
@@ -464,35 +461,16 @@ const withoutHeader = (
   );
 
 /**
- * The credential the pool presents to this row (client.ts
- * createMetaMcpClient): its OAuth access token, else its stored bearer,
- * decrypted at the point of use. Null when the row yields neither.
- *
- * The browser cannot supply the stored bearer (the server serializer never
- * sends it), so without this a bearer-protected row could not be opened from
- * the admin UI at all.
- */
-const registeredServerToken = async (
-  server: DatabaseMcpServer,
-): Promise<string | null> => {
-  const oauthSession = await oauthSessionsRepository.findByMcpServerUuid(
-    server.uuid,
-  );
-  return (
-    oauthSession?.tokens?.access_token ||
-    resolveServerBearerToken(server.bearerToken)
-  );
-};
-
-/**
  * Headers for a registered row opened by uuid: its stored headers, then the
  * request's passthrough (getHttpHeaders), with two replacements.
  *  - X-MCP-Actor is the signed-in admin's account email, read as
  *    `inspectorCaller` (metamcp.ts) reads it (only beside a non-empty user id),
  *    never the browser's value or a stored one. None is sent without one. The
  *    guard drops it on any hop that is not internal.
- *  - Authorization is the row's own credential (registeredServerToken); the
- *    browser's passthrough is used only when the row yields none. For a row
+ *  - Authorization is the row's own stored bearer, decrypted at the point of
+ *    use, as the pool sends it (client.ts createMetaMcpClient). The browser
+ *    cannot supply it (the server serializer never sends it); its passthrough
+ *    is used only when the row yields none. For a row
  *    named in M365_INJECTED_SERVER_NAMES the guard deletes it on every hop
  *    (NO_CALLER_CREDENTIALS), so none is sent.
  */
@@ -515,7 +493,7 @@ const registeredServerHeaders = async (
       : undefined;
   if (actor) headers[ASSERTED_ACTOR_HEADER] = actor;
 
-  const token = await registeredServerToken(server);
+  const token = resolveServerBearerToken(server.bearerToken);
   if (token) {
     headers = withoutHeader(headers, "authorization");
     headers.Authorization = `Bearer ${token}`;

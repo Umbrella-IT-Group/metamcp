@@ -88,7 +88,6 @@ vi.mock("../../db/repositories", () => ({
       throw new Error("findAll must not be reached on this path");
     }),
   },
-  oauthSessionsRepository: { findByMcpServerUuid: vi.fn(async () => null) },
 }));
 vi.mock("../../lib/metamcp/client", () => ({
   POOL_GUARD_OPTIONS: {},

@@ -44,10 +44,6 @@ describe("classifyPage", () => {
     });
   });
 
-  it("knows the OAuth callback", () => {
-    expect(classifyPage("/fe-oauth/callback")).toEqual({ kind: "callback" });
-  });
-
   it.each([
     "/en/nope",
     "/en/mcp-servers/a/b",
@@ -58,7 +54,7 @@ describe("classifyPage", () => {
     expect(classifyPage(path)).toEqual({ kind: "unknown" });
   });
 
-  it.each(["/nope", "/english", "/en-GB/login", "/fe-oauth/callback/x"])(
+  it.each(["/nope", "/english", "/en-GB/login", "/fe-oauth/callback"])(
     "%s is not the app's",
     (path) => {
       expect(classifyPage(path)).toBeNull();

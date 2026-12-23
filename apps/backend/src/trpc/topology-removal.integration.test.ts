@@ -4,15 +4,15 @@
  * `.remove`, called with the operator-scope admin-plane key.
  *
  *  - Each removes one public row nothing depends on, with its own content
- *    (mounts and tool rows; tool catalog and OAuth session), and writes one
+ *    (mounts and tool rows; tool catalog), and writes one
  *    success audit row with the snapshot, in one transaction.
  *  - Each blocker refuses (a key of either state, a group mapping, an
  *    endpoint, a mount of either status, a tool row by either of its two
  *    server references, a private dependant), leaves the rows and a denied
  *    audit row naming the rule.
  *  - The confirmation: a wrong name, a fingerprint read before a rename or an
- *    in-place edit, and the inputs that must NOT change it (an OAuth token
- *    refresh, persisted session churn).
+ *    in-place edit, and the input that must NOT change it (persisted session
+ *    churn).
  *  - Concurrency: a child that committed while the removal waited is seen;
  *    a child that waits behind the removal fails its foreign key.
  *  - The audit fault and the destroy budget roll the removal back.
@@ -535,20 +535,14 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
 
   // ---------------------------------------------------------------------------
   describe("mcpServers", () => {
-    it("removes a server no namespace references, with its catalog and OAuth session", async () => {
+    it("removes a server no namespace references, with its catalog", async () => {
       const s = await server("srv-ok");
       const t = await tool(s, "srv-ok-tool");
-      await one(`INSERT INTO oauth_sessions (mcp_server_uuid) VALUES ($1)`, [
-        s,
-      ]);
       const { impact } = await impactOf("mcpServers", s);
       expect(impact).toMatchObject({
         kind: "mcp_server",
         removable: true,
-        cascades: [
-          { kind: "tool", count: 1 },
-          { kind: "oauth_session", count: 1 },
-        ],
+        cascades: [{ kind: "tool", count: 1 }],
         live_sessions: null,
       });
       // Never a connection setting: the URL, headers or bearer token.
@@ -561,7 +555,6 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
           "type",
           "created_at",
           "cascade_tool_count",
-          "cascade_oauth_session_count",
         ].sort(),
       );
       const reply = await remove(
@@ -708,40 +701,6 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
         expect(reply.code).toBe("CONFLICT");
       }
       expect(await exists("mcp_servers", s)).toBe(true);
-    });
-
-    it("keeps the confirmation usable across an OAuth token refresh, and not across a replaced OAuth session", async () => {
-      const s = await server("cf-oauth");
-      await one(`INSERT INTO oauth_sessions (mcp_server_uuid) VALUES ($1)`, [
-        s,
-      ]);
-      const first = (await impactOf("mcpServers", s)).impact;
-      await one(
-        `UPDATE oauth_sessions SET tokens = '{"access_token":"refreshed"}'::jsonb, updated_at = now() WHERE mcp_server_uuid = $1`,
-        [s],
-      );
-      const refreshed = (await impactOf("mcpServers", s)).impact;
-      expect(refreshed.impact_fingerprint).toBe(first.impact_fingerprint);
-      await one(`DELETE FROM oauth_sessions WHERE mcp_server_uuid = $1`, [s]);
-      await one(`INSERT INTO oauth_sessions (mcp_server_uuid) VALUES ($1)`, [
-        s,
-      ]);
-      const replaced = (await impactOf("mcpServers", s)).impact;
-      expect(replaced.impact_fingerprint).not.toBe(first.impact_fingerprint);
-      expect(
-        (await remove("mcpServers", s, first.name, first.impact_fingerprint))
-          .code,
-      ).toBe("CONFLICT");
-      expect(
-        (
-          await remove(
-            "mcpServers",
-            s,
-            replaced.name,
-            replaced.impact_fingerprint,
-          )
-        ).status,
-      ).toBe(200);
     });
   });
 
@@ -965,19 +924,16 @@ describeIfDb("leaf-only topology removals (real Postgres)", () => {
       expect(await successRows("endpoints", ep)).toHaveLength(0);
     });
 
-    it("refuses after an OAuth session deletion that commits while the server removal waits", async () => {
-      const s = await server("cc-oauth");
-      await one(`INSERT INTO oauth_sessions (mcp_server_uuid) VALUES ($1)`, [
-        s,
-      ]);
+    it("refuses after a catalog tool deletion that commits while the server removal waits", async () => {
+      const s = await server("cc-catalog");
+      await tool(s, "cc-catalog-tool");
       const { impact } = await impactOf("mcpServers", s);
       await barrier.query("BEGIN");
       let committed = false;
       try {
-        await barrier.query(
-          "DELETE FROM oauth_sessions WHERE mcp_server_uuid = $1",
-          [s],
-        );
+        await barrier.query("DELETE FROM tools WHERE mcp_server_uuid = $1", [
+          s,
+        ]);
         const pending = remove(
           "mcpServers",
           s,

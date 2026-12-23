@@ -54,9 +54,6 @@ vi.mock("../../db/schema", () => ({}));
 vi.mock("../../db/repositories/namespaces.repo", () => ({
   namespacesRepository: { findServersForNamespaceToolName: vi.fn() },
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 // The one seam: the real tools.impl writes through this repository.
 vi.mock("../../db/repositories", () => ({
   toolsRepository: { syncTools: syncToolsMock },

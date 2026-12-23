@@ -143,8 +143,6 @@ function opensSameConnection(
     a.name === b.name &&
     (a.url ?? null) === (b.url ?? null) &&
     (a.bearerToken ?? null) === (b.bearerToken ?? null) &&
-    (a.oauth_tokens?.access_token ?? null) ===
-      (b.oauth_tokens?.access_token ?? null) &&
     JSON.stringify(a.headers ?? {}) === JSON.stringify(b.headers ?? {})
   );
 }

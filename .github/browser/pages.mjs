@@ -9,6 +9,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -293,17 +294,39 @@ try {
   await settle();
   done("theme-init.js applied it, and a signed-in reload stays on its page");
 
-  // The consent and callback pages, with the gateway standing in for both the
-  // tool server and its authorization server: a real code exchange.
-  step = "preparing an OAuth flow";
+  // A server page, with the gateway standing in for the tool server. The page
+  // connects through /mcp-proxy by itself.
+  step = "a server page";
   const server = await trpc("mcpServers.create", {
     name: "browser-check",
     type: "STREAMABLE_HTTP",
     // As the gateway reaches itself from inside its own container.
     url: "http://localhost:12008/metamcp/open/mcp",
   });
-  const serverUrl = `${base}/metamcp/keyed/mcp`;
-  const callback = `${base}/fe-oauth/callback`;
+  await goto(`/en/mcp-servers/${server.uuid}`);
+  await until(
+    "a connected server page",
+    `document.body.innerText.includes("browser-check") && document.body.innerText.includes("Connected")`,
+  );
+  await settle();
+  // Leave while the session cookie is there: leaving ends the proxy's session,
+  // and the next step signs out.
+  await goto("/en/endpoints");
+  await until("another page", at("/en/endpoints"));
+  await settle();
+  done("connected through the proxy, and left");
+
+  // The consent page, with a listener here as the client's loopback callback.
+  step = "preparing an OAuth client";
+  let returned;
+  const listener = createServer((request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    if (url.pathname === "/callback") returned = url.searchParams;
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end("<title>client callback</title><link rel=icon href=data:,>");
+  });
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const callback = `http://127.0.0.1:${listener.address().port}/callback`;
   const registered = await (
     await fetch(`${base}/oauth/register`, {
       method: "POST",
@@ -331,27 +354,10 @@ try {
     "-qc",
     `update oauth_clients set approval_status = 'approved', approved_at = now() where client_id = '${registered.client_id}'`,
   ]);
-  const resource = await (
-    await fetch(
-      `${base}/.well-known/oauth-protected-resource/metamcp/keyed/mcp`,
-    )
-  ).json();
-  const verifier = randomBytes(32).toString("base64url");
-  await trpc("oauth.upsert", {
-    mcp_server_uuid: server.uuid,
-    client_information: {
-      client_id: registered.client_id,
-      issuer: resource.authorization_servers[0],
-    },
-    code_verifier: verifier,
-  });
-  // What the server page keeps in the tab when it starts such a flow.
-  await evaluate(`
-    sessionStorage.setItem("mcp_server_url", ${JSON.stringify(serverUrl)});
-    sessionStorage.setItem("mcp_server_uuid", ${JSON.stringify(server.uuid)});`);
   done("client registered and approved");
 
   step = "consent, starting signed out";
+  const verifier = randomBytes(32).toString("base64url");
   await cdp("Network.clearBrowserCookies");
   await goto(
     `/oauth/authorize?${new URLSearchParams({
@@ -371,22 +377,29 @@ try {
   await settle();
   done("shown, with the request kept through sign-in");
 
-  step = "the callback page";
+  step = "the code to the client";
   await click(button("Approve"));
-  await until(
-    "the server page after the exchange",
-    `${at(`/en/mcp-servers/${server.uuid}`)} && document.body.innerText.includes("browser-check")`,
-  );
+  await until("the client's callback", `document.title === "client callback"`);
   await settle();
-  const saved = await evaluate(
-    `fetch("/trpc/frontend.oauth.get?input=${encodeURIComponent(
-      JSON.stringify({ mcp_server_uuid: server.uuid }),
-    )}").then((response) => response.json())`,
-  );
-  if (!saved.result?.data?.data?.tokens?.access_token) {
-    throw new Error("the callback page saved no tokens");
+  if (returned?.get("state") !== "browser-check") {
+    throw new Error("the client got no code with its state");
   }
-  done("exchanged the code, saved the tokens and went to the server's page");
+  const token = await (
+    await fetch(`${base}/oauth/token`, {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: returned.get("code"),
+        client_id: registered.client_id,
+        redirect_uri: callback,
+        code_verifier: verifier,
+      }),
+    })
+  ).json();
+  if (!token.access_token) {
+    throw new Error(`no token: ${token.error ?? "no error named"}`);
+  }
+  done("the client got the code and exchanged it for a token");
 } catch (error) {
   problem(error.stack ?? error.message);
 }

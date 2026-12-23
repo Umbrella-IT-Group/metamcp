@@ -104,9 +104,6 @@ vi.mock("undici", () => ({
 // client.ts's module-load chain reaches db/index (which throws on a missing
 // DATABASE_URL); stub it out, matching client-actor-header.test.ts.
 vi.mock("../../db/repositories/index", () => ({ mcpServersRepository: {} }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../config.service", () => ({
   configService: { getMcpMaxAttempts: vi.fn().mockResolvedValue(3) },
 }));

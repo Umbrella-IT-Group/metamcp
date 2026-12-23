@@ -16,9 +16,8 @@
 import type { McpServerType } from "@repo/zod-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { whereMock, oauthMock } = vi.hoisted(() => ({
+const { whereMock } = vi.hoisted(() => ({
   whereMock: vi.fn(),
-  oauthMock: vi.fn(),
 }));
 
 vi.mock("@/utils/logger", () => ({
@@ -57,10 +56,6 @@ vi.mock("../../db/schema", () => ({
   },
 }));
 
-vi.mock("../../db/repositories/index", () => ({
-  oauthSessionsRepository: { findByMcpServerUuid: oauthMock },
-}));
-
 import { getMcpServers, getNamespaceListingServers } from "./fetch-metamcp";
 
 const NAMESPACE_EQ = { eq: ["mappings.namespace_uuid", "ns-1"] };
@@ -84,8 +79,6 @@ const row = (
 
 beforeEach(() => {
   whereMock.mockReset();
-  oauthMock.mockReset();
-  oauthMock.mockResolvedValue(undefined);
 });
 
 describe("getNamespaceListingServers (the tools/list read)", () => {
@@ -127,14 +120,6 @@ describe("getNamespaceListingServers (the tools/list read)", () => {
 
   it("lets a failed read propagate instead of answering an empty namespace", async () => {
     whereMock.mockRejectedValue(new Error("connection terminated"));
-    await expect(getNamespaceListingServers("ns-1")).rejects.toThrow(
-      "connection terminated",
-    );
-  });
-
-  it("lets a failed credential read propagate too", async () => {
-    whereMock.mockResolvedValue([row("s-ninja", "ninja")]);
-    oauthMock.mockRejectedValue(new Error("connection terminated"));
     await expect(getNamespaceListingServers("ns-1")).rejects.toThrow(
       "connection terminated",
     );

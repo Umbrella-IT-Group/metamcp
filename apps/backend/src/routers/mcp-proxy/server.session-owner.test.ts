@@ -112,9 +112,6 @@ vi.mock("@/lib/metamcp/url-guard", async (importOriginal) => ({
 }));
 vi.mock("../../db/repositories", () => ({
   mcpServersRepository: { findAllAccessibleToUser: vi.fn() },
-  oauthSessionsRepository: {
-    findByMcpServerUuid: vi.fn(async () => undefined),
-  },
 }));
 vi.mock("../../db/index", () => ({ db: {}, pool: {} }));
 vi.mock("../../lib/metamcp/client", () => ({

@@ -37,9 +37,6 @@ vi.mock("../../db/repositories/index", () => ({ mcpServersRepository: {} }));
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: {},
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../m365/mint-service", () => ({
   m365MintService: { getAccessToken },
 }));

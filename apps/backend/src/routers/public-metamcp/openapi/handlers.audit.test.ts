@@ -18,9 +18,8 @@
 import { CallToolRequest } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// `db/index.ts` throws without DATABASE_URL and is reached transitively from
-// `lib/metamcp/utils` (sanitizeName -> oauth-sessions.repo). Same stub the
-// other DB-free unit tests use.
+// `db/index.ts` throws without DATABASE_URL and is reached transitively. Same
+// stub the other DB-free unit tests use.
 vi.mock("../../../db/index", () => ({ db: {}, pool: {} }));
 
 // Inlined rather than shared through a top-level helper: `vi.mock` factories

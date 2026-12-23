@@ -51,7 +51,6 @@ export {
   createConfigRouter,
   createToolsRouter,
   createLogsRouter,
-  createOAuthRouter,
   createOAuthClientsRouter,
   createOAuthTokensRouter,
   createUsersRouter,

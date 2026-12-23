@@ -7,8 +7,6 @@ import {
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
-import { oauthSessionsRepository } from "../../db/repositories/oauth-sessions.repo";
-
 export function sanitizeName(name: string): string {
   return name.replace(/[^a-zA-Z0-9_-]/g, "");
 }
@@ -42,22 +40,6 @@ export async function convertDbServerToParams(
     return null;
   }
   try {
-    // Fetch OAuth tokens from OAuth sessions table
-    const oauthSession = await oauthSessionsRepository.findByMcpServerUuid(
-      server.uuid,
-    );
-    let oauthTokens = null;
-
-    if (oauthSession && oauthSession.tokens) {
-      oauthTokens = {
-        access_token: oauthSession.tokens.access_token,
-        token_type: oauthSession.tokens.token_type,
-        expires_in: oauthSession.tokens.expires_in,
-        scope: oauthSession.tokens.scope,
-        refresh_token: oauthSession.tokens.refresh_token,
-      };
-    }
-
     return {
       uuid: server.uuid,
       name: server.name,
@@ -66,7 +48,6 @@ export async function convertDbServerToParams(
       url: server.url,
       created_at: server.created_at?.toISOString() || new Date().toISOString(),
       status: "active", // Default status for non-namespace servers
-      oauth_tokens: oauthTokens,
       bearerToken: server.bearerToken,
       headers: server.headers || {},
     };

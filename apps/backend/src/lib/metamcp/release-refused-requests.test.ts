@@ -18,9 +18,6 @@ import { ServerParameters } from "@repo/zod-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../db/repositories/index", () => ({ mcpServersRepository: {} }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../config.service", () => ({ configService: {} }));
 
 import { createMetaMcpClient } from "./client";

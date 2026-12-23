@@ -63,9 +63,6 @@ vi.mock("../../db/schema", () => ({}));
 vi.mock("../../db/repositories/namespaces.repo", () => ({
   namespacesRepository: { findServersForNamespaceToolName: vi.fn() },
 }));
-vi.mock("../../db/repositories/oauth-sessions.repo", () => ({
-  oauthSessionsRepository: {},
-}));
 vi.mock("../../db/repositories/mcp-servers.repo", () => ({
   mcpServersRepository: { findByUuid: serverStateMock },
 }));

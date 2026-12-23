@@ -27,17 +27,12 @@ describe("buildCsp", () => {
 
   it("widens only the directive it is given sources for", () => {
     expect(
-      buildCsp({
-        formActionSources: ["https://client.example.test"],
-        connectSources: ["https:"],
-      }),
+      buildCsp({ formActionSources: ["https://client.example.test"] }),
     ).toBe(
-      POLICY.join("; ")
-        .replace(
-          "form-action 'self'",
-          "form-action 'self' https://client.example.test",
-        )
-        .replace("connect-src 'self'", "connect-src 'self' https:"),
+      POLICY.join("; ").replace(
+        "form-action 'self'",
+        "form-action 'self' https://client.example.test",
+      ),
     );
   });
 });
