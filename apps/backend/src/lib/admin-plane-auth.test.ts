@@ -167,13 +167,16 @@ describe("resolveAdminPlaneSession — accepted", () => {
   });
 
   it("logs one line that names the key by its uuid and nothing of its value", async () => {
-    validateAdminPlaneApiKeyMock.mockResolvedValue(activeAdminOwner());
+    validateAdminPlaneApiKeyMock.mockResolvedValue({
+      ...activeAdminOwner(),
+      scope: "operator",
+    });
 
     await resolveAdminPlaneSession(ADMIN_PLANE_KEY, makeReq());
 
     // An alert matches this text: change both together.
     expect(loggerMock.info.mock.calls).toEqual([
-      [`[admin-key] accepted key=${KEY_UUID} scope=sync`],
+      [`[admin-key] accepted key=${KEY_UUID} scope=operator`],
     ]);
   });
 
