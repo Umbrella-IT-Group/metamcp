@@ -502,54 +502,44 @@ export async function dispatchTracked(
   }
 }
 
-const NORMALIZED_ACCEPT_HEADER = "application/json, text/event-stream";
+const COMPLETE_ACCEPT_HEADER = "application/json, text/event-stream";
 
 /**
- * Opt-in compatibility switch for clients (such as Codex) that send a missing
- * or partial `Accept` header. Off by default so the strict SDK 406 response
- * stays intact unless an operator sets `MCP_NORMALIZE_ACCEPT_HEADER=true`.
- */
-function isAcceptHeaderNormalizationEnabled(): boolean {
-  return process.env.MCP_NORMALIZE_ACCEPT_HEADER === "true";
-}
-
-/**
- * Rewrite a missing or partial `Accept` header to include both
- * `application/json` and `text/event-stream` when opt-in normalization is
- * enabled. Updates both `req.headers.accept` and `req.rawHeaders` because
- * `transportHeaderView` and `@hono/node-server` read `rawHeaders`.
+ * With `MCP_NORMALIZE_ACCEPT_HEADER=true` (default off), complete the `Accept`
+ * header of a POST that lacks one of the two media types the transport asks
+ * for, so the transport serves the request instead of answering 406. The
+ * answer is an event stream as always, so this is for a caller that reads one
+ * and does not say so.
+ *
+ * POST only. On a GET the same rewrite would open a listening stream for a
+ * caller that never asked for one: the request never ends, it takes the one
+ * such stream a session may have, and it keeps the idle sweeper off the
+ * session.
+ *
+ * Both copies are rewritten because both are read: `transportHeaderView` reads
+ * `rawHeaders`, and the transport's HTTP adapter reads `headers` for a single
+ * lookup and `rawHeaders` for the whole list.
  */
 export function normalizeStreamableHttpAcceptHeader(
   req: express.Request,
 ): void {
-  if (!isAcceptHeaderNormalizationEnabled() || !req.headers) return;
-  const acceptHeader = req.headers.accept;
-  const acceptsJson =
-    typeof acceptHeader === "string" &&
-    acceptHeader.includes("application/json");
-  const acceptsEventStream =
-    typeof acceptHeader === "string" &&
-    acceptHeader.includes("text/event-stream");
-
-  if (!acceptsJson || !acceptsEventStream) {
-    req.headers.accept = NORMALIZED_ACCEPT_HEADER;
-    if (Array.isArray(req.rawHeaders)) {
-      const nextRawHeaders: string[] = [];
-      for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        const name = req.rawHeaders[i];
-        const value = req.rawHeaders[i + 1];
-        if (
-          name !== undefined &&
-          value !== undefined &&
-          name.toLowerCase() !== "accept"
-        ) {
-          nextRawHeaders.push(name, value);
-        }
-      }
-      nextRawHeaders.push("Accept", NORMALIZED_ACCEPT_HEADER);
-      req.rawHeaders = nextRawHeaders;
-    }
+  if (process.env.MCP_NORMALIZE_ACCEPT_HEADER !== "true") return;
+  // The SDK's Accept test as written there: a substring check on purpose.
+  const accept = req.headers.accept;
+  if (
+    accept?.includes("application/json") &&
+    accept.includes("text/event-stream")
+  ) {
+    return;
   }
+
+  req.headers.accept = COMPLETE_ACCEPT_HEADER;
+  const kept: string[] = [];
+  for (let at = 0; at + 1 < req.rawHeaders.length; at += 2) {
+    const [name, value] = req.rawHeaders.slice(at, at + 2);
+    if (name.toLowerCase() !== "accept") kept.push(name, value);
+  }
+  req.rawHeaders = [...kept, "Accept", COMPLETE_ACCEPT_HEADER];
 }
 
 /**
@@ -585,7 +575,6 @@ function handleRequestWithUserContext(
   res: express.Response,
   parsedBody?: unknown,
 ): Promise<void> {
-  normalizeStreamableHttpAcceptHeader(req);
   const context =
     authReq.authMethod === "oauth" && authReq.oauthUserId
       ? { userId: authReq.oauthUserId }
@@ -1580,7 +1569,6 @@ async function prereadSessionlessPost(
   res: express.Response,
   endpointName: string,
 ): Promise<SessionlessPostPreread> {
-  normalizeStreamableHttpAcceptHeader(req);
   const headers = transportHeaderView(req);
   const accept = headers?.get("accept");
   if (
@@ -1991,6 +1979,9 @@ streamableHttpRouter.post(
     // Operators search for this line, so keep its wording. It is the only line
     // this route writes for a normal request on a live session.
     logger.info(`POST /mcp request for endpoint: ${endpointName}`);
+
+    // Before the body pre-read and the transport, which both look at Accept.
+    normalizeStreamableHttpAcceptHeader(req);
 
     // Resolve the calling consumer once (api-key name / OAuth user email) so
     // the audit middleware + client-connect event can show WHO. Registered

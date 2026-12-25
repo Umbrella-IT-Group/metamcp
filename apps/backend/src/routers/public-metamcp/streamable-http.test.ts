@@ -2700,12 +2700,4 @@ describe("normalizeStreamableHttpAcceptHeader", () => {
     expect(req.headers.accept).toBe(full);
     expect(req.rawHeaders).toEqual(["Accept", full]);
   });
-
-  it("no-ops safely when a test double omits req.headers", () => {
-    process.env.MCP_NORMALIZE_ACCEPT_HEADER = "true";
-    const req = {} as express.Request;
-
-    expect(() => normalizeStreamableHttpAcceptHeader(req)).not.toThrow();
-    expect(req.headers).toBeUndefined();
-  });
 });
