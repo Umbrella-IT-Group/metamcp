@@ -502,6 +502,46 @@ export async function dispatchTracked(
   }
 }
 
+const COMPLETE_ACCEPT_HEADER = "application/json, text/event-stream";
+
+/**
+ * With `MCP_NORMALIZE_ACCEPT_HEADER=true` (default off), complete the `Accept`
+ * header of a POST that lacks one of the two media types the transport asks
+ * for, so the transport serves the request instead of answering 406. The
+ * answer is an event stream as always, so this is for a caller that reads one
+ * and does not say so.
+ *
+ * POST only. On a GET the same rewrite would open a listening stream for a
+ * caller that never asked for one: the request never ends, it takes the one
+ * such stream a session may have, and it keeps the idle sweeper off the
+ * session.
+ *
+ * Both copies are rewritten because both are read: `transportHeaderView` reads
+ * `rawHeaders`, and the transport's HTTP adapter reads `headers` for a single
+ * lookup and `rawHeaders` for the whole list.
+ */
+export function normalizeStreamableHttpAcceptHeader(
+  req: express.Request,
+): void {
+  if (process.env.MCP_NORMALIZE_ACCEPT_HEADER !== "true") return;
+  // The SDK's Accept test as written there: a substring check on purpose.
+  const accept = req.headers.accept;
+  if (
+    accept?.includes("application/json") &&
+    accept.includes("text/event-stream")
+  ) {
+    return;
+  }
+
+  req.headers.accept = COMPLETE_ACCEPT_HEADER;
+  const kept: string[] = [];
+  for (let at = 0; at + 1 < req.rawHeaders.length; at += 2) {
+    const [name, value] = req.rawHeaders.slice(at, at + 2);
+    if (name.toLowerCase() !== "accept") kept.push(name, value);
+  }
+  req.rawHeaders = [...kept, "Accept", COMPLETE_ACCEPT_HEADER];
+}
+
 /**
  * Dispatch a transport request inside the M365 request-scoped user
  * context (AsyncLocalStorage). The context carries a better-auth user id
@@ -1939,6 +1979,9 @@ streamableHttpRouter.post(
     // Operators search for this line, so keep its wording. It is the only line
     // this route writes for a normal request on a live session.
     logger.info(`POST /mcp request for endpoint: ${endpointName}`);
+
+    // Before the body pre-read and the transport, which both look at Accept.
+    normalizeStreamableHttpAcceptHeader(req);
 
     // Resolve the calling consumer once (api-key name / OAuth user email) so
     // the audit middleware + client-connect event can show WHO. Registered
