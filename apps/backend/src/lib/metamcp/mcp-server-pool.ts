@@ -1013,8 +1013,14 @@ export class McpServerPool {
         this.lastConnectFailureReason[params.uuid] = scrubConnectFailureReason(
           lastAttemptReason ?? NO_CONNECT_REASON,
         );
+        // A tools/list watch keeps the settings from its first failed listing.
+        // After a save, probes of the old address or credentials could keep
+        // postponing the refill of the replacement forever.
         const backoff = this.refillBackoff.get(params.uuid);
-        if (backoff) backoff.lastFailureAt = performance.now();
+        const current = this.serverParamsCache[params.uuid];
+        if (backoff && current && opensSameConnection(params, current)) {
+          backoff.lastFailureAt = performance.now();
+        }
         onDialFailed?.();
         return undefined;
       }

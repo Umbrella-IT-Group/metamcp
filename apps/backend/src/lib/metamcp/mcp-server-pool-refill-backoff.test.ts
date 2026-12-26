@@ -341,6 +341,38 @@ describe("the re-notify probe beside the refill", () => {
     expect(probes()).toBe(4 + 60);
     expect(refills()).toEqual([0, 1, 2, 62, 66, 71]);
   });
+
+  it("retries a saved URL while an open session still probes the old one", async () => {
+    const original = await add("old", "401");
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The proxy's watch keeps the parameters from the failed tools/list.
+    const recovered = vi.fn();
+    const cancel = toolsListRenotifyWatch.watch(
+      original.uuid,
+      () => pool.probeServerTools(original),
+      recovered,
+    );
+    try {
+      await runPast(0);
+      net.backends.set("replacement", { answer: "401", delayMs: 0, dials: [] });
+      await pool.invalidateServerConnection("<update-trigger>", original.uuid);
+      await pool.invalidateIdleSession(original.uuid, {
+        ...original,
+        url: "http://replacement/mcp",
+      });
+      await runPast(2);
+      backend("replacement").answer = "up";
+      await runPast(8);
+
+      // The old URL still refuses every probe. The refill reaches the new
+      // one at minute four and the session learns that its tools are back.
+      expect(dials("replacement")).toEqual([0.5, 1, 2, 4]);
+      expect(recovered).toHaveBeenCalledOnce();
+      expect(pool.getPoolStatus().idle).toBe(1);
+    } finally {
+      cancel();
+    }
+  });
 });
 
 describe("a backoff ends with what it is about", () => {
