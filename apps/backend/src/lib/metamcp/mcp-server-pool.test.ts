@@ -1069,6 +1069,8 @@ describe("McpServerPool idle rebuild", () => {
     expect(createIdleSpy).toHaveBeenCalledWith(
       "server-1",
       internals.serverParamsCache["server-1"],
+      undefined,
+      expect.any(Function), // counts a failed dial for the refill's backoff
     );
     await pool.cleanupAll();
   });
@@ -1651,6 +1653,8 @@ describe("health checks: a -32601 answer to ping is alive (upstream #337)", () =
       expect(createIdleSpy).toHaveBeenCalledWith(
         "server-1",
         internals.serverParamsCache["server-1"],
+        undefined,
+        expect.any(Function),
       );
     });
   });

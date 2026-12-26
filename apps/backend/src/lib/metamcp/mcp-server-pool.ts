@@ -49,6 +49,28 @@ const TOOLS_SWEEP_REQUEST_TIMEOUT_MS = 10000;
 // owed session at once; the watch probes again on its backoff.
 const TOOLS_LIST_PROBE_TIMEOUT_MS = 10000;
 
+// How often the idle health sweep runs, and with it the refill: the dial of
+// every known server that has no idle connection.
+const HEALTH_SWEEP_INTERVAL_MS = 60 * 1000;
+
+// How long the refill leaves a server alone, by the number of refill dials that
+// failed in a row; the last value repeats. A server that refuses the gateway's
+// credentials, or is gone, fails the same way every time, and each failed dial
+// writes a row to gateway_events (one per connect attempt). At a dial every
+// sweep that was 1,440 rows a day for one server, and three times that for one
+// that is down.
+//
+// The first wait is one sweep, so a server that is back by the next one is
+// noticed as soon as before. The last one is how long a server that came back
+// can go unnoticed while nobody asks for it, and with it how long it still
+// reads "last connect failed" and unreachable on /health/upstream.
+const REFILL_BACKOFF_MS: readonly number[] = [
+  1 * 60 * 1000,
+  2 * 60 * 1000,
+  4 * 60 * 1000,
+  5 * 60 * 1000,
+];
+
 /**
  * Whether a rejected health-check ping was in fact ANSWERED by the backend
  * with JSON-RPC -32601 "Method not found" (upstream metatool-ai/metamcp #337).
@@ -226,6 +248,17 @@ export class McpServerPool {
   // any in-flight createIdleSession / createIdleSessionAsync that resolves with a
   // stale generation knows to discard its result instead of storing it.
   private idleSessionGenerations: Record<string, number> = {};
+
+  // Servers whose last refill dials failed: how many in a row, and when any
+  // dial last failed, on the monotonic clock (a wall clock set back would hold
+  // the refill for as long). Only refillIdleSession adds an entry. It goes with
+  // the next successful connect, and wherever the generation above is bumped:
+  // the server was deleted, saved or invalidated, so the failures say nothing
+  // about it any more.
+  private refillBackoff = new Map<
+    string,
+    { failures: number; lastFailureAt: number }
+  >();
 
   // Session cleanup timer
   private cleanupTimer: NodeJS.Timeout | null = null;
@@ -599,6 +632,7 @@ export class McpServerPool {
     this.idleSessionGenerations[serverUuid] =
       (this.idleSessionGenerations[serverUuid] ?? 0) + 1;
     this.creatingIdleSessions.delete(serverUuid);
+    this.refillBackoff.delete(serverUuid);
     return clients;
   }
 
@@ -854,11 +888,14 @@ export class McpServerPool {
   }
 
   /**
-   * Create a new connection for a server
+   * Create a new connection for a server. `onDialFailed` is called when the
+   * server was dialled and did not connect, and not when a cap or shutdown
+   * refused the dial, which says nothing about the server.
    */
   private async createNewConnection(
     params: ServerParameters,
     namespaceUuid?: string,
+    onDialFailed?: () => void,
   ): Promise<ConnectedClient | undefined> {
     if (this.cleanupAllPromise) return undefined;
     // Check connection limit before attempting to create. At the cap,
@@ -904,6 +941,7 @@ export class McpServerPool {
       params,
       reservation,
       namespaceUuid,
+      onDialFailed,
     );
     this.connectionAttempts.set(attempt, reservation);
     const finished = () => this.connectionAttempts.delete(attempt);
@@ -915,6 +953,7 @@ export class McpServerPool {
     params: ServerParameters,
     reservation: ConnectReservation,
     namespaceUuid?: string,
+    onDialFailed?: () => void,
   ): Promise<ConnectedClient | undefined> {
     try {
       logger.info(
@@ -974,6 +1013,15 @@ export class McpServerPool {
         this.lastConnectFailureReason[params.uuid] = scrubConnectFailureReason(
           lastAttemptReason ?? NO_CONNECT_REASON,
         );
+        // A tools/list watch keeps the settings from its first failed listing.
+        // After a save, probes of the old address or credentials could keep
+        // postponing the refill of the replacement forever.
+        const backoff = this.refillBackoff.get(params.uuid);
+        const current = this.serverParamsCache[params.uuid];
+        if (backoff && current && opensSameConnection(params, current)) {
+          backoff.lastFailureAt = performance.now();
+        }
+        onDialFailed?.();
         return undefined;
       }
 
@@ -1030,6 +1078,7 @@ export class McpServerPool {
     delete this.lastConnectFailureAt[serverUuid];
     delete this.lastConnectFailureReason[serverUuid];
     delete this.backendAuthRejections[serverUuid];
+    this.refillBackoff.delete(serverUuid);
     // A session whose tools/list left this server out is owed a
     // list_changed once it answers again: probe it now rather than on the
     // watch's backoff. A no-op when nobody is owed.
@@ -1148,6 +1197,7 @@ export class McpServerPool {
     serverUuid: string,
     params: ServerParameters,
     namespaceUuid?: string,
+    onDialFailed?: () => void,
   ): void {
     // Don't create if we already have an idle session or are already creating one
     if (
@@ -1171,7 +1221,7 @@ export class McpServerPool {
     const generation = this.idleSessionGenerations[serverUuid] ?? 0;
 
     // Create the session in the background (fire and forget)
-    this.createNewConnection(params, namespaceUuid)
+    this.createNewConnection(params, namespaceUuid, onDialFailed)
       .then((newClient) => {
         const currentGeneration = this.idleSessionGenerations[serverUuid] ?? 0;
         if (
@@ -1209,6 +1259,61 @@ export class McpServerPool {
           this.creatingIdleSessions.delete(serverUuid);
         }
       });
+  }
+
+  /**
+   * The health sweep's dial of a server that has no idle connection. Skipped
+   * while the server is in its backoff (REFILL_BACKOFF_MS).
+   *
+   * ONLY THE SWEEP COMES THROUGH HERE. Every other dial (a client's request and
+   * the spare that follows it, a server just added or saved, the start of the
+   * gateway, the tools/list re-notify probe) goes out at once.
+   *
+   * WHAT THOSE DIALS DO TO THE BACKOFF. One that reaches the server ends it:
+   * the server answers, whoever asked (markServerSuccess). One that fails
+   * leaves the count alone. Counting it would let a client that retries every
+   * second push the refill to its longest wait within seconds, and starting
+   * over would let steady requests hold it at a dial a minute. It does start
+   * the current wait again, because it just showed what a refill would. That
+   * matters beside the re-notify probe, which dials every minute while an open
+   * session is missing the server's tools: when the refill ignored it, a server
+   * that was down wrote MORE failure rows than without any backoff, because the
+   * two no longer fell together. A server that came back is still found within
+   * one longest wait of the last dial that failed.
+   */
+  private refillIdleSession(
+    serverUuid: string,
+    params: ServerParameters,
+  ): void {
+    const waitAfter = (failures: number) =>
+      REFILL_BACKOFF_MS[Math.min(failures, REFILL_BACKOFF_MS.length) - 1];
+    const backoff = this.refillBackoff.get(serverUuid);
+    // Due at the sweep nearest to the time, not the first one after it. A dial
+    // starts a little after its sweep and takes a while to fail, so the sweep
+    // one minute later comes just short of a minute after the failure.
+    if (
+      backoff &&
+      performance.now() - backoff.lastFailureAt <
+        waitAfter(backoff.failures) - HEALTH_SWEEP_INTERVAL_MS / 2
+    ) {
+      return;
+    }
+
+    const generation = this.idleSessionGenerations[serverUuid] ?? 0;
+    this.createIdleSessionAsync(serverUuid, params, undefined, () => {
+      // Deleted, saved or invalidated while the dial ran: this failure is not
+      // about the server as it is now, and an entry for a deleted one would
+      // stay for good.
+      if ((this.idleSessionGenerations[serverUuid] ?? 0) !== generation) return;
+      const failures = (this.refillBackoff.get(serverUuid)?.failures ?? 0) + 1;
+      this.refillBackoff.set(serverUuid, {
+        failures,
+        lastFailureAt: performance.now(),
+      });
+      logger.info(
+        `Background connect to server ${params.name} (${serverUuid}) failed ${failures} time(s) in a row; the next one waits about ${waitAfter(failures) / 60_000} minute(s). A client request still connects at once.`,
+      );
+    });
   }
 
   /**
@@ -1384,6 +1489,7 @@ export class McpServerPool {
     this.sessionToNamespace = {};
     this.sessionTimestamps = {};
     this.serverParamsCache = {};
+    this.refillBackoff.clear();
 
     if (this.liveClients.size) {
       logger.error(
@@ -1770,6 +1876,7 @@ export class McpServerPool {
     this.idleSessionGenerations[serverUuid] =
       (this.idleSessionGenerations[serverUuid] ?? 0) + 1;
     this.creatingIdleSessions.delete(serverUuid);
+    this.refillBackoff.delete(serverUuid);
 
     // Cleanup existing idle session if it exists
     const existingIdleSession = this.idleSessions[serverUuid];
@@ -1810,6 +1917,7 @@ export class McpServerPool {
     this.idleSessionGenerations[serverUuid] =
       (this.idleSessionGenerations[serverUuid] ?? 0) + 1;
     this.creatingIdleSessions.delete(serverUuid);
+    this.refillBackoff.delete(serverUuid);
 
     // Remove from server params cache
     delete this.serverParamsCache[serverUuid];
@@ -1882,7 +1990,8 @@ export class McpServerPool {
    *
    * Uses an existing pooled connection, preferring the idle slot, or creates
    * an idle connection if none exists (the same connect the health timer's
-   * idle refill makes every 60 s, under the same caps). Lists the first page
+   * idle refill makes, under the same caps, but not held back by the refill's
+   * backoff: an open session is missing these tools). Lists the first page
    * with a bounded timeout, without moving any session's active slot. An
    * active connection must be usable here too: at the per-server cap there
    * may never be room for an idle slot, even after the backend recovers.
@@ -2168,7 +2277,7 @@ export class McpServerPool {
    * Start the health check timer for idle sessions
    */
   private startHealthCheckTimer(): void {
-    // Check session health every 60 seconds. A check that is still waiting for
+    // Check session health on every tick. A check that is still waiting for
     // servers that do not answer is not started again on top of itself: two at
     // once would count one silence as two sweeps.
     let checking = false;
@@ -2180,7 +2289,7 @@ export class McpServerPool {
       } finally {
         checking = false;
       }
-    }, 60 * 1000); // 60 seconds
+    }, HEALTH_SWEEP_INTERVAL_MS);
   }
 
   /**
@@ -2205,7 +2314,7 @@ export class McpServerPool {
   /**
    * Check health of idle sessions by pinging them.
    * Dead sessions are cleaned up and recreated, and a server with no idle
-   * session is tried again.
+   * session is tried again, less often while it keeps failing.
    */
   private async checkIdleSessionHealth(): Promise<void> {
     if (this.retiringClients.size) await this.retryRetiredClients();
@@ -2296,7 +2405,7 @@ export class McpServerPool {
         // Recreate if we have cached params
         const params = this.serverParamsCache[serverUuid];
         if (params) {
-          this.createIdleSessionAsync(serverUuid, params);
+          this.refillIdleSession(serverUuid, params);
         }
       }
     }
@@ -2308,7 +2417,7 @@ export class McpServerPool {
         !this.idleSessions[serverUuid] &&
         !this.creatingIdleSessions.has(serverUuid)
       ) {
-        this.createIdleSessionAsync(serverUuid, params);
+        this.refillIdleSession(serverUuid, params);
       }
     }
 
@@ -2420,7 +2529,7 @@ export class McpServerPool {
       // background.
       const params = this.serverParamsCache[serverUuid];
       if (params) {
-        this.createIdleSessionAsync(serverUuid, params);
+        this.refillIdleSession(serverUuid, params);
       }
     }
   }
