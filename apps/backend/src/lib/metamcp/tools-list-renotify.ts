@@ -44,8 +44,9 @@ export type ToolsListProbe = () => Promise<boolean>;
 /**
  * Probe delays after the first watcher arrives. The first probes are quick
  * because a container restart is usually back within seconds; the last value
- * repeats, so a backend that stays down costs one probe a minute (the same
- * cadence the pool's own idle refill already connects at).
+ * repeats, so a backend that stays down costs one probe a minute. The pool's
+ * idle refill waits longer (REFILL_BACKOFF_MS in mcp-server-pool.ts), because
+ * nobody waits for it; here an open session is missing the backend's tools.
  */
 export const DEFAULT_RENOTIFY_PROBE_DELAYS_MS: readonly number[] = [
   2_000, 4_000, 8_000, 15_000, 30_000, 60_000,

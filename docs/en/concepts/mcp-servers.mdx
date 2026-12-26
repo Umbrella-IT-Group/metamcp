@@ -117,6 +117,13 @@ MetaMCP pre-allocates idle sessions for better performance:
 - **Cleanup**: Idle sessions recycled after timeout
 </Card>
 
+MetaMCP checks once a minute that every server has its idle session, and connects
+the ones that do not. While a server keeps failing, it waits 1, 2, 4 and then 5
+minutes between these background attempts. A client request never waits for this:
+it connects at once. The wait also ends when you save the server or press
+**Reconnect**. A server that came back while nobody was using it can show **Last
+connect failed** for up to about five minutes.
+
 ## Troubleshooting
 
 <AccordionGroup>
