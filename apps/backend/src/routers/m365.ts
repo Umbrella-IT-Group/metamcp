@@ -27,6 +27,10 @@
  * (`M365TokensRepository.enrollUnderLocks`), because the exchange is a network
  * round trip during which any of those can land.
  *
+ * The Microsoft account has to be the person's own: the callback compares the
+ * name in the id_token with the address of the signed-in gateway user and
+ * stores nothing for any other account (`isOwnAccount`).
+ *
  * The refresh token from the code exchange is AES-256-GCM enveloped
  * (`lib/m365/crypto.ts`) before touching Postgres. The id_token is
  * parsed WITHOUT signature validation — acceptable here because it
@@ -45,6 +49,11 @@ import {
   type M365UserTokenRow,
 } from "@/db/repositories/m365-tokens.repo";
 import { usersRepository } from "@/db/repositories/users.repo";
+import {
+  auditRequestContext,
+  clampAuditText,
+  emit,
+} from "@/lib/audit/audit-emitter";
 import { describeDbError } from "@/lib/db-error-summary";
 import logger from "@/utils/logger";
 
@@ -324,6 +333,72 @@ function sendHtml(
 }
 
 // ---------------------------------------------------------------------------
+// Whose account it is
+// ---------------------------------------------------------------------------
+
+/** What the id_token says of the account that signed in at Microsoft. */
+interface MicrosoftAccount {
+  oid: string;
+  tid: string;
+  /** `preferred_username`, the name the person signs in with. */
+  name: string;
+  /** Only when `scopes` asks for it: see `readAccount`. */
+  email: string;
+}
+
+/** A claim that is missing, or is not text, reads as "". */
+function readAccount(
+  idToken: string | undefined,
+  scopes: string,
+): MicrosoftAccount {
+  let claims: Record<string, unknown> | null = null;
+  try {
+    claims = JSON.parse(
+      Buffer.from((idToken ?? "").split(".")[1] ?? "", "base64url").toString(
+        "utf8",
+      ),
+    );
+  } catch {
+    // Not an id_token. It names no account, and the callback refuses that.
+  }
+  const claim = (name: string) => {
+    const value = claims?.[name];
+    return typeof value === "string" ? value : "";
+  };
+  return {
+    oid: claim("oid"),
+    tid: claim("tid"),
+    name: claim("preferred_username"),
+    // Microsoft can add `email` for guests or by a setting of the application.
+    // A mail address stands in for the sign-in name only where the gateway
+    // asked for it.
+    email: scopes.split(/\s+/).includes("email") ? claim("email") : "",
+  };
+}
+
+/**
+ * Lowers ASCII letters alone. By Unicode's rules a letter of another alphabet
+ * can become one of them (the Kelvin sign is a k), and then two different
+ * addresses would compare as one.
+ */
+function lowerAscii(text: string): string {
+  return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * Whether the account belongs to the person with this address. Microsoft warns
+ * that names change and must not decide about access; here they only narrow
+ * which account a person may link, and the ids are what is stored.
+ */
+function isOwnAccount(account: MicrosoftAccount, address: string): boolean {
+  const own = lowerAscii(address);
+  return (
+    own !== "" &&
+    (lowerAscii(account.name) === own || lowerAscii(account.email) === own)
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
 
@@ -505,21 +580,51 @@ m365Router.get("/m365/callback", async (req, res) => {
 
   // Entra account identity from the id_token payload (see file-top note
   // on why signature validation is skipped here).
-  let entraOid = "";
-  let entraTid = "";
-  let entraUpn: string | undefined;
-  try {
-    const idTokenPayload = JSON.parse(
-      Buffer.from(
-        (tokenBody.id_token ?? "").split(".")[1] ?? "",
-        "base64url",
-      ).toString("utf8"),
-    ) as { oid?: string; tid?: string; preferred_username?: string };
-    entraOid = idTokenPayload.oid ?? "";
-    entraTid = idTokenPayload.tid ?? "";
-    entraUpn = idTokenPayload.preferred_username;
-  } catch {
-    // Non-fatal: fall through with empty oid/tid and log below.
+  const account = readAccount(tokenBody.id_token, config.scopes);
+  const { oid: entraOid, tid: entraTid } = account;
+  const entraUpn = account.name || account.email;
+
+  // Only the person's own account. The browser may be signed in to several at
+  // Microsoft, and every agent of this person gets the rights of the one that
+  // is stored here. Nothing is written for another one; the grant Microsoft
+  // just issued is simply not kept, and a link that exists stays as it is.
+  if (!isOwnAccount(account, user.email)) {
+    const reason = entraUpn ? "other_account" : "account_not_named";
+    const status = entraUpn ? 403 : 400;
+    logger.warn(
+      JSON.stringify({
+        event: "m365_enroll_refused",
+        user_id: user.id,
+        reason,
+      }),
+    );
+    emit({
+      actor_type: "user",
+      actor_id: user.id,
+      ...auditRequestContext(req),
+      action: "m365.enroll.refused",
+      target_type: "m365_account",
+      target_id: clampAuditText(entraOid, 128) || null,
+      outcome: "denied",
+      http_status: status,
+      detail: { reason, account: clampAuditText(entraUpn, 320) || null },
+    });
+    if (entraUpn) {
+      sendHtml(
+        res,
+        status,
+        "This is not your account",
+        `<p>You chose <code>${escapeHtml(entraUpn)}</code>, and you are signed in here as <code>${escapeHtml(user.email)}</code>. Only your own account can be connected. Start again from <code>/m365/enroll</code> and choose that one. If your account has another name at Microsoft, ask an administrator.</p>`,
+      );
+    } else {
+      sendHtml(
+        res,
+        status,
+        "Microsoft 365 connection failed",
+        "<p>Microsoft's answer does not say which account this is, so nothing was connected. Start again from <code>/m365/enroll</code>.</p>",
+      );
+    }
+    return;
   }
   if (!entraOid || !entraTid) {
     logger.warn(
@@ -656,7 +761,7 @@ m365Router.get("/m365/callback", async (req, res) => {
     res,
     200,
     "Microsoft 365 connected",
-    `<p>Your Microsoft 365 account${entraUpn ? ` (<code>${escapeHtml(entraUpn)}</code>)` : ""} is now connected for <code>${escapeHtml(user.email)}</code>.</p><p>You can close this tab and return to Claude — retry the tool call that sent you here.</p>`,
+    `<p>Your Microsoft 365 account (<code>${escapeHtml(entraUpn)}</code>) is now connected for <code>${escapeHtml(user.email)}</code>.</p><p>You can close this tab and return to Claude — retry the tool call that sent you here.</p>`,
   );
 });
 

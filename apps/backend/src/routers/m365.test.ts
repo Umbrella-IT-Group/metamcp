@@ -16,6 +16,7 @@
  *    allowlisted code, never the requester's text
  *  - `/m365/disconnect` answers only the gateway's own origin
  *  - stored refresh tokens are envelopes, never plaintext
+ *  - only the person's own Microsoft account is stored
  */
 import type { Server } from "node:http";
 
@@ -85,6 +86,10 @@ vi.mock("@/db/repositories/users.repo", () => ({
 import { auth } from "@/auth";
 import { m365TokensRepository } from "@/db/repositories/m365-tokens.repo";
 import { usersRepository } from "@/db/repositories/users.repo";
+import {
+  type AuditEvent,
+  setAuditSinkForTesting,
+} from "@/lib/audit/audit-emitter";
 
 import { decryptRefreshToken, encryptRefreshToken } from "../lib/m365/crypto";
 import m365Router, {
@@ -109,6 +114,14 @@ const GATEWAY_ORIGIN = "https://mcp.example.com";
 const isDisabledMock = usersRepository.isDisabled as unknown as ReturnType<
   typeof vi.fn
 >;
+
+/** What the test in hand wrote to the audit log. */
+let audited: AuditEvent[];
+// For every test here: without a sink the first event looks for the database
+// one, and that late answer would replace the sink of a later test.
+setAuditSinkForTesting(async (event) => {
+  audited.push(event);
+});
 
 let server: Server;
 let baseUrl: string;
@@ -154,6 +167,7 @@ beforeEach(() => {
   vi.stubEnv("M365_TOKEN_KEK", KEK_B64);
   vi.stubEnv("APP_URL", "https://mcp.example.com");
   getSessionMock.mockReset();
+  audited = [];
   __resetPendingEnrollmentsForTesting();
   locksRefuse.value = false;
   repoMock.enrollUnderLocks.mockClear();
@@ -195,18 +209,22 @@ async function startEnrollment(): Promise<string> {
   return new URL(location).searchParams.get("state")!;
 }
 
+/** An id_token of the account a test signs in with, with other claims. */
+function idToken(claims: Record<string, unknown> = {}): string {
+  const payload = JSON.stringify({
+    oid: "oid-abc",
+    tid: "tid-1",
+    preferred_username: "admin@example.com",
+    ...claims,
+  });
+  return `x.${Buffer.from(payload).toString("base64url")}.y`;
+}
+
 function goodExchangeBody(overrides: Record<string, unknown> = {}) {
-  const idTokenPayload = Buffer.from(
-    JSON.stringify({
-      oid: "oid-abc",
-      tid: "tid-1",
-      preferred_username: "admin@example.com",
-    }),
-  ).toString("base64url");
   return {
     access_token: "graph-at",
     refresh_token: "entra-rt-plaintext",
-    id_token: `x.${idTokenPayload}.y`,
+    id_token: idToken(),
     scope: "User.Read Mail.ReadWrite",
     ...overrides,
   };
@@ -279,30 +297,172 @@ describe("GET /m365/callback — XSS hardening (pre-auth reachable)", () => {
     expect(response.headers.get("x-frame-options")).toBe("DENY");
   });
 
-  it("escapes a hostile UPN on the success page", async () => {
-    signInAs("user-1");
+  it.each([
+    ["success page", "<img src=x onerror=alert(1)>@evil.test", 200],
+    ["refusal page", "admin@example.com", 403],
+  ])("escapes a hostile UPN on the %s", async (_page, email, status) => {
+    signInAs("user-1", email);
     const state = await startEnrollment();
-    const evilUpn = `<img src=x onerror=alert(1)>@evil.test`;
-    const idTokenPayload = Buffer.from(
-      JSON.stringify({
-        oid: "oid-abc",
-        tid: "tid-1",
-        preferred_username: evilUpn,
-      }),
-    ).toString("base64url");
     entraExchange.mockResolvedValue(
       new Response(
-        JSON.stringify(goodExchangeBody({ id_token: `x.${idTokenPayload}.y` })),
+        JSON.stringify(
+          goodExchangeBody({
+            id_token: idToken({
+              preferred_username: "<img src=x onerror=alert(1)>@evil.test",
+            }),
+          }),
+        ),
         { status: 200 },
       ),
     );
     const response = await realFetch(
       `${baseUrl}/m365/callback?code=authcode&state=${encodeURIComponent(state)}`,
     );
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(status);
     const body = await response.text();
     expect(body).not.toContain("<img src=x");
     expect(body).toContain("&lt;img src=x");
+  });
+});
+
+/**
+ * Whose account may be linked. Every agent of a person gets the rights of the
+ * Microsoft account stored for them, so only their own counts: the name they
+ * sign in with there, or the mail address when the gateway asked for it, is
+ * their address here.
+ */
+describe("GET /m365/callback — only the person's own account", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function link(email: string, token: string | undefined) {
+    signInAs("user-1", email);
+    const state = await startEnrollment();
+    entraExchange.mockResolvedValue(
+      new Response(JSON.stringify(goodExchangeBody({ id_token: token })), {
+        status: 200,
+      }),
+    );
+    const response = await realFetch(
+      `${baseUrl}/m365/callback?code=c&state=${encodeURIComponent(state)}`,
+    );
+    const text = (await response.text())
+      .replace(/<style>.*?<\/style>/s, "")
+      .replace(/<[^>]*>/g, "");
+    return { status: response.status, text };
+  }
+
+  it.each<[string, string, Record<string, unknown>]>([
+    [
+      "a colleague's",
+      "ann@example.com",
+      { preferred_username: "bob@example.com" },
+    ],
+    [
+      "an administrator's",
+      "ann@example.com",
+      { preferred_username: "admin@example.com", email: "it@example.com" },
+    ],
+    [
+      "one whose name only begins like it",
+      "ann@example.com",
+      { preferred_username: "ann@example.com.example" },
+    ],
+    [
+      // The Kelvin sign: a lower-case k by Unicode's rules, not by ours.
+      "one that only looks the same in lower case",
+      "kim@example.com",
+      { preferred_username: "\u212aim@example.com" },
+    ],
+    ["any, for somebody without an address", "", { preferred_username: "x" }],
+  ])("refuses %s account", async (_what, email, claims) => {
+    const { status, text } = await link(email, idToken(claims));
+
+    expect(status).toBe(403);
+    expect(text).toContain("This is not your account");
+    expect(text).toContain(
+      `You chose ${String(claims.preferred_username)}, and you are signed in here as ${email}. Only your own account can be connected.`,
+    );
+    expect(repoMock.enrollUnderLocks).not.toHaveBeenCalled();
+    expect(repoMock.upsertEnrollment).not.toHaveBeenCalled();
+    expect(audited).toEqual([
+      expect.objectContaining({
+        actor_type: "user",
+        actor_id: "user-1",
+        action: "m365.enroll.refused",
+        outcome: "denied",
+        target_id: "oid-abc",
+        http_status: 403,
+        detail: {
+          reason: "other_account",
+          account: claims.preferred_username,
+        },
+      }),
+    ]);
+  });
+
+  it.each<[string, string | undefined]>([
+    ["no name", idToken({ preferred_username: undefined })],
+    ["an empty name", idToken({ preferred_username: "" })],
+    [
+      "a name that is not text",
+      idToken({ preferred_username: ["admin@example.com"] }),
+    ],
+    ["no id_token", undefined],
+    ["an id_token that cannot be read", "x.y.z"],
+  ])("refuses an answer with %s", async (_what, token) => {
+    const { status, text } = await link("admin@example.com", token);
+
+    expect(status).toBe(400);
+    expect(text).toContain("does not say which account this is");
+    expect(repoMock.enrollUnderLocks).not.toHaveBeenCalled();
+    expect(audited).toEqual([
+      expect.objectContaining({
+        action: "m365.enroll.refused",
+        outcome: "denied",
+        http_status: 400,
+        detail: { reason: "account_not_named", account: null },
+      }),
+    ]);
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      "in other letters",
+      { preferred_username: "ANN@Example.com" },
+      "ANN@Example.com",
+    ],
+    [
+      "by its mail address",
+      { preferred_username: "a.lee@example.com", email: "Ann@example.com" },
+      "a.lee@example.com",
+    ],
+    [
+      "by its mail address alone",
+      { preferred_username: undefined, email: "ann@example.com" },
+      "ann@example.com",
+    ],
+  ])("links the person's own account %s", async (_what, claims, stored) => {
+    const { status } = await link("ann@example.com", idToken(claims));
+
+    expect(status).toBe(200);
+    expect(repoMock.upsertEnrollment.mock.calls[0][0].entra_upn).toBe(stored);
+    expect(audited).toEqual([]);
+  });
+
+  it("does not go by a mail address the gateway did not ask for", async () => {
+    vi.stubEnv("M365_SCOPES", "openid profile offline_access User.Read");
+    const { status } = await link(
+      "ann@example.com",
+      idToken({
+        preferred_username: "admin@example.com",
+        email: "ann@example.com",
+      }),
+    );
+
+    expect(status).toBe(403);
+    expect(repoMock.enrollUnderLocks).not.toHaveBeenCalled();
   });
 });
 
