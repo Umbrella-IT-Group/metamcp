@@ -47,6 +47,7 @@ import {
   isAllowedRedirectUri,
   isConsentDecisionRateLimited,
   isLoopbackRedirectUri,
+  isWebClientWithoutSecret,
   type OAuthParams,
   oauthRouterOptions,
   rateLimitAuth,
@@ -500,6 +501,24 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
         ),
         clientId: finalClientId,
         redirectUri: redirect_uri as string,
+      });
+    }
+
+    // An application on the web needs a client secret (isWebClientWithoutSecret).
+    // Checked before anybody is asked to sign in or to approve. Every client
+    // metadata document client is one of these, and gets the one answer they
+    // all get.
+    if (isWebClientWithoutSecret(clientData, redirect_uri as string)) {
+      logger.warn(
+        `[oauth] authorize refused reason=web_client_without_secret client=${JSON.stringify(finalClientId.slice(0, 200))}`,
+      );
+      if (clientData.registration_source === "cimd") {
+        return res.status(400).json(CIMD_CLIENT_REFUSED_ERROR);
+      }
+      return res.status(400).json({
+        error: "invalid_request",
+        error_description:
+          "This web application is registered without a client secret, so somebody else could finish your sign-in. Ask an administrator to create it again with a client secret.",
       });
     }
 

@@ -247,6 +247,31 @@ export function isLoopbackRedirectUri(uri: string): boolean {
 }
 
 /**
+ * True for an application on the web that has no client secret.
+ *
+ * An application on the web is one for many people, and without a secret it is
+ * known by its id alone, which is not a secret: it stands in every sign-in
+ * address. The gateway then cannot tell whose account there an approval ends up
+ * in, so such a client is not asked for at all. One on a person's own computer
+ * (a loopback callback, or a scheme of its own) needs no secret, because the
+ * code never leaves that computer.
+ *
+ * "Has a secret" is what the token endpoint checks one for
+ * (`evaluateClientCredentials` in ./token), not whether the row holds one.
+ */
+export function isWebClientWithoutSecret(
+  client: { token_endpoint_auth_method: string },
+  redirectUri: string,
+): boolean {
+  return (
+    client.token_endpoint_auth_method !== "client_secret_post" &&
+    client.token_endpoint_auth_method !== "client_secret_basic" &&
+    /^https?:/i.test(redirectUri) &&
+    !isLoopbackRedirectUri(redirectUri)
+  );
+}
+
+/**
  * The callback rule for anonymous self-registration (`POST /oauth/register`):
  * plain `http` on an exact loopback host (`localhost`, `127.0.0.1`, `[::1]`),
  * any port.

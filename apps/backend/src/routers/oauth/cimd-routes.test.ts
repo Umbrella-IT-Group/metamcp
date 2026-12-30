@@ -10,8 +10,8 @@
  *
  * What is pinned, and why each is a design decision (there is no outside
  * oracle for gateway policy):
- *  - an allowlisted client reaches consent, and the Location stays under the
- *    4096 characters a browser or proxy will carry for a 512-character id;
+ *  - an allowlisted client is refused too: a document is accepted only for a
+ *    client on the web without a secret, and authorize refuses all of those;
  *  - every authorize-time refusal answers with one body (no oracle for
  *    allowlist membership or reachable addresses);
  *  - with the allowlist empty an https client id gets today's answer
@@ -279,6 +279,7 @@ function row(clientId: string, overrides: Row = {}): Row {
     redirect_uris: [REDIRECT_URI],
     approval_status: "approved",
     registration_source: "cimd",
+    token_endpoint_auth_method: "none",
     created_at: new Date(T0),
     updated_at: new Date(T0),
     ...overrides,
@@ -340,47 +341,25 @@ const flush = async () => {
 // ---------------------------------------------------------------------------
 
 describe("GET /oauth/authorize with an allowlisted client metadata URL", () => {
-  it("fetches the document, stores the client and reaches consent", async () => {
+  it("refuses it once its document is read: on the web, and without a secret", async () => {
     const res = await authorize(CIMD_ID);
 
-    expect(res.redirectedTo).toBeDefined();
-    const location = new URL(res.redirectedTo as string);
-    expect(location.origin + location.pathname).toBe(
-      "https://mcp.example.test/consent",
-    );
-    const payload = verifyConsentRequest(location.searchParams.get("areq"));
-    expect(payload).toMatchObject({
-      client_id: CIMD_ID,
-      redirect_uri: REDIRECT_URI,
-      user_id: USER_ID,
-    });
     expect(baseFetch).toHaveBeenCalledTimes(1);
     expect(oauthRepositoryMock.upsertCimdClient).toHaveBeenCalledTimes(1);
-    // Nothing was minted by merely reaching consent.
-    expect(oauthRepositoryMock.setAuthCode).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual(CIMD_CLIENT_REFUSED_ERROR);
+    expect(res.redirectedTo).toBeUndefined();
+    // Nobody was asked to sign in or to approve.
+    expect(authMock.handler).not.toHaveBeenCalled();
+    expect(res.cookies).toHaveLength(0);
   });
 
-  it("serves the second request from the stored row, without a second fetch", async () => {
+  it("answers the second request from the stored row, without a second fetch", async () => {
     await authorize(CIMD_ID);
     const second = await authorize(CIMD_ID);
 
-    expect(second.redirectedTo).toBeDefined();
+    expect(second.body).toEqual(CIMD_CLIENT_REFUSED_ERROR);
     expect(baseFetch).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the consent redirect under 4096 characters for a 512-character client id", async () => {
-    const longId = `${ORIGIN}/${"a".repeat(512 - ORIGIN.length - 1)}`;
-    expect(longId).toHaveLength(512);
-
-    const res = await authorize(longId);
-
-    expect(res.redirectedTo).toBeDefined();
-    expect((res.redirectedTo as string).length).toBeLessThan(4096);
-    expect(
-      verifyConsentRequest(
-        new URL(res.redirectedTo as string).searchParams.get("areq"),
-      )?.client_id,
-    ).toBe(longId);
   });
 
   it("still refuses a callback the document does not list", async () => {
@@ -470,6 +449,7 @@ describe("a row that is not a client metadata row is never resolved or touched",
         CIMD_ID,
         row(CIMD_ID, {
           registration_source: source,
+          token_endpoint_auth_method: "client_secret_post",
           client_name: "Hand made",
           updated_at: new Date(T0 - 2 * 3_600_000),
         }),
@@ -558,7 +538,13 @@ describe("a stored client metadata row whose allowlist entry is gone", () => {
   it.each(["admin", "dcr", null])(
     "does not affect a %s row that happens to have a URL-shaped id",
     async (source) => {
-      rows.set(CIMD_ID, row(CIMD_ID, { registration_source: source }));
+      rows.set(
+        CIMD_ID,
+        row(CIMD_ID, {
+          registration_source: source,
+          token_endpoint_auth_method: "client_secret_post",
+        }),
+      );
 
       expect((await authorize(CIMD_ID)).redirectedTo).toBeDefined();
       expect((await consentInfo(CIMD_ID)).statusCode).toBe(200);

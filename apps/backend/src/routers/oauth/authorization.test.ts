@@ -304,6 +304,8 @@ function registeredClient(redirectUris: string[] = [REDIRECT_URI]) {
     approval_status: "approved",
     client_name: CLIENT_NAME,
     redirect_uris: redirectUris,
+    // How an administrator registers claude.ai, whose callback this is.
+    token_endpoint_auth_method: "client_secret_post",
   };
 }
 

@@ -19,10 +19,14 @@ import logger from "@/utils/logger";
  * THE DEFAULT IS OFF. `OAUTH_CIMD_ALLOWED_CLIENTS` is empty, so no URL client
  * id is ever resolved, the authorization server metadata does not advertise
  * `client_id_metadata_document_supported`, and every code path below this
- * module is unreachable. Advertising the flag steers every CIMD-capable
- * client to a URL client id instead of registering (the MCP SDK client does
- * not fall back to registration when a URL client id is refused), which is why
- * the flag follows the allowlist and is never a switch of its own.
+ * module is unreachable.
+ *
+ * NO SUCH CLIENT CAN SIGN IN ANY MORE, listed or not. A document is accepted
+ * only for a client with a callback on the web and no secret, and
+ * /oauth/authorize refuses every client of that kind
+ * (`isWebClientWithoutSecret` in ./utils). So the flag is not advertised at all,
+ * and a list that is set is a warning at start. What the list still decides is
+ * whether the tokens of a stored client can be refreshed.
  */
 
 /** Comma-separated exact client metadata URLs and https origins. */
@@ -226,7 +230,7 @@ export function getCimdAllowlist(): CimdAllowlist {
   return memo.list;
 }
 
-/** True when at least one entry is understood. Drives the metadata flag. */
+/** True when at least one entry is understood. */
 export function isCimdEnabled(): boolean {
   const list = getCimdAllowlist();
   return list.urls.size + list.origins.size > 0;
@@ -282,10 +286,12 @@ export function resetCimdConfigForTesting(): void {
 // (not only set) from the startup log.
 function logCimdBootState(): void {
   const list = getCimdAllowlist();
-  logger.info(
-    list.urls.size + list.origins.size === 0
-      ? "[oauth] client metadata documents: disabled"
-      : `[oauth] client metadata documents: enabled (${list.urls.size} exact, ${list.origins.size} origins)`,
+  if (list.urls.size + list.origins.size === 0) {
+    logger.info("[oauth] client metadata documents: disabled");
+    return;
+  }
+  logger.warn(
+    `[oauth] ${OAUTH_CIMD_ALLOWED_CLIENTS_ENV} is set (${list.urls.size} exact, ${list.origins.size} origins), but these clients cannot sign in: they have no client secret and a callback on the web. Create an OAuth client with a secret for each application instead.`,
   );
 }
 logCimdBootState();
