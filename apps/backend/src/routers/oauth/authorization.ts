@@ -823,13 +823,16 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
       });
     }
 
-    // Keyed on the user inside the verified token rather than req.ip — see
-    // isConsentDecisionRateLimited. Checked after verification because that
-    // is the first point a trustworthy user id exists; an unsigned body
-    // costs one HMAC and never reaches the database.
-    if (isConsentDecisionRateLimited(consentRequest.user_id)) {
+    const session = await resolveSession(req);
+    const userId = session?.userId ?? null;
+
+    // Counted for whoever is answering, so only once that is known: the signed
+    // request says whose page it is, and somebody else who holds it must not
+    // spend that person's answers. See isConsentDecisionRateLimited. An
+    // unsigned body is refused above and never reaches the database.
+    if (isConsentDecisionRateLimited(req, userId)) {
       logger.info(
-        `[RATE LIMIT] Consent decision rate limited for user: ${consentRequest.user_id}`,
+        `[RATE LIMIT] Consent decision rate limited for user: ${userId ?? "signed out"}`,
       );
       return res.status(429).json({
         error: "too_many_requests",
@@ -837,9 +840,6 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
           "Too many consent decisions. Please try again shortly.",
       });
     }
-
-    const session = await resolveSession(req);
-    const userId = session?.userId ?? null;
 
     if (!userId || !safeEquals(userId, consentRequest.user_id)) {
       return res.status(403).json({

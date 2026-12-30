@@ -720,7 +720,7 @@ setInterval(
 );
 
 /**
- * Rate limit the OAuth consent decision by USER, not by IP.
+ * Rate limit the OAuth consent decision by the USER who answers, not by IP.
  *
  * The other two IP limiters (rateLimitAuth, rateLimitToken) key on
  * `resolveClientIp` — the edge CF-Connecting-IP — with `req.ip` only as the
@@ -731,11 +731,19 @@ setInterval(
  * human mid-approval. Keying on the user bounds each account's own decision
  * rate and nobody else's.
  *
- * The user id comes from the verified areq token, so it is this server's own
- * signed value, not anything the caller asserted.
+ * `userId` is the signed-in user of the request, never the one named in the
+ * areq token: the token says whose page it is, and counting by it would let
+ * anybody who holds it spend that person's answers. Somebody who is not signed
+ * in is counted by address, in a bucket no signed-in user shares.
  */
-export function isConsentDecisionRateLimited(userId: string): boolean {
-  return consentDecisionLimiter.isRateLimited(`user:${userId}`);
+export function isConsentDecisionRateLimited(
+  req: express.Request,
+  userId: string | null,
+): boolean {
+  if (userId) return consentDecisionLimiter.isRateLimited(`user:${userId}`);
+  const address =
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
+  return consentDecisionLimiter.isRateLimited(`address:${address}`);
 }
 
 /**

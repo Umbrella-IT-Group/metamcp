@@ -177,8 +177,11 @@ function makeReq(init: {
   query?: Record<string, string>;
   body?: Record<string, unknown>;
   cookie?: string;
+  /** For a test about one address; every other request has one of its own. */
+  ip?: string;
 }): express.Request {
   ipCounter += 1;
+  const ip = init.ip ?? `10.1.0.${ipCounter}`;
   const search = new URLSearchParams(init.query ?? {}).toString();
   const url = search ? `${init.path}?${search}` : init.path;
 
@@ -193,8 +196,8 @@ function makeReq(init: {
     query: init.query ?? {},
     body: init.body,
     headers: init.cookie ? { cookie: init.cookie } : {},
-    ip: `10.1.0.${ipCounter}`,
-    socket: { remoteAddress: `10.1.0.${ipCounter}` },
+    ip,
+    socket: { remoteAddress: ip },
   } as unknown as express.Request;
 }
 
@@ -1166,6 +1169,63 @@ describe("POST /oauth/authorize/decision — rate limiting is per user", () => {
 
     expect(res.statusCode).not.toBe(429);
     expect(oauthRepositoryMock.setAuthCode).toHaveBeenCalledTimes(1);
+  });
+
+  /** Answers to USER_ID's page until one is refused for their number, 30 at most. */
+  async function answersOfStranger(
+    areq: string,
+    init: { cookie?: string; ip?: string },
+  ): Promise<number[]> {
+    const statuses: number[] = [];
+    for (let i = 0; i < 30 && statuses.at(-1) !== 429; i += 1) {
+      const res = await dispatch({
+        method: "POST",
+        path: "/oauth/authorize/decision",
+        body: { areq, decision: "approve" },
+        ...init,
+      });
+      statuses.push(res.statusCode);
+    }
+    return statuses;
+  }
+
+  it("a stranger's answers do not spend those of the person the page belongs to", async () => {
+    const { areq, csrf } = makeAreq();
+
+    // Signed in as somebody else, from many addresses.
+    sessionFor(OTHER_USER_ID);
+    await answersOfStranger(areq, { cookie: SESSION_COOKIE });
+    // Not signed in, from many addresses and from one.
+    await answersOfStranger(areq, {});
+    await answersOfStranger(areq, { ip: "198.51.100.9" });
+    expect(oauthRepositoryMock.setAuthCode).not.toHaveBeenCalled();
+
+    sessionFor(USER_ID);
+    const res = await decide({ areq, decision: "approve", csrfCookie: csrf });
+
+    expect(res.statusCode).not.toBe(429);
+    expect(oauthRepositoryMock.setAuthCode).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds a signed-in stranger by their own session, whatever the address", async () => {
+    sessionFor(OTHER_USER_ID);
+    const statuses = await answersOfStranger(makeAreq().areq, {
+      cookie: SESSION_COOKIE,
+    });
+
+    expect(statuses).toEqual([...Array(20).fill(403), 429]);
+  });
+
+  it("bounds somebody who is not signed in by their address", async () => {
+    const { areq } = makeAreq();
+
+    expect(await answersOfStranger(areq, { ip: "198.51.100.9" })).toEqual([
+      ...Array(20).fill(403),
+      429,
+    ]);
+    // Another address has a share of its own.
+    const other = await answersOfStranger(areq, { ip: "198.51.100.10" });
+    expect(other[0]).toBe(403);
   });
 });
 
