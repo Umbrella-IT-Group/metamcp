@@ -766,10 +766,7 @@ export function rateLimitAuth(
   next: express.NextFunction,
 ) {
   const identifier =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
 
   if (authEndpointLimiter.isRateLimited(identifier)) {
     logger.info(
@@ -802,10 +799,7 @@ export function rateLimitToken(
   next: express.NextFunction,
 ) {
   const identifier =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
 
   if (tokenEndpointLimiter.isRateLimited(identifier)) {
     logger.info(
@@ -854,10 +848,7 @@ export function rateLimitRegistration(
   next: express.NextFunction,
 ) {
   const identifier =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
 
   if (registrationEndpointLimiter.isRateLimited(`register:${identifier}`)) {
     logger.info(

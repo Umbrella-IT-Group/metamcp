@@ -21,13 +21,12 @@ import { resolveClientIp } from "@/lib/client-ip";
  *
  * TRUST ASSUMPTION, stated because it is load-bearing: `CF-Connecting-IP` is
  * written by the Cloudflare edge and OVERWRITTEN (not appended to) on every
- * request, so a client cannot forge it THROUGH Cloudflare. It is only
- * trustworthy while the Cloudflare Tunnel is the sole ingress to this
- * gateway. Expose the origin directly — a LAN port map, a second ingress, a
- * bypassed tunnel — and the header becomes caller-controlled, and every
- * `actor_ip` in the archive becomes an assertion by the attacker. That
- * property must be re-checked before any change to how this service is
- * published.
+ * request, so a client cannot forge it THROUGH Cloudflare. For a caller that
+ * comes another way (a LAN port map, a second ingress, a container on the same
+ * network), `CLIENT_IP_TRUSTED_PROXIES` decides: set, the header counts only on
+ * a connection from a proxy it names, and anybody else has the address of
+ * their connection. Unset, the header is taken from every caller, so it is
+ * trustworthy only while the tunnel is the sole ingress. See `lib/client-ip`.
  *
  * WHY `trust proxy` IS DELIBERATELY NOT SET HERE. The obvious companion
  * change — `app.set("trust proxy", <n>)` — is not made, and the omission is a
@@ -70,7 +69,7 @@ export const auditContextMiddleware = (
   const attributed = req as AuditAttributedRequest;
   try {
     attributed.auditRequestId = randomUUID();
-    attributed.auditClientIp = resolveClientIp(req.headers);
+    attributed.auditClientIp = resolveClientIp(req);
   } catch {
     // Same contract as the emitter itself: attribution is best-effort and
     // must never fail the request it describes. A row with a null request_id

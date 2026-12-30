@@ -211,7 +211,7 @@ export async function resolveAdminPlaneSession(
   // authentication, so the admin-plane key's allowlist applies. Address from
   // CF-Connecting-IP via lib/client-ip, never req.ip.
   const result = await apiKeysRepository.validateAdminPlaneApiKey(token, {
-    clientIp: resolveClientIp(req.headers),
+    clientIp: resolveClientIp(req),
     surface: "admin_plane",
     audit: auditRequestContext(req),
     target: { type: "trpc", id: null, label: null },

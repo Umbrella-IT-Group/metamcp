@@ -94,7 +94,8 @@ For a self-registered client the consent screen says how long ago it registered,
 address, and whether an administrator or the gateway itself approved it. A registration under
 an hour old, or one approved automatically, is highlighted. The address comes from the
 registration's audit row: it shows as unknown when there is none, and an ingress that does not
-overwrite `CF-Connecting-IP` lets the caller choose it. For a loopback callback the consent
+overwrite `CF-Connecting-IP` lets the caller choose it unless `CLIENT_IP_TRUSTED_PROXIES` is set
+(see `example.env`). For a loopback callback the consent
 screen and the code page also say never to send the address of an error page that follows to
 anyone, and to paste it only into a sign-in the person started.
 
@@ -171,7 +172,8 @@ A registration is approved by an entry only when all of these hold, compared exa
   fields count);
 - the caller address, `CF-Connecting-IP` as the API-key IP policy reads it, is inside one of
   the entry's networks. A missing or unparseable address never matches, and `X-Forwarded-For`,
-  `Forwarded`, `X-Real-IP`, the socket address and anything in the body are never read.
+  `Forwarded`, `X-Real-IP` and anything in the body are never read. The address of the connection
+  is read only for a request from outside `CLIENT_IP_TRUSTED_PROXIES`, when that is set.
 
 The first matching entry in document order wins. A match is stored `approved`, with
 `approved_at` and no approving person, in the same insert that creates the client; nothing
@@ -221,7 +223,7 @@ and callback a caller claimed. It did not authenticate a program, and anyone abl
 requests from an allowed network can register a client with an allowed name and callback.
 Approval mints no code or token; each person still signs in, consents, and proves PKCE S256.
 The address is only as trustworthy as the ingress: it relies on the edge overwriting
-`CF-Connecting-IP` and on no other path reaching the backend.
+`CF-Connecting-IP`, and on `CLIENT_IP_TRUSTED_PROXIES` or on no other path reaching the backend.
 
 Rollback and limits: unsetting the variable or removing an entry, then recreating the process,
 stops future policy approvals only. It revokes nothing: clients already approved, their

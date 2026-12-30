@@ -285,6 +285,19 @@ describe("resolveAdminPlaneSession: API-key IP policy (migration 0041)", () => {
     });
   });
 
+  it("passes the address of the connection when it is not a trusted proxy's", async () => {
+    vi.stubEnv("CLIENT_IP_TRUSTED_PROXIES", "192.0.2.1");
+    validateAdminPlaneApiKeyMock.mockResolvedValue(activeAdminOwner());
+
+    await resolveAdminPlaneSession(ADMIN_PLANE_KEY, {
+      ...makeReq({ "cf-connecting-ip": "203.0.113.50" }),
+      socket: { remoteAddress: "198.51.100.8" },
+    } as unknown as express.Request);
+
+    const [, ipCheck] = validateAdminPlaneApiKeyMock.mock.calls[0];
+    expect(ipCheck.clientIp).toBe("198.51.100.8");
+  });
+
   it("an IP refusal resolves to { ipDenied }, not counted, not audited here", async () => {
     validateAdminPlaneApiKeyMock.mockResolvedValue({
       valid: false,

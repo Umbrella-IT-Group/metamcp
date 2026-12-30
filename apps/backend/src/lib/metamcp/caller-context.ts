@@ -4,7 +4,7 @@ import type { AuditRequestFields } from "@/lib/audit/audit-emitter";
 // From `lib/client-ip`, not through the `audit-context.middleware` re-export:
 // this is a `lib/` module, and that file records why `lib/` importing
 // `middleware/` is the shape that becomes an import cycle.
-import { resolveClientIp } from "@/lib/client-ip";
+import { type ClientIpSource, resolveClientIp } from "@/lib/client-ip";
 
 import {
   ASSERTED_ACTOR_HEADER,
@@ -50,7 +50,7 @@ import { verifiedCallerUserId } from "./verified-caller";
  *                   that string is composed from a mutable email through a
  *                   cache that degrades to a short-id on a read failure —
  *                   fine as a label, not a thing to query on.
- *   callerIp     <- CF-Connecting-IP, never `req.ip`.
+ *   callerIp     <- `lib/client-ip`, never `req.ip`.
  *   requestId    <- `auditContextMiddleware`'s per-request id, so a tool call
  *                   joins to whatever `audit_log` rows the same request
  *                   produced — an auth denial and the call it preceded become
@@ -92,6 +92,7 @@ import { verifiedCallerUserId } from "./verified-caller";
  */
 export interface CallerContextSource extends AuditRequestFields {
   headers?: express.Request["headers"];
+  socket?: ClientIpSource["socket"];
   apiKeyUuid?: string;
   apiKeyUserId?: string;
   apiKeyActsAsUserId?: string;
@@ -138,18 +139,17 @@ export function resolveCallerContext(req: CallerContextSource): CallerContext {
     // from. The header re-read is the fallback for a route that runs before or
     // outside that middleware.
     //
-    // TRUST ASSUMPTION, restated at the read site because it is what makes
-    // this column evidence rather than an assertion: `CF-Connecting-IP` is
-    // written by the Cloudflare edge and OVERWRITTEN on every request, so a
-    // client cannot forge it THROUGH Cloudflare — and that is true only while
-    // the Cloudflare Tunnel is the sole ingress to this gateway. Publish the
-    // origin any other way and every `caller_ip` in the archive becomes
-    // caller-controlled. Either path bounds the value at 64 chars
+    // This column is evidence, rather than what a caller says of itself, when
+    // `CLIENT_IP_TRUSTED_PROXIES` names the proxies whose `CF-Connecting-IP`
+    // counts, or while the Cloudflare Tunnel is the only way to this gateway.
+    // Either path bounds the value at 64 chars
     // (AUDIT_IP_MAX); see `middleware/audit-context.middleware` for the full
     // rationale and for why `trust proxy` stays off.
     callerIp:
       req.auditClientIp ??
-      (req.headers ? resolveClientIp(req.headers) : undefined),
+      (req.headers
+        ? resolveClientIp({ headers: req.headers, socket: req.socket })
+        : undefined),
     // No fallback id is minted when the middleware did not run. A synthetic
     // request id would be a join key that matches nothing while looking
     // exactly like a real one; NULL is the honest "not known" — the same call

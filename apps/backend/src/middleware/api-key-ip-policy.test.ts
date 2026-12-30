@@ -175,6 +175,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setAuditSinkForTesting(undefined);
+  vi.unstubAllEnvs();
 });
 
 const apiKeyEndpoint = makeEndpoint();
@@ -246,6 +247,20 @@ describe.each(cases)("authenticateApiKey IP policy: $branch", (c) => {
     // honestly unknown rather than the loopback req.ip.
     expect(ipCheck).toBeDefined();
     expect(ipCheck.clientIp).toBeUndefined();
+  });
+
+  it("passes the address of the connection when it is not a trusted proxy's", async () => {
+    vi.stubEnv("CLIENT_IP_TRUSTED_PROXIES", "192.0.2.1");
+    validateApiKeyMock.mockResolvedValue(validUnscoped);
+
+    await authenticate({
+      endpoint: c.endpoint,
+      headers: c.headers,
+      clientIp: "203.0.113.41",
+    });
+
+    const [, ipCheck] = validateApiKeyMock.mock.calls[0];
+    expect(ipCheck.clientIp).toBe("127.0.0.1");
   });
 
   it("answers an ip_denied key 403 with the generic body and serves nothing", async () => {

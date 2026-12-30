@@ -366,6 +366,14 @@ The MCP Streamable HTTP transport spec says a server must validate `Origin` on e
 
 This does not close DNS rebinding for same-origin GETs: a browser omits `Origin` there, and an absent `Origin` passes. The headers CORS grants on `/metamcp` and `/mcp-proxy` were also corrected (`MCP-Protocol-Version` and `Last-Event-ID` are allowed; `Mcp-Session-Id`, `WWW-Authenticate` and `Mcp-Session-Reinitialize-Required` are exposed to trusted origins).
 
+### Caller address behind a proxy
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CLIENT_IP_TRUSTED_PROXIES` | unset (every caller) | Comma-separated addresses or networks of the proxies whose `CF-Connecting-IP` header counts. |
+
+API-key IP allowlists, the limits per client, policy approval of OAuth registrations and the audit log go by the caller's address. With the variable set, the header counts only on a connection from a listed proxy, and any other request has the address of its connection. Unset, the header is taken from every caller, which is safe only while your tunnel is the one way to the gateway, and the log says so once at start. An entry that cannot be read stops the start. [`example.env`](example.env) says how to find the address to list.
+
 ### Sign-in rate limiting
 
 | Variable | Default | Purpose |
@@ -376,7 +384,7 @@ This does not close DNS rebinding for same-origin GETs: a browser omits `Origin`
 
 `POST /api/auth/sign-in/email` is the only path this covers, and the exclusions are deliberate. SSO entry (`sign-in/social`, `sign-in/oauth2`) and its callbacks carry no credential and are the flows a lockout would break; `get-session` is read on nearly every page render; `sign-out` must never be answered with "try again later"; and dynamic client registration (`/api/auth/register`) already has its own bucket and is what the loopback OAuth pairing depends on.
 
-The key is the edge-supplied client IP (`CF-Connecting-IP`), the same key the failed-auth, registration and `/trpc` limiters use — not `req.ip`, which behind a tunnel or reverse proxy is one shared address for every caller and would make the limiter an organisation-wide lockout rather than a bound. **Requests arriving without that header are exempt rather than pooled into one bucket**, for the same reason: a shared bucket would be the lockout. The honest cost is that a caller reaching the origin directly, beside the tunnel, is not bounded by this.
+The key is the edge-supplied client IP (`CF-Connecting-IP`), the same key the failed-auth, registration and `/trpc` limiters use — not `req.ip`, which behind a tunnel or reverse proxy is one shared address for every caller and would make the limiter an organisation-wide lockout rather than a bound. **Requests arriving without that header are exempt rather than pooled into one bucket**, for the same reason: a shared bucket would be the lockout. The honest cost is that a caller reaching the origin directly, beside the tunnel, is not bounded by this, unless `CLIENT_IP_TRUSTED_PROXIES` is set: then that caller is counted by the address of the connection.
 
 Better-auth's own rate limiter stays pinned off and should not be enabled instead. Its address resolution reads `x-forwarded-for` only and accepts it solely when it carries exactly one entry, so behind a proxy chain every caller collapses into the literal bucket `no-trusted-ip` — at 3 sign-ins per 10 seconds, shared globally.
 
@@ -620,7 +628,7 @@ Each key either has its own list (`api_keys.allowed_cidrs`) with its own mode, o
 
 Both rows carry `detail.reason = "api_key_ip_not_allowed"`, the surface (`data_plane` or `admin_plane`), the policy source (`key` or `global`) and why the address failed (`not_in_list`, `missing`, `unparsable`). Rows are throttled to one per key and address per ten minutes, plus a per-key budget per window, with the suppressed counts carried on the next row, so a refused caller cannot flood the append-only audit table.
 
-Where it is checked: inside both key validators, so it covers the data plane (`/metamcp/*`, both API-key branches) and the admin-plane bearer on `/trpc`. The admin UI's `apiKeys.validate` helper deliberately does not check it. The client address is `CF-Connecting-IP` (see the trust note in `middleware/audit-context.middleware.ts`); `X-Forwarded-For` and the socket address are never used. Under `enforce`, a request with no readable address is refused.
+Where it is checked: inside both key validators, so it covers the data plane (`/metamcp/*`, both API-key branches) and the admin-plane bearer on `/trpc`. The admin UI's `apiKeys.validate` helper deliberately does not check it. The client address is `CF-Connecting-IP`, or the address of the connection when `CLIENT_IP_TRUSTED_PROXIES` is set and the request does not come from one of those proxies (see [Caller address behind a proxy](#caller-address-behind-a-proxy)); `X-Forwarded-For` is never used. Under `enforce`, a request with no readable address is refused.
 
 The one exemption is explicit: a list holding both `0.0.0.0/0` and `::/0` admits any address and also a request with no address, for callers with no stable address such as CI runners.
 

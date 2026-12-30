@@ -79,19 +79,23 @@ describe("auditContextMiddleware", () => {
 describe("resolveClientIp", () => {
   it("takes the first value if the header arrives duplicated", () => {
     expect(
-      resolveClientIp({ [CLIENT_IP_HEADER]: ["198.51.100.4", "203.0.113.7"] }),
+      resolveClientIp({
+        headers: { [CLIENT_IP_HEADER]: ["198.51.100.4", "203.0.113.7"] },
+      }),
     ).toBe("198.51.100.4");
   });
 
   it("trims surrounding whitespace", () => {
-    expect(resolveClientIp({ [CLIENT_IP_HEADER]: " 203.0.113.7 " })).toBe(
-      "203.0.113.7",
-    );
+    expect(
+      resolveClientIp({ headers: { [CLIENT_IP_HEADER]: " 203.0.113.7 " } }),
+    ).toBe("203.0.113.7");
   });
 
   it("treats an empty header as absent rather than as an IP of ''", () => {
-    expect(resolveClientIp({ [CLIENT_IP_HEADER]: "   " })).toBeUndefined();
-    expect(resolveClientIp({})).toBeUndefined();
+    expect(
+      resolveClientIp({ headers: { [CLIENT_IP_HEADER]: "   " } }),
+    ).toBeUndefined();
+    expect(resolveClientIp({ headers: {} })).toBeUndefined();
   });
 
   /**
@@ -103,7 +107,9 @@ describe("resolveClientIp", () => {
   it("clamps an absurdly long header value rather than storing it whole", () => {
     const hostile = "9".repeat(4_000);
 
-    const resolved = resolveClientIp({ [CLIENT_IP_HEADER]: hostile });
+    const resolved = resolveClientIp({
+      headers: { [CLIENT_IP_HEADER]: hostile },
+    });
 
     expect(resolved).toHaveLength(AUDIT_IP_MAX);
     expect(resolved).toBe(hostile.slice(0, AUDIT_IP_MAX));
@@ -116,7 +122,9 @@ describe("resolveClientIp", () => {
     const longest = "0000:0000:0000:0000:0000:ffff:255.255.255.255%eth0";
 
     expect(longest.length).toBeLessThan(AUDIT_IP_MAX);
-    expect(resolveClientIp({ [CLIENT_IP_HEADER]: longest })).toBe(longest);
+    expect(resolveClientIp({ headers: { [CLIENT_IP_HEADER]: longest } })).toBe(
+      longest,
+    );
   });
 
   it("does NOT fall back to X-Forwarded-For", () => {
@@ -124,7 +132,9 @@ describe("resolveClientIp", () => {
     // trusting it here would let an attacker choose what the audit archive
     // says about them. See the file-top note on `trust proxy`.
     expect(
-      resolveClientIp({ "x-forwarded-for": "203.0.113.7, 10.0.0.1" }),
+      resolveClientIp({
+        headers: { "x-forwarded-for": "203.0.113.7, 10.0.0.1" },
+      }),
     ).toBeUndefined();
   });
 });

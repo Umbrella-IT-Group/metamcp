@@ -45,6 +45,9 @@ Only when you use the feature:
 
 - A bearer token on any MCP server needs `M365_TOKEN_KEK`. It is not only for the
   Microsoft 365 broker.
+- Behind a tunnel or a proxy, set `CLIENT_IP_TRUSTED_PROXIES` to the address it
+  connects from. Without it the gateway works as before and logs one warning at
+  start, because any caller that reaches the port is believed about its address.
 
 Every other variable is optional and documented in `example.env` (and in the
 README's Configuration section) with its default.

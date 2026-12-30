@@ -254,10 +254,7 @@ export function getAuthRateLimitIdentifier(
   endpoint: DatabaseEndpoint,
 ): string {
   const ip =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
   const endpointId = endpoint.uuid || endpoint.name || "unknown";
   return `${ip}:${endpointId}`;
 }
@@ -297,10 +294,7 @@ export function getPublicOAuthRateLimitIdentifier(
   req: express.Request,
 ): string {
   const ip =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
   return `oauth-public:revoke:${ip}`;
 }
 
@@ -323,7 +317,7 @@ export function getPublicOAuthRateLimitIdentifier(
  */
 export function getAdminKeyRateLimitIdentifier(req: express.Request): string {
   const ip =
-    resolveClientIp(req.headers) ||
+    resolveClientIp(req) ||
     req.ip ||
     req.socket?.remoteAddress ||
     "no-trusted-ip";

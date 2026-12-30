@@ -8,6 +8,7 @@ import { verifyRuntimeDatabaseRole } from "./db/runtime-role-check";
 import { convergeConfiguredAdmins } from "./lib/admin-converge";
 import { warnIfAdminPlaneTokenAuthDisabled } from "./lib/admin-plane-auth";
 import { warnIfApiKeyIpPolicyDisabled } from "./lib/api-key-ip-policy";
+import { initTrustedProxies } from "./lib/client-ip";
 import { authApiCorsMiddleware } from "./lib/cors-policy";
 import { describeDbError } from "./lib/db-error-summary";
 import {
@@ -71,6 +72,11 @@ initOAuthDcrMode();
 // policy change means recreating the process. See
 // ./routers/oauth/dcr-auto-approval.
 initDcrAutoApproval();
+
+// Which proxies may say where a caller is (CLIENT_IP_TRUSTED_PROXIES). At module
+// scope like the others: an entry that cannot be read throws and stops the
+// process with its reason. Unset is one boot warning. See ./lib/client-ip.
+initTrustedProxies();
 
 const app = express();
 
