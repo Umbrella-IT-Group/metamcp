@@ -1,7 +1,7 @@
 # MetaMCP — Umbrella IT Group fork
 
 > **A maintained downstream fork of [`metatool-ai/metamcp`](https://github.com/metatool-ai/metamcp).**
-> Upstream went effectively unmaintained from **2026-02-08 through mid-June 2026**. During that window we carried the community's open PRs plus our own reliability and security-hardening fixes on top of upstream, on the [`umbrella`](https://github.com/Umbrella-IT-Group/metamcp/tree/umbrella) branch — the default and deployable line of this repo. `main` mirrors upstream. MIT-licensed; upstream copyright preserved. Full change record: [`UMBRELLA_FORK.md`](UMBRELLA_FORK.md).
+> Upstream went effectively unmaintained from **2026-02-08 through mid-June 2026**. During that window we carried the community's open PRs plus our own reliability and security-hardening fixes on top of upstream, on the [`umbrella`](https://github.com/Umbrella-IT-Group/metamcp/tree/umbrella) branch — the default and deployable line of this repo. `main` mirrors upstream, which was archived in November 2026. MIT-licensed; upstream copyright preserved. Full change record: [`UMBRELLA_FORK.md`](UMBRELLA_FORK.md).
 
 <div align="center">
 
@@ -11,7 +11,47 @@
 
 </div>
 
-**MetaMCP** is an MCP proxy that dynamically aggregates multiple MCP servers into a single unified MCP server and applies middleware. Because MetaMCP is itself an MCP server, it plugs into **any** MCP client. This fork keeps that product intact and concentrates on making it hold up as a long-running, self-hosted gateway.
+> [!WARNING]
+> **Running `ghcr.io/metatool-ai/metamcp`? It has a published critical hole, and there is no
+> fixed image.** The tags `latest`, `2.4` and `2.4.22` are the same image. The public advisory
+> [GHSA-4qvr-m43m-5qgr](https://github.com/advisories/GHSA-4qvr-m43m-5qgr) (CVE-2026-79538,
+> rated critical) says that MetaMCP up to and including 2.4.22 is open to code execution
+> through its internal Inspector proxy. Upstream was archived in November 2026. Its last
+> release is 2.4.22.
+>
+> Four more advisories name the same versions:
+> [GHSA-5xqq-w6xh-vwc6](https://github.com/advisories/GHSA-5xqq-w6xh-vwc6) (critical),
+> [GHSA-x4f7-wrmr-vwwj](https://github.com/advisories/GHSA-x4f7-wrmr-vwwj) (high),
+> [GHSA-9mw8-v24q-jvfc](https://github.com/advisories/GHSA-9mw8-v24q-jvfc) (medium) and
+> [GHSA-54rp-rrvm-2wh2](https://github.com/advisories/GHSA-54rp-rrvm-2wh2) (low).
+> This fork refuses what all five describe, and tests keep it so
+> ([#340](https://github.com/Umbrella-IT-Group/metamcp/pull/340)).
+>
+> **What to do**
+>
+> 1. At once: do not let the gateway be reached from outside your own network (publish
+>    `127.0.0.1:12008:12008`, not `12008:12008`), switch sign-up and SSO sign-up off in its
+>    settings, and keep accounts only for people you would give a shell on that host. This
+>    lowers the risk. It does not close the hole.
+> 2. Then move. This fork's image is `ghcr.io/umbrella-it-group/metamcp:latest` (amd64 only).
+>    It is not a drop-in replacement, and it no longer runs STDIO or SSE tool servers: read
+>    [UPGRADING.md](UPGRADING.md) from the first row, and set `METAMCP_ADMIN_EMAIL` or nobody
+>    is an administrator afterwards. Back up your database first: the fork runs its own
+>    migrations on top of upstream's. Do not point it at a database of upstream's `ai-dev`
+>    branch: that is not tried and may fail.
+> 3. Or move to another gateway that is maintained.
+
+**MetaMCP** is an MCP proxy that joins several MCP servers into one MCP server and applies middleware. Because MetaMCP is itself an MCP server, it plugs into any MCP client. **This fork no longer has all of the original product:** it keeps what its maintainers run themselves. Since 2026-12-21 the builds have lost:
+
+- STDIO and SSE tool servers: a tool server connects over Streamable HTTP only
+- the SSE address for clients (`/metamcp/<endpoint>/sse`) and the Swagger page
+- the MCP Inspector, and server import and export as JSON
+- signing the gateway in to a tool server with OAuth
+- tool overrides, endpoint titles and instructions, and the lean tool list
+- per-endpoint rate limits, and API keys in the query string
+- token introspection, userinfo, and the startup lists in the environment
+
+[UPGRADING.md](UPGRADING.md) says for each what to do instead. Read it before you pull `latest`. The last build that has all of the above is `ghcr.io/umbrella-it-group/metamcp:e0a9fad48912e23e5c896b6c12dcc4012fb2aebf` (there, STDIO servers need `ALLOW_STDIO_SERVERS=true`). It gets no further fixes, security fixes included.
 
 ![MetaMCP Diagram](metamcp.svg)
 
