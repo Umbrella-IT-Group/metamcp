@@ -21,7 +21,10 @@ import { OAuthClientsSerializer } from "../db/serializers";
 import { emitAdminEvent } from "../lib/audit/admin-event";
 import { clampAuditText, clampAuditTextList } from "../lib/audit/audit-emitter";
 import { buildClientRegistration } from "../routers/oauth/client-registration";
-import { isDcrLoopbackRedirectUri } from "../routers/oauth/utils";
+import {
+  isDcrLoopbackRedirectUri,
+  isWebClientWithoutSecret,
+} from "../routers/oauth/utils";
 
 /**
  * The authenticated administrator a decision is attributed to.
@@ -136,6 +139,19 @@ export const oauthClientsImplementations = {
       throw new TRPCError({
         code: "BAD_REQUEST",
         message: registration.error_description,
+      });
+    }
+
+    // /oauth/authorize refuses such a client, so it could never be used.
+    if (
+      registration.client.redirect_uris.some((uri) =>
+        isWebClientWithoutSecret(registration.client, uri),
+      )
+    ) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message:
+          "A client with a callback on the web needs a client secret. Choose one of the client secret methods.",
       });
     }
 

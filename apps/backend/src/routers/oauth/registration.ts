@@ -219,7 +219,7 @@ registrationRouter.post(
                   registration.client.client_name,
                 ),
               },
-              resolveClientIp(req.headers),
+              resolveClientIp(req),
             )
           : { outcome: "none" };
       if (policyDecision.outcome === "cap") {

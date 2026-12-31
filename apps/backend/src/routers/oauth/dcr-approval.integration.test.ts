@@ -782,18 +782,33 @@ describeIfDb(
     );
 
     it.each([
-      ["an admin-created hosted client", "admin" as const, HOSTED],
-      ["a legacy row with no provenance", null, LOOPBACK],
+      ["a hosted client as an administrator creates it", HOSTED],
+      ["a legacy row with no provenance", LOOPBACK],
     ])(
       "still authorizes, exchanges and refreshes %s",
-      async (_label, source, redirect) => {
-        const clientId = `mcp_client_itest_ok_${source ?? "legacy"}_${RUN}`;
-        await seedClient({
-          client_id: clientId,
-          status: "approved",
-          source,
-          redirect,
-        });
+      async (_label, redirect) => {
+        let clientId = `mcp_client_itest_ok_legacy_${RUN}`;
+        let credentials = {};
+        if (redirect === HOSTED) {
+          const created = await admin.frontend.oauthClients.create({
+            client_name: "Claude (org)",
+            redirect_uris: [HOSTED],
+            token_endpoint_auth_method: "client_secret_post",
+          });
+          clientId = created.client_id;
+          createdClients.push(clientId);
+          credentials = {
+            client_id: clientId,
+            client_secret: created.client_secret,
+          };
+        } else {
+          await seedClient({
+            client_id: clientId,
+            status: "approved",
+            source: null,
+            redirect,
+          });
+        }
         const { verifier, challenge } = pkce();
         const consent = await authorize(
           authorizeUrl(clientId, redirect, challenge, "s"),
@@ -813,15 +828,54 @@ describeIfDb(
           client_id: clientId,
           redirect_uri: redirect,
           code_verifier: verifier,
+          ...credentials,
         });
         expect(exchanged.status).toBe(200);
         const refreshed = await token({
           grant_type: "refresh_token",
           refresh_token: exchanged.body.refresh_token as string,
+          ...credentials,
         });
         expect(refreshed.status).toBe(200);
       },
     );
+
+    it("refuses a hosted client without a secret, and leaves its tokens alone", async () => {
+      const clientId = `mcp_client_itest_no_secret_${RUN}`;
+      await seedClient({
+        client_id: clientId,
+        status: "approved",
+        source: "admin",
+        redirect: HOSTED,
+      });
+      const refresh = `mcp_refresh_${randomBytes(32).toString("base64url")}`;
+      await db.insert(schema.oauthAccessTokensTable).values({
+        access_token: hashApiKey(
+          `mcp_token_${randomBytes(32).toString("base64url")}`,
+        ),
+        access_token_last4: "test",
+        client_id: clientId,
+        user_id: USER_ID,
+        scope: "mcp",
+        expires_at: new Date(Date.now() + 3_600_000),
+        refresh_token: hashApiKey(refresh),
+        refresh_token_expires_at: new Date(Date.now() + 3_600_000),
+      });
+
+      const refused = await authorize(
+        authorizeUrl(clientId, HOSTED, pkce().challenge, "s"),
+      );
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({
+        error_description: expect.stringContaining("without a client secret"),
+      });
+
+      const refreshed = await token({
+        grant_type: "refresh_token",
+        refresh_token: refresh,
+      });
+      expect(refreshed.status).toBe(200);
+    });
 
     it("lets an administrator still create a hosted client, approved", async () => {
       const created = await admin.frontend.oauthClients.create({

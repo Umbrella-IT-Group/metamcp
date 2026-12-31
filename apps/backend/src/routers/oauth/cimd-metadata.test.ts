@@ -1,16 +1,14 @@
 /**
- * The authorization server metadata advertises client metadata document
- * support only while an allowlist is set.
+ * The authorization server metadata does not advertise client metadata document
+ * support, whether an allowlist is set or not.
  *
  * Oracle: the MCP authorization spec (2025-11-25), "Discovery": an
  * authorization server advertises support by including
  * `"client_id_metadata_document_supported": true` in its metadata, and the
- * SDK client (`shared/auth.js`) parses it as an optional boolean and uses a
- * URL client id only when it is exactly `true`. Advertising it is not
- * harmless, which is the design decision under test: a client that sees the
- * flag and has a metadata URL uses it instead of registering, and the SDK does
- * not fall back to registration when the URL is refused. So with no
- * allowlist the member must be absent and clients keep registering.
+ * SDK client (`shared/auth.js`) uses a URL client id only when it is exactly
+ * `true`, and then does not fall back to registration when the URL is refused.
+ * /oauth/authorize refuses every such client, because it is on the web and has
+ * no secret, so the member would lead a client into a dead end.
  */
 import type express from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,30 +91,15 @@ describe("client_id_metadata_document_supported", () => {
   it.each([
     ["an exact URL", "https://app.example.com/oauth/client.json"],
     ["an origin", "https://app.example.com"],
-  ])("is true for %s", async (_name, entry) => {
+  ])("is absent with %s on the list", async (_name, entry) => {
     process.env[OAUTH_CIMD_ALLOWED_CLIENTS_ENV] = entry;
 
     const metadata = await authorizationServerMetadata();
 
-    expect(metadata.client_id_metadata_document_supported).toBe(true);
-    // Advertising it changes nothing else in the document.
+    expect("client_id_metadata_document_supported" in metadata).toBe(false);
     expect(metadata.registration_endpoint).toBe(
       "https://mcp.example.test/oauth/register",
     );
     expect(metadata.code_challenge_methods_supported).toEqual(["S256"]);
-  });
-
-  it("follows the setting back to absent when the list is cleared", async () => {
-    process.env[OAUTH_CIMD_ALLOWED_CLIENTS_ENV] = "https://app.example.com";
-    expect(
-      (await authorizationServerMetadata())
-        .client_id_metadata_document_supported,
-    ).toBe(true);
-
-    process.env[OAUTH_CIMD_ALLOWED_CLIENTS_ENV] = "";
-    expect(
-      "client_id_metadata_document_supported" in
-        (await authorizationServerMetadata()),
-    ).toBe(false);
   });
 });

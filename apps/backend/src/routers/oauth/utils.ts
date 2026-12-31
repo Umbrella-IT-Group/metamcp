@@ -247,6 +247,31 @@ export function isLoopbackRedirectUri(uri: string): boolean {
 }
 
 /**
+ * True for an application on the web that has no client secret.
+ *
+ * An application on the web is one for many people, and without a secret it is
+ * known by its id alone, which is not a secret: it stands in every sign-in
+ * address. The gateway then cannot tell whose account there an approval ends up
+ * in, so such a client is not asked for at all. One on a person's own computer
+ * (a loopback callback, or a scheme of its own) needs no secret, because the
+ * code never leaves that computer.
+ *
+ * "Has a secret" is what the token endpoint checks one for
+ * (`evaluateClientCredentials` in ./token), not whether the row holds one.
+ */
+export function isWebClientWithoutSecret(
+  client: { token_endpoint_auth_method: string },
+  redirectUri: string,
+): boolean {
+  return (
+    client.token_endpoint_auth_method !== "client_secret_post" &&
+    client.token_endpoint_auth_method !== "client_secret_basic" &&
+    /^https?:/i.test(redirectUri) &&
+    !isLoopbackRedirectUri(redirectUri)
+  );
+}
+
+/**
  * The callback rule for anonymous self-registration (`POST /oauth/register`):
  * plain `http` on an exact loopback host (`localhost`, `127.0.0.1`, `[::1]`),
  * any port.
@@ -720,7 +745,7 @@ setInterval(
 );
 
 /**
- * Rate limit the OAuth consent decision by USER, not by IP.
+ * Rate limit the OAuth consent decision by the USER who answers, not by IP.
  *
  * The other two IP limiters (rateLimitAuth, rateLimitToken) key on
  * `resolveClientIp` — the edge CF-Connecting-IP — with `req.ip` only as the
@@ -731,11 +756,19 @@ setInterval(
  * human mid-approval. Keying on the user bounds each account's own decision
  * rate and nobody else's.
  *
- * The user id comes from the verified areq token, so it is this server's own
- * signed value, not anything the caller asserted.
+ * `userId` is the signed-in user of the request, never the one named in the
+ * areq token: the token says whose page it is, and counting by it would let
+ * anybody who holds it spend that person's answers. Somebody who is not signed
+ * in is counted by address, in a bucket no signed-in user shares.
  */
-export function isConsentDecisionRateLimited(userId: string): boolean {
-  return consentDecisionLimiter.isRateLimited(`user:${userId}`);
+export function isConsentDecisionRateLimited(
+  req: express.Request,
+  userId: string | null,
+): boolean {
+  if (userId) return consentDecisionLimiter.isRateLimited(`user:${userId}`);
+  const address =
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
+  return consentDecisionLimiter.isRateLimited(`address:${address}`);
 }
 
 /**
@@ -766,10 +799,7 @@ export function rateLimitAuth(
   next: express.NextFunction,
 ) {
   const identifier =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
 
   if (authEndpointLimiter.isRateLimited(identifier)) {
     logger.info(
@@ -802,10 +832,7 @@ export function rateLimitToken(
   next: express.NextFunction,
 ) {
   const identifier =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
 
   if (tokenEndpointLimiter.isRateLimited(identifier)) {
     logger.info(
@@ -854,10 +881,7 @@ export function rateLimitRegistration(
   next: express.NextFunction,
 ) {
   const identifier =
-    resolveClientIp(req.headers) ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    "unknown";
+    resolveClientIp(req) || req.ip || req.socket?.remoteAddress || "unknown";
 
   if (registrationEndpointLimiter.isRateLimited(`register:${identifier}`)) {
     logger.info(

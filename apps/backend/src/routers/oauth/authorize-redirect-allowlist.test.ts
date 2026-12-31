@@ -57,12 +57,14 @@ process.env.APP_URL = "https://gateway.example.test";
 process.env.BETTER_AUTH_SECRET = "test-secret-for-authorize-allowlist-suite";
 
 const { default: authorizationRouter } = await import("./authorization");
+const { buildClientRegistration } = await import("./client-registration");
 
 const CLIENT_ID = "mcp_client_test";
 const CLAUDE_AI_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const CLAUDE_COM_CALLBACK = "https://claude.com/api/mcp/auth_callback";
 const LOOPBACK_CALLBACK = "http://127.0.0.1:53821/callback";
 const LOCALHOST_CALLBACK = "http://localhost:53821/callback";
+const IPV6_CALLBACK = "http://[::1]:53821/callback";
 const ATTACKER_CALLBACK = "https://evil.example.com/collect";
 
 interface FakeRes {
@@ -156,8 +158,12 @@ async function authorize(redirectUri: string): Promise<FakeRes> {
   return res;
 }
 
-/** A stored client that has EVERY uri under test registered to it. */
-function clientRegisteringEverything() {
+/**
+ * A stored client that has EVERY uri under test registered to it. With a
+ * secret, as claude.ai has one: what a client without one may not use is the
+ * last describe's subject.
+ */
+function clientRegisteringEverything(method = "client_secret_post") {
   return {
     client_id: CLIENT_ID,
     // Approved, as the admin-created hosted client these callbacks belong to
@@ -169,9 +175,10 @@ function clientRegisteringEverything() {
       CLAUDE_COM_CALLBACK,
       LOOPBACK_CALLBACK,
       LOCALHOST_CALLBACK,
+      IPV6_CALLBACK,
       ATTACKER_CALLBACK,
     ],
-    token_endpoint_auth_method: "none",
+    token_endpoint_auth_method: method,
   };
 }
 
@@ -257,5 +264,75 @@ describe("GET /oauth/authorize — off-allowlist redirect_uris are refused", () 
     // a database round trip for every hostile authorize request.
     await authorize(ATTACKER_CALLBACK);
     expect(oauthRepositoryMock.getClient).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * An application on the web without a client secret is known by its id alone,
+ * so the gateway cannot tell whose account there an approval ends up in. It is
+ * refused before anybody is asked to sign in or to approve.
+ */
+describe("GET /oauth/authorize — an application on the web needs a client secret", () => {
+  it.each([
+    ["none", CLAUDE_AI_CALLBACK],
+    ["none", CLAUDE_COM_CALLBACK],
+    // Whatever the token endpoint does not check a secret for.
+    ["private_key_jwt", CLAUDE_AI_CALLBACK],
+    ["", CLAUDE_AI_CALLBACK],
+  ])("refuses method %j with the callback %s", async (method, callback) => {
+    oauthRepositoryMock.getClient.mockResolvedValue(
+      clientRegisteringEverything(method),
+    );
+
+    const res = await authorize(callback);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body?.error).toBe("invalid_request");
+    expect(String(res.body?.error_description)).toContain(
+      "without a client secret",
+    );
+    expect(res.redirectedTo).toBeUndefined();
+    // Nobody was asked: the session was not even looked at.
+    expect(authMock.handler).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["none", LOOPBACK_CALLBACK],
+    ["none", LOCALHOST_CALLBACK],
+    ["none", IPV6_CALLBACK],
+    ["client_secret_post", CLAUDE_AI_CALLBACK],
+    ["client_secret_basic", CLAUDE_AI_CALLBACK],
+  ])("goes on with method %j and the callback %s", async (method, callback) => {
+    oauthRepositoryMock.getClient.mockResolvedValue(
+      clientRegisteringEverything(method),
+    );
+
+    const res = await authorize(callback);
+
+    expect(res.body).toBeUndefined();
+    expect(res.redirectedTo).toContain("/login");
+  });
+
+  it("goes on with claude.ai as the OAuth Clients page registers it", async () => {
+    const registration = buildClientRegistration({
+      client_name: "Claude",
+      redirect_uris: [CLAUDE_AI_CALLBACK, CLAUDE_COM_CALLBACK],
+      token_endpoint_auth_method: "client_secret_post",
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+    });
+    if (!registration.ok) throw new Error(registration.error_description);
+    expect(registration.client.client_secret).toMatch(/^mcp_secret_/);
+    oauthRepositoryMock.getClient.mockResolvedValue({
+      ...registration.client,
+      registration_source: "admin",
+      approval_status: "approved",
+    });
+
+    for (const callback of [CLAUDE_AI_CALLBACK, CLAUDE_COM_CALLBACK]) {
+      const res = await authorize(callback);
+      expect(res.body).toBeUndefined();
+      expect(res.redirectedTo).toContain("/login");
+    }
   });
 });

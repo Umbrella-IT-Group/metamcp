@@ -1,7 +1,7 @@
 # MetaMCP — Umbrella IT Group fork
 
 > **A maintained downstream fork of [`metatool-ai/metamcp`](https://github.com/metatool-ai/metamcp).**
-> Upstream went effectively unmaintained from **2026-02-08 through mid-June 2026**. During that window we carried the community's open PRs plus our own reliability and security-hardening fixes on top of upstream, on the [`umbrella`](https://github.com/Umbrella-IT-Group/metamcp/tree/umbrella) branch — the default and deployable line of this repo. `main` mirrors upstream. MIT-licensed; upstream copyright preserved. Full change record: [`UMBRELLA_FORK.md`](UMBRELLA_FORK.md).
+> Upstream went effectively unmaintained from **2026-02-08 through mid-June 2026**. During that window we carried the community's open PRs plus our own reliability and security-hardening fixes on top of upstream, on the [`umbrella`](https://github.com/Umbrella-IT-Group/metamcp/tree/umbrella) branch — the default and deployable line of this repo. `main` mirrors upstream, which was archived in November 2026. MIT-licensed; upstream copyright preserved. Full change record: [`UMBRELLA_FORK.md`](UMBRELLA_FORK.md).
 
 <div align="center">
 
@@ -11,7 +11,47 @@
 
 </div>
 
-**MetaMCP** is an MCP proxy that dynamically aggregates multiple MCP servers into a single unified MCP server and applies middleware. Because MetaMCP is itself an MCP server, it plugs into **any** MCP client. This fork keeps that product intact and concentrates on making it hold up as a long-running, self-hosted gateway.
+> [!WARNING]
+> **Running `ghcr.io/metatool-ai/metamcp`? It has a published critical hole, and there is no
+> fixed image.** The tags `latest`, `2.4` and `2.4.22` are the same image. The public advisory
+> [GHSA-4qvr-m43m-5qgr](https://github.com/advisories/GHSA-4qvr-m43m-5qgr) (CVE-2026-79538,
+> rated critical) says that MetaMCP up to and including 2.4.22 is open to code execution
+> through its internal Inspector proxy. Upstream was archived in November 2026. Its last
+> release is 2.4.22.
+>
+> Four more advisories name the same versions:
+> [GHSA-5xqq-w6xh-vwc6](https://github.com/advisories/GHSA-5xqq-w6xh-vwc6) (critical),
+> [GHSA-x4f7-wrmr-vwwj](https://github.com/advisories/GHSA-x4f7-wrmr-vwwj) (high),
+> [GHSA-9mw8-v24q-jvfc](https://github.com/advisories/GHSA-9mw8-v24q-jvfc) (medium) and
+> [GHSA-54rp-rrvm-2wh2](https://github.com/advisories/GHSA-54rp-rrvm-2wh2) (low).
+> This fork refuses what all five describe, and tests keep it so
+> ([#340](https://github.com/Umbrella-IT-Group/metamcp/pull/340)).
+>
+> **What to do**
+>
+> 1. At once: do not let the gateway be reached from outside your own network (publish
+>    `127.0.0.1:12008:12008`, not `12008:12008`), switch sign-up and SSO sign-up off in its
+>    settings, and keep accounts only for people you would give a shell on that host. This
+>    lowers the risk. It does not close the hole.
+> 2. Then move. This fork's image is `ghcr.io/umbrella-it-group/metamcp:latest` (amd64 only).
+>    It is not a drop-in replacement, and it no longer runs STDIO or SSE tool servers: read
+>    [UPGRADING.md](UPGRADING.md) from the first row, and set `METAMCP_ADMIN_EMAIL` or nobody
+>    is an administrator afterwards. Back up your database first: the fork runs its own
+>    migrations on top of upstream's. Do not point it at a database of upstream's `ai-dev`
+>    branch: that is not tried and may fail.
+> 3. Or move to another gateway that is maintained.
+
+**MetaMCP** is an MCP proxy that joins several MCP servers into one MCP server and applies middleware. Because MetaMCP is itself an MCP server, it plugs into any MCP client. **This fork no longer has all of the original product:** it keeps what its maintainers run themselves. Since 2026-12-21 the builds have lost:
+
+- STDIO and SSE tool servers: a tool server connects over Streamable HTTP only
+- the SSE address for clients (`/metamcp/<endpoint>/sse`) and the Swagger page
+- the MCP Inspector, and server import and export as JSON
+- signing the gateway in to a tool server with OAuth
+- tool overrides, endpoint titles and instructions, and the lean tool list
+- per-endpoint rate limits, and API keys in the query string
+- token introspection, userinfo, and the startup lists in the environment
+
+[UPGRADING.md](UPGRADING.md) says for each what to do instead. Read it before you pull `latest`. The last build that has all of the above is `ghcr.io/umbrella-it-group/metamcp:e0a9fad48912e23e5c896b6c12dcc4012fb2aebf` (there, STDIO servers need `ALLOW_STDIO_SERVERS=true`). It gets no further fixes, security fixes included.
 
 ![MetaMCP Diagram](metamcp.svg)
 
@@ -366,6 +406,14 @@ The MCP Streamable HTTP transport spec says a server must validate `Origin` on e
 
 This does not close DNS rebinding for same-origin GETs: a browser omits `Origin` there, and an absent `Origin` passes. The headers CORS grants on `/metamcp` and `/mcp-proxy` were also corrected (`MCP-Protocol-Version` and `Last-Event-ID` are allowed; `Mcp-Session-Id`, `WWW-Authenticate` and `Mcp-Session-Reinitialize-Required` are exposed to trusted origins).
 
+### Caller address behind a proxy
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CLIENT_IP_TRUSTED_PROXIES` | unset (every caller) | Comma-separated addresses or networks of the proxies whose `CF-Connecting-IP` header counts. |
+
+API-key IP allowlists, the limits per client, policy approval of OAuth registrations and the audit log go by the caller's address. With the variable set, the header counts only on a connection from a listed proxy, and any other request has the address of its connection. Unset, the header is taken from every caller, which is safe only while your tunnel is the one way to the gateway, and the log says so once at start. An entry that cannot be read stops the start. [`example.env`](example.env) says how to find the address to list.
+
 ### Sign-in rate limiting
 
 | Variable | Default | Purpose |
@@ -376,7 +424,7 @@ This does not close DNS rebinding for same-origin GETs: a browser omits `Origin`
 
 `POST /api/auth/sign-in/email` is the only path this covers, and the exclusions are deliberate. SSO entry (`sign-in/social`, `sign-in/oauth2`) and its callbacks carry no credential and are the flows a lockout would break; `get-session` is read on nearly every page render; `sign-out` must never be answered with "try again later"; and dynamic client registration (`/api/auth/register`) already has its own bucket and is what the loopback OAuth pairing depends on.
 
-The key is the edge-supplied client IP (`CF-Connecting-IP`), the same key the failed-auth, registration and `/trpc` limiters use — not `req.ip`, which behind a tunnel or reverse proxy is one shared address for every caller and would make the limiter an organisation-wide lockout rather than a bound. **Requests arriving without that header are exempt rather than pooled into one bucket**, for the same reason: a shared bucket would be the lockout. The honest cost is that a caller reaching the origin directly, beside the tunnel, is not bounded by this.
+The key is the edge-supplied client IP (`CF-Connecting-IP`), the same key the failed-auth, registration and `/trpc` limiters use — not `req.ip`, which behind a tunnel or reverse proxy is one shared address for every caller and would make the limiter an organisation-wide lockout rather than a bound. **Requests arriving without that header are exempt rather than pooled into one bucket**, for the same reason: a shared bucket would be the lockout. The honest cost is that a caller reaching the origin directly, beside the tunnel, is not bounded by this, unless `CLIENT_IP_TRUSTED_PROXIES` is set: then that caller is counted by the address of the connection.
 
 Better-auth's own rate limiter stays pinned off and should not be enabled instead. Its address resolution reads `x-forwarded-for` only and accepts it solely when it carries exactly one entry, so behind a proxy chain every caller collapses into the literal bucket `no-trusted-ip` — at 3 sign-ins per 10 seconds, shared globally.
 
@@ -406,7 +454,7 @@ Lazy recovery takes part in the ceiling under the rule "evict, never refuse" (ru
 | `OAUTH_ACCESS_TOKEN_TTL_SECONDS` | `86400` (24h) | MCP OAuth access-token lifetime (was hardcoded 1h upstream). |
 | `OAUTH_REFRESH_TOKEN_TTL_SECONDS` | `31536000` (365d) | MCP OAuth refresh-token lifetime. Refresh tokens rotate on use, atomically; presenting a rotated-out token again revokes its family. |
 | `OAUTH_REFRESH_CLIENT_AUTH` | `log` | Client authentication on the refresh_token grant for a confidential client (`client_secret_post` or `client_secret_basic`; public `none` clients are never affected). `log` checks the secret the way the authorization_code grant does, records the outcome (`verified`, `missing` or `invalid`, never the value) as `client_auth=` on the `[oauth] token issued` line and in the `oauth.token.refresh` audit row, warns on anything but `verified`, and still issues. `enforce` refuses anything but `verified` with 401 `invalid_client` (RFC 6749 section 6) and leaves the refresh token unrotated. Any other value falls back to `log` with a warning; the value in effect is logged at boot. |
-| `OAUTH_CIMD_ALLOWED_CLIENTS` | empty (off) | Client ID Metadata Document (CIMD) clients the OAuth server will resolve: comma-separated exact `https://` client metadata URLs (canonical, with a path) and `https://` origins. Empty means off: no URL client id is ever fetched, the authorization server metadata does not advertise `client_id_metadata_document_supported`, and an `https` client id gets the unknown-client answer it gets today. An entry that is not understood (no scheme, `http`, a query, a non-canonical spelling) is dropped with a boot warning and admits nothing. A listed URL is fetched at authorize through the guarded fetch (public addresses only, pinned, no redirects, 5 KiB, 10 s) into an approved `cimd` client row; an unlisted one is refused before any network call, with one fixed answer. A document that names a loopback or private-use callback, a client secret, or a shared-secret method is refused; hosted callbacks must also be on `DCR_REDIRECT_URI_ALLOWED_HOSTS`. Removing an entry stops new authorizations and refreshes (access tokens already issued live until they expire). Advertising the flag steers every CIMD-capable client to a URL client id with no fall back to registration, so read `README-oauth.md` before setting it. |
+| `OAUTH_CIMD_ALLOWED_CLIENTS` | empty (off) | Client ID Metadata Document (CIMD) clients the OAuth server will resolve: comma-separated exact `https://` client metadata URLs (canonical, with a path) and `https://` origins. **Leave it empty:** such a client is on the web and has no secret, so it can no longer sign in, and a start with a list logs a warning. An entry is of use only to go on refreshing tokens that such a client already has. Empty means off: no URL client id is ever fetched, and an `https` client id gets the unknown-client answer it gets today. An entry that is not understood (no scheme, `http`, a query, a non-canonical spelling) is dropped with a boot warning and admits nothing. A listed URL is fetched at authorize through the guarded fetch (public addresses only, pinned, no redirects, 5 KiB, 10 s) into an approved `cimd` client row; an unlisted one is refused before any network call, with one fixed answer. A document that names a loopback or private-use callback, a client secret, or a shared-secret method is refused; hosted callbacks must also be on `DCR_REDIRECT_URI_ALLOWED_HOSTS`. Removing an entry stops new authorizations and refreshes (access tokens already issued live until they expire). `client_id_metadata_document_supported` is not advertised, with or without a list. See `README-oauth.md`. |
 | `OAUTH_CODE_REPLAY` | `log` | What the token endpoint does when an authorization code is presented a second time (RFC 6749 section 4.1.2). Every redeemed code leaves a short-lived record (about 15 minutes) of the token family it produced, written in the same transaction as the pair. A second presentation that proves possession of the original exchange (same client, same redirect URI, a `code_verifier` matching the stored challenge, and the client secret for a confidential client) writes one `oauth.token.reuse` audit row with `detail.reason` `authorization_code_reuse`, how many tokens of the family were live (`tokens_live`) and whether this request revoked them (`family_revoked`). `log` audits only and revokes nothing. `revoke` also revokes the whole token family, so the first caller's session ends. `off` reads and writes nothing and writes no row. The caller's answer is the unchanged `invalid_grant` in every mode, and a presentation that does not prove possession (a code seen in a redirect URL) changes nothing. Any other value falls back to `log` with a warning; the value in effect is logged at boot. Switch to `revoke` only after the `log` baseline shows no replay from a known client with `tokens_live` above zero. |
 | `BETTER_AUTH_SESSION_EXPIRES_IN_SECONDS` | `2592000` (30d) | Better-auth session lifetime. |
 | `BETTER_AUTH_SESSION_UPDATE_AGE_SECONDS` | `604800` (7d) | Better-auth session refresh age. |
@@ -620,7 +668,7 @@ Each key either has its own list (`api_keys.allowed_cidrs`) with its own mode, o
 
 Both rows carry `detail.reason = "api_key_ip_not_allowed"`, the surface (`data_plane` or `admin_plane`), the policy source (`key` or `global`) and why the address failed (`not_in_list`, `missing`, `unparsable`). Rows are throttled to one per key and address per ten minutes, plus a per-key budget per window, with the suppressed counts carried on the next row, so a refused caller cannot flood the append-only audit table.
 
-Where it is checked: inside both key validators, so it covers the data plane (`/metamcp/*`, both API-key branches) and the admin-plane bearer on `/trpc`. The admin UI's `apiKeys.validate` helper deliberately does not check it. The client address is `CF-Connecting-IP` (see the trust note in `middleware/audit-context.middleware.ts`); `X-Forwarded-For` and the socket address are never used. Under `enforce`, a request with no readable address is refused.
+Where it is checked: inside both key validators, so it covers the data plane (`/metamcp/*`, both API-key branches) and the admin-plane bearer on `/trpc`. The admin UI's `apiKeys.validate` helper deliberately does not check it. The client address is `CF-Connecting-IP`, or the address of the connection when `CLIENT_IP_TRUSTED_PROXIES` is set and the request does not come from one of those proxies (see [Caller address behind a proxy](#caller-address-behind-a-proxy)); `X-Forwarded-For` is never used. Under `enforce`, a request with no readable address is refused.
 
 The one exemption is explicit: a list holding both `0.0.0.0/0` and `::/0` admits any address and also a request with no address, for callers with no stable address such as CI runners.
 

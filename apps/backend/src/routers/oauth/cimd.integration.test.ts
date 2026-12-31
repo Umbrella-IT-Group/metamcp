@@ -5,14 +5,13 @@
  * the socket are faked, below the guard.
  *
  * Pinned:
- *  - the whole flow: authorize reaches consent, consent info names the
- *    document's host, the decision mints a code, the code exchanges with an
- *    RFC 7636 Appendix B verifier, and the refresh token refreshes;
- *  - removing the allowlist entry makes authorize, consent info, the token
- *    exchange and the refresh refuse, consumes and rotates nothing, and the
- *    same requests work again once the entry is back;
- *  - a document that adds a redirect URI is picked up once, and a transient
- *    503 serves a fresh row and a stale row but not one past 24 hours.
+ *  - authorize reads the document, stores the client and refuses it, because it
+ *    is on the web and has no secret;
+ *  - for a code and tokens issued before that rule, removing the allowlist
+ *    entry makes consent info, the decision, the token exchange (RFC 7636
+ *    Appendix B verifier) and the refresh refuse, consumes and rotates nothing,
+ *    and the same requests work again once the entry is back;
+ *  - a document that adds a redirect URI is picked up once.
  *
  * Opt-in via TEST_DATABASE_URL, pointed at a disposable, migrated database:
  *
@@ -21,6 +20,7 @@
  *   TEST_DATABASE_URL=<url> npx vitest run \
  *     src/routers/oauth/cimd.integration.test.ts
  */
+import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 
 import express from "express";
@@ -48,7 +48,6 @@ const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const ALLOWLIST_ENV = "OAUTH_CIMD_ALLOWED_CLIENTS";
 const T0 = Date.UTC(2026, 10, 12, 12, 0, 0);
-const HOUR = 3_600_000;
 
 describeIfDb("client metadata document client (real Postgres)", () => {
   let base: string;
@@ -59,11 +58,12 @@ describeIfDb("client metadata document client (real Postgres)", () => {
   let drizzle: typeof import("drizzle-orm");
   let cimd: typeof import("./cimd");
   let cimdConfig: typeof import("./cimd-config");
+  let consentToken: typeof import("./consent-token");
+  let userId = "";
   let sessionCookie = "";
   let ipCounter = 0;
   let now = T0;
   let documentRedirects: string[] = [HOSTED];
-  let documentStatus = 200;
   let fetchCount = 0;
 
   const nextIp = () => `203.0.113.${(++ipCounter % 250) + 1}`;
@@ -72,9 +72,6 @@ describeIfDb("client metadata document client (real Postgres)", () => {
 
   const baseFetch = vi.fn(async () => {
     fetchCount += 1;
-    if (documentStatus !== 200) {
-      return new Response("unavailable", { status: documentStatus });
-    }
     return new Response(
       JSON.stringify({
         client_id: CIMD_ID,
@@ -109,10 +106,30 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     });
   }
 
-  const areqOf = (res: Response) =>
-    new URL(res.headers.get("location") as string).searchParams.get(
-      "areq",
-    ) as string;
+  /**
+   * A consent request as /oauth/authorize signed them for such a client before
+   * it refused them all. What was issued then lives on, so the checks behind
+   * authorize still have to hold.
+   */
+  function signedBefore() {
+    const cid = randomBytes(9).toString("base64url");
+    const csrf = randomBytes(32).toString("base64url");
+    const areq = consentToken.signConsentRequest({
+      client_id: CIMD_ID,
+      redirect_uri: HOSTED,
+      scope: "mcp",
+      code_challenge: CHALLENGE,
+      code_challenge_method: "S256",
+      user_id: userId,
+      cid,
+      csrf,
+      exp: Date.now() + 60_000,
+    });
+    return {
+      areq,
+      cookie: `${consentToken.consentCsrfCookieName(false, cid)}=${csrf}`,
+    };
+  }
 
   async function consentInfo(areq: string) {
     const res = await fetch(
@@ -125,17 +142,17 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     };
   }
 
-  async function decide(authorizeRes: Response) {
+  async function decide(signed: ReturnType<typeof signedBefore>) {
     return fetch(`${base}/oauth/authorize/decision`, {
       method: "POST",
       redirect: "manual",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
-        cookie: [sessionCookie, ...cookiesOf(authorizeRes)].join("; "),
+        cookie: `${sessionCookie}; ${signed.cookie}`,
         "cf-connecting-ip": nextIp(),
       },
       body: new URLSearchParams({
-        areq: areqOf(authorizeRes),
+        areq: signed.areq,
         decision: "approve",
       }).toString(),
     });
@@ -156,11 +173,9 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     };
   }
 
-  /** Authorize and approve; returns the code the client's callback receives. */
+  /** Approve; returns the code the client's callback receives. */
   async function obtainCode(): Promise<string> {
-    const authorized = await authorize();
-    expect(authorized.status).toBe(302);
-    const decision = await decide(authorized);
+    const decision = await decide(signedBefore());
     expect(decision.status).toBe(302);
     const code = new URL(
       decision.headers.get("location") as string,
@@ -226,7 +241,6 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     cimd.setCimdClockForTesting(() => now);
     cimd.setCimdTransportForTesting({ lookup, baseFetch });
     documentRedirects = [HOSTED];
-    documentStatus = 200;
     fetchCount = 0;
   }
 
@@ -246,6 +260,7 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     drizzle = await import("drizzle-orm");
     cimd = await import("./cimd");
     cimdConfig = await import("./cimd-config");
+    consentToken = await import("./consent-token");
     const { auth } = await import("../../auth");
     const utils = await import("./utils");
     const { auditContextMiddleware } = await import(
@@ -270,6 +285,7 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     );
     expect(signup.status).toBe(200);
     sessionCookie = cookiesOf(signup).join("; ");
+    userId = ((await signup.json()) as { user: { id: string } }).user.id;
 
     const app = express();
     app.use(auditContextMiddleware);
@@ -307,14 +323,14 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     await suiteLock?.end();
   });
 
-  it("runs the whole flow: authorize, consent, code, exchange, refresh", async () => {
+  it("stores the client of a listed document, and refuses it at authorize", async () => {
     allow(CIMD_ID);
     await resetClient();
 
     const authorized = await authorize();
-    expect(authorized.status).toBe(302);
-    expect(new URL(authorized.headers.get("location") as string).pathname).toBe(
-      "/consent",
+    expect(authorized.status).toBe(400);
+    expect(await authorized.json()).toEqual(
+      cimdConfig.CIMD_CLIENT_REFUSED_ERROR,
     );
     expect(fetchCount).toBe(1);
     expect(await clientRow()).toMatchObject({
@@ -327,37 +343,6 @@ describeIfDb("client metadata document client (real Postgres)", () => {
       client_name: "Itest Connector",
     });
 
-    const info = await consentInfo(areqOf(authorized));
-    expect(info).toEqual({
-      status: 200,
-      body: {
-        client_id: CIMD_ID,
-        client_name: "Itest Connector",
-        redirect_uri: HOSTED,
-        scope: "mcp",
-        client_id_host: `cimd-itest-${RUN}.example.com`,
-      },
-    });
-
-    const decision = await decide(authorized);
-    expect(decision.status).toBe(302);
-    const callback = new URL(decision.headers.get("location") as string);
-    expect(callback.origin + callback.pathname).toBe(HOSTED);
-    expect(callback.searchParams.get("state")).toBe("st");
-    const code = callback.searchParams.get("code") as string;
-
-    const exchanged = await exchange(code);
-    expect(exchanged.status).toBe(200);
-    expect(exchanged.body.refresh_token).toBeTruthy();
-
-    const refreshed = await token({
-      grant_type: "refresh_token",
-      refresh_token: exchanged.body.refresh_token as string,
-    });
-    expect(refreshed.status).toBe(200);
-
-    // One document fetch for the whole flow, and one audit success row for it.
-    expect(fetchCount).toBe(1);
     const audit = await resolveAudit(1);
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({
@@ -371,6 +356,7 @@ describeIfDb("client metadata document client (real Postgres)", () => {
   it("refuses everything when the entry is removed, burns nothing, and works again when it is back", async () => {
     allow(CIMD_ID);
     await resetClient();
+    await authorize(); // stores the client
 
     // A code outstanding, and a token pair issued from another code.
     const outstanding = await obtainCode();
@@ -405,10 +391,9 @@ describeIfDb("client metadata document client (real Postgres)", () => {
 
     // Consent info for a request signed while the entry existed.
     allow(CIMD_ID);
-    const signed = await authorize();
-    expect(signed.status).toBe(302);
+    const signed = signedBefore();
     allow("https://other-itest.example.org/client.json");
-    expect((await consentInfo(areqOf(signed))).status).toBe(403);
+    expect((await consentInfo(signed.areq)).status).toBe(403);
     const decisionRefused = await decide(signed);
     expect(decisionRefused.status).toBe(403);
     expect(await codeRows()).toHaveLength(1);
@@ -425,7 +410,7 @@ describeIfDb("client metadata document client (real Postgres)", () => {
   it("picks up a redirect URI the document added, once", async () => {
     allow(CIMD_ID);
     await resetClient();
-    expect((await authorize()).status).toBe(302);
+    await authorize();
     expect(fetchCount).toBe(1);
 
     // Not listed yet: the row is fresh, so one refresh looks for it, and the
@@ -439,33 +424,15 @@ describeIfDb("client metadata document client (real Postgres)", () => {
     expect(fetchCount).toBe(2);
 
     // The document now lists it; a minute later the refresh picks it up, and
-    // the request after that is served from the stored row.
+    // the request after that is answered from the stored row. Neither is
+    // refused for its callback any more, only for what the client is.
     documentRedirects = [HOSTED, SECOND_HOSTED];
     now += 61_000;
-    expect((await authorize(SECOND_HOSTED)).status).toBe(302);
-    expect(fetchCount).toBe(3);
-    expect((await authorize(SECOND_HOSTED)).status).toBe(302);
-    expect(fetchCount).toBe(3);
+    for (let i = 0; i < 2; i += 1) {
+      const added = await authorize(SECOND_HOSTED);
+      expect(await added.json()).toEqual(cimdConfig.CIMD_CLIENT_REFUSED_ERROR);
+      expect(fetchCount).toBe(3);
+    }
     expect((await clientRow())?.redirect_uris).toEqual([HOSTED, SECOND_HOSTED]);
-  });
-
-  it("serves a stale row through a transient failure, but not one past 24 hours", async () => {
-    allow(CIMD_ID);
-    await resetClient();
-    expect((await authorize()).status).toBe(302);
-
-    documentStatus = 503;
-    now += 2 * HOUR;
-    expect((await authorize()).status).toBe(302);
-    expect(fetchCount).toBe(2);
-
-    now = T0 + 25 * HOUR;
-    cimd.resetCimdStateForTesting();
-    cimd.setCimdClockForTesting(() => now);
-    cimd.setCimdTransportForTesting({ lookup, baseFetch });
-    const refused = await authorize();
-    expect(refused.status).toBe(400);
-    expect(await refused.json()).toEqual(cimdConfig.CIMD_CLIENT_REFUSED_ERROR);
-    now = T0;
   });
 });

@@ -139,7 +139,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         JSON.stringify({
           oid: "oid-new",
           tid: "tid-1",
-          preferred_username: "new@example.com",
+          preferred_username: `m365-enroll-${userId}@example.com`,
         }),
       ).toString("base64url");
       return JSON.stringify({

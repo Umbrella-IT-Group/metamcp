@@ -443,7 +443,7 @@ export function createAuthSigninRateLimitMiddleware(
       return;
     }
 
-    const clientIp = resolveClientIp(req.headers);
+    const clientIp = resolveClientIp(req);
     if (!clientIp) {
       next();
       return;

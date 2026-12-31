@@ -242,6 +242,11 @@ export default function OAuthClientsPage() {
     form.setValue("redirect_uris", CLAUDE_REDIRECT_URIS.join("\n"), {
       shouldValidate: true,
     });
+    // An application on the web needs a client secret; the gateway refuses it
+    // without one.
+    if (form.getValues("token_endpoint_auth_method") === "none") {
+      form.setValue("token_endpoint_auth_method", "client_secret_post");
+    }
     if (!form.getValues("client_name").trim()) {
       form.setValue("client_name", "Claude");
     }

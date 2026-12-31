@@ -52,10 +52,20 @@ There are two ways a client comes to exist, and they follow different rules.
 **Administrator-created clients.** An administrator creates a client on the OAuth
 Clients page (the "Use Claude callbacks" preset fills in the claude.ai and claude.com
 callbacks). It is approved from the start. This is how hosted applications, such as a
-claude.ai or Claude Desktop organization connector, get a client. Their callbacks must
+claude.ai or Claude Desktop organization connector, get a client. They need a client secret
+(see "Applications on the web need a client secret" below). Their callbacks must
 pass the shared redirect validator, whose non-loopback hosts are set by
 `DCR_REDIRECT_URI_ALLOWED_HOSTS` (default `claude.ai, claude.com, anthropic.com`); the
 same validator runs again on every authorize request.
+
+**Applications on the web need a client secret.** A client whose token endpoint auth method is
+not `client_secret_post` or `client_secret_basic` can be authorized only for a callback on the
+person's own computer (`localhost`, `127.0.0.1` or `[::1]`). For a callback on the web
+`GET /oauth/authorize` answers `400 invalid_request` before it asks anybody to sign in or to
+approve, and the OAuth Clients page refuses to create such a client. Without a secret an
+application is known by its id alone, and the id is in every sign-in address, so the gateway
+could not tell whose account there an approval ends up in. Access and refresh tokens issued
+before this rule go on working.
 
 **Self-registered clients** (`POST /oauth/register`, RFC 7591, anonymous):
 
@@ -94,7 +104,8 @@ For a self-registered client the consent screen says how long ago it registered,
 address, and whether an administrator or the gateway itself approved it. A registration under
 an hour old, or one approved automatically, is highlighted. The address comes from the
 registration's audit row: it shows as unknown when there is none, and an ingress that does not
-overwrite `CF-Connecting-IP` lets the caller choose it. For a loopback callback the consent
+overwrite `CF-Connecting-IP` lets the caller choose it unless `CLIENT_IP_TRUSTED_PROXIES` is set
+(see `example.env`). For a loopback callback the consent
 screen and the code page also say never to send the address of an error page that follows to
 anyone, and to paste it only into a sign-in the person started.
 
@@ -171,7 +182,8 @@ A registration is approved by an entry only when all of these hold, compared exa
   fields count);
 - the caller address, `CF-Connecting-IP` as the API-key IP policy reads it, is inside one of
   the entry's networks. A missing or unparseable address never matches, and `X-Forwarded-For`,
-  `Forwarded`, `X-Real-IP`, the socket address and anything in the body are never read.
+  `Forwarded`, `X-Real-IP` and anything in the body are never read. The address of the connection
+  is read only for a request from outside `CLIENT_IP_TRUSTED_PROXIES`, when that is set.
 
 The first matching entry in document order wins. A match is stored `approved`, with
 `approved_at` and no approving person, in the same insert that creates the client; nothing
@@ -221,7 +233,7 @@ and callback a caller claimed. It did not authenticate a program, and anyone abl
 requests from an allowed network can register a client with an allowed name and callback.
 Approval mints no code or token; each person still signs in, consents, and proves PKCE S256.
 The address is only as trustworthy as the ingress: it relies on the edge overwriting
-`CF-Connecting-IP` and on no other path reaching the backend.
+`CF-Connecting-IP`, and on `CLIENT_IP_TRUSTED_PROXIES` or on no other path reaching the backend.
 
 Rollback and limits: unsetting the variable or removing an entry, then recreating the process,
 stops future policy approvals only. It revokes nothing: clients already approved, their
@@ -244,9 +256,17 @@ application details and that the organization never asks anyone for a code.
 A client can use an `https` URL as its `client_id`; the JSON document published at that URL
 is its registration ([OAuth Client ID Metadata Document](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document),
 referenced by the MCP authorization spec). It ships **off**. `OAUTH_CIMD_ALLOWED_CLIENTS`
-is empty, so nothing below applies, the authorization server metadata omits
-`client_id_metadata_document_supported`, and an `https` client id is answered exactly as
+is empty, so nothing below applies, and an `https` client id is answered exactly as
 before (unknown client, with the registration hint).
+
+**Do not turn it on: no such client can sign in any more.** A document is accepted only for a
+client with callbacks on the web and no secret (step 4 below), and those are refused at
+`/oauth/authorize` (see "Applications on the web need a client secret" above), with the same
+fixed answer as every other refusal here. The authorization server metadata leaves out
+`client_id_metadata_document_supported` whatever the list says, and a start with a list logs a
+warning. Create a client with a secret on the OAuth Clients page instead. If you had such
+clients, keep their entries for as long as their existing tokens should be refreshed. The rest
+of this section describes how a document is read and what holds for those clients.
 
 **What happens when it is on.** The list holds exact client metadata URLs and `https`
 origins (`https://host`, optionally with a port). On `GET /oauth/authorize`, a client id that
@@ -294,32 +314,9 @@ grants) refuse a `cimd` row whose id is no longer listed, before any code is con
 token claimed, so nothing is burnt and the same request works again if the entry returns. Access
 tokens already issued live until they expire; to end them sooner delete the client (OAuth Clients
 page), which revokes its tokens, after removing the entry (a deleted client is recreated by the
-next authorize while the entry exists). The authorization server metadata is served with a
-one-hour `Cache-Control`, so a client or intermediary may keep the old flag for up to an hour;
-a URL client id that is no longer listed is refused regardless. Rows of any other source are never
+next authorize while the entry exists). Rows of any other source are never
 affected by the list, and `cimd` rows unused for 30 days with no token, code or rotated marker are
 deleted by the 5-minute cleanup.
-
-**Before turning it on.** Advertising the flag makes every CIMD-capable client that needs a
-new registration use a URL client id, and the MCP SDK client does not fall back to registration
-when that id is refused. A client that already holds stored client information keeps using it,
-so an existing connection working is not evidence that a new one would. So:
-
-1. Confirm the 0046 migration took effect (`oauth_clients_registration_source_valid` names
-   `cimd`).
-2. Probe each intended client's metadata URL from the gateway's own egress and read the
-   response (some CDNs challenge automated requests): it must be HTTP 200 JSON with `client_id`
-   equal to the URL, hosted callbacks only and no secret.
-3. Census the clients in use. A client that registers with a loopback callback and sends a
-   metadata URL is refused after the flag is on; it blocks activation.
-4. Canary a fresh registration for every intended client class on a non-production instance
-   first, and read the `oauth.cimd.resolve` rows (a `denied` row with `not_allowlisted` shows
-   the URL a client actually sent).
-5. Prefer exact URLs. Use an origin entry only where every path under that origin is controlled
-   by the client's operator: an origin entry admits every canonical id under it, limited only by
-   the callback host rule and the 500-row cap. Before listing a hosted product, record whether
-   its current administrator-created client is confidential; a client that is already working
-   can stay as it is.
 
 To switch off: clear the variable and restart. To roll the image back below the version that
 introduced this, clear it, delete the `cimd` clients (this revokes their tokens and forces

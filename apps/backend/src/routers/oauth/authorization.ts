@@ -47,6 +47,7 @@ import {
   isAllowedRedirectUri,
   isConsentDecisionRateLimited,
   isLoopbackRedirectUri,
+  isWebClientWithoutSecret,
   type OAuthParams,
   oauthRouterOptions,
   rateLimitAuth,
@@ -503,6 +504,24 @@ authorizationRouter.get("/oauth/authorize", rateLimitAuth, async (req, res) => {
       });
     }
 
+    // An application on the web needs a client secret (isWebClientWithoutSecret).
+    // Checked before anybody is asked to sign in or to approve. Every client
+    // metadata document client is one of these, and gets the one answer they
+    // all get.
+    if (isWebClientWithoutSecret(clientData, redirect_uri as string)) {
+      logger.warn(
+        `[oauth] authorize refused reason=web_client_without_secret client=${JSON.stringify(finalClientId.slice(0, 200))}`,
+      );
+      if (clientData.registration_source === "cimd") {
+        return res.status(400).json(CIMD_CLIENT_REFUSED_ERROR);
+      }
+      return res.status(400).json({
+        error: "invalid_request",
+        error_description:
+          "This web application is registered without a client secret, so somebody else could finish your sign-in. Ask an administrator to create it again with a client secret.",
+      });
+    }
+
     // Store OAuth parameters for later use (using the correct client_id)
     const oauthParams: OAuthParams = {
       client_id: finalClientId,
@@ -823,13 +842,16 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
       });
     }
 
-    // Keyed on the user inside the verified token rather than req.ip — see
-    // isConsentDecisionRateLimited. Checked after verification because that
-    // is the first point a trustworthy user id exists; an unsigned body
-    // costs one HMAC and never reaches the database.
-    if (isConsentDecisionRateLimited(consentRequest.user_id)) {
+    const session = await resolveSession(req);
+    const userId = session?.userId ?? null;
+
+    // Counted for whoever is answering, so only once that is known: the signed
+    // request says whose page it is, and somebody else who holds it must not
+    // spend that person's answers. See isConsentDecisionRateLimited. An
+    // unsigned body is refused above and never reaches the database.
+    if (isConsentDecisionRateLimited(req, userId)) {
       logger.info(
-        `[RATE LIMIT] Consent decision rate limited for user: ${consentRequest.user_id}`,
+        `[RATE LIMIT] Consent decision rate limited for user: ${userId ?? "signed out"}`,
       );
       return res.status(429).json({
         error: "too_many_requests",
@@ -837,9 +859,6 @@ authorizationRouter.post("/oauth/authorize/decision", async (req, res) => {
           "Too many consent decisions. Please try again shortly.",
       });
     }
-
-    const session = await resolveSession(req);
-    const userId = session?.userId ?? null;
 
     if (!userId || !safeEquals(userId, consentRequest.user_id)) {
       return res.status(403).json({

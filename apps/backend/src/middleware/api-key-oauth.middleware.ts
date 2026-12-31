@@ -238,7 +238,7 @@ export async function identifyCredential(
   if (oauthResult.expired) return "expired";
 
   const apiKeyResult = await apiKeysRepository.validateApiKey(token, {
-    clientIp: resolveClientIp(req.headers),
+    clientIp: resolveClientIp(req),
     surface: "data_plane",
     audit: auditRequestContext(req),
   });
@@ -626,7 +626,7 @@ function dataPlaneIpCheck(
   endpoint: DatabaseEndpoint,
 ): ApiKeyIpCheck {
   return {
-    clientIp: resolveClientIp(req.headers),
+    clientIp: resolveClientIp(req),
     surface: "data_plane",
     audit: auditRequestContext(req),
     target: { type: "endpoint", id: endpoint.uuid, label: endpoint.name },

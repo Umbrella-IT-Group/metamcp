@@ -52,7 +52,9 @@ const CLAUDE_CALLBACKS = [
 const baseCreateInput = {
   client_name: "Claude",
   redirect_uris: CLAUDE_CALLBACKS,
-  token_endpoint_auth_method: "none" as const,
+  token_endpoint_auth_method: "client_secret_post" as
+    | "client_secret_post"
+    | "none",
   grant_types: ["authorization_code" as const],
   response_types: ["code" as const],
   scope: "admin",
@@ -85,15 +87,35 @@ describe("oauthClientsImplementations.create", () => {
   });
 
   it("returns a null secret for a PKCE public client", async () => {
-    const result = await oauthClientsImplementations.create(baseCreateInput);
+    const result = await oauthClientsImplementations.create({
+      ...baseCreateInput,
+      redirect_uris: ["http://127.0.0.1:53821/callback"],
+      token_endpoint_auth_method: "none",
+    });
     expect(result.client_secret).toBeNull();
   });
 
+  it("refuses a callback on the web without a client secret, WITHOUT writing anything", async () => {
+    for (const redirect_uris of [
+      CLAUDE_CALLBACKS,
+      ["http://127.0.0.1:53821/callback", CLAUDE_CALLBACKS[0]],
+    ]) {
+      await expect(
+        oauthClientsImplementations.create({
+          ...baseCreateInput,
+          redirect_uris,
+          token_endpoint_auth_method: "none",
+        }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("needs a client secret"),
+      });
+    }
+    expect(oauthRepoMock.upsertClient).not.toHaveBeenCalled();
+  });
+
   it("returns the secret once for a confidential client", async () => {
-    const result = await oauthClientsImplementations.create({
-      ...baseCreateInput,
-      token_endpoint_auth_method: "client_secret_post",
-    });
+    const result = await oauthClientsImplementations.create(baseCreateInput);
 
     expect(result.client_secret).toMatch(/^mcp_secret_/);
     // Same value that was stored — the create response is the only place it

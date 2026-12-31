@@ -25,10 +25,12 @@ import { type AuditRequestContext, emit } from "./audit/audit-emitter";
  * answers 403) and writes a throttled `apikey.ip.denied` row. Both rows carry
  * `detail.reason = "api_key_ip_not_allowed"`.
  *
- * CLIENT IP. The caller passes the value lib/client-ip.ts resolves from
- * CF-Connecting-IP. Cloudflare overwrites that header at the edge, so it is not
- * forgeable through the tunnel; `req.ip` and X-Forwarded-For are never used
- * (see middleware/audit-context.middleware for why `trust proxy` stays off).
+ * CLIENT IP. The caller passes the value lib/client-ip.ts resolves:
+ * CF-Connecting-IP, which Cloudflare overwrites at the edge, or with
+ * CLIENT_IP_TRUSTED_PROXIES set the address of the connection for a request
+ * that does not come from one of those proxies. `req.ip` and X-Forwarded-For
+ * are never used (see middleware/audit-context.middleware for why
+ * `trust proxy` stays off).
  * A missing or unparsable address is not in any list, so it is refused under
  * enforce, EXCEPT under the any-IP exemption, which short-circuits before the
  * address is parsed.
